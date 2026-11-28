@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#289","github_author:unbraind"
 created_at: "2026-11-26T12:17:06Z"
-updated_at: "2026-11-28T14:59:10.196Z"
+updated_at: "2026-11-28T15:18:53.517Z"
 author: pm-github
-comments[9]{created_at,author,text}:
+comments[11]{created_at,author,text}:
   "2026-11-28T13:38:50.631Z",codex-agent,"Imported issue 289 through pm-github. Reproducing the closure-timeline POST failure in non-git consumers using the pinned host; checking REST wrappers and preserved batch receipts. Projects push PR 305 overlaps index.ts, so its Projects handlers and tests are out of scope."
   "2026-11-28T13:41:10.194Z",codex-agent,"Baseline reproduction: the real pinned pm host ran the import handler twice and exited 1 with extension_command_handler_failed for POST GraphQL 405/404 and REST timeline GET 403. Every npm/Bun and JSON/TOON case failed the refusal assertions. All fixture invocations were tagged as test telemetry."
   "2026-11-28T13:45:31.391Z",codex-agent,"Implemented the pinned SDK expected-error contract. Terminal HTTP responses carry status, method, pathname and recovery guidance. REST import and validate preserve exit 3. Closeout and webhook keep their lower-level refusal contracts and surface the provider code at the host. Sync and Projects partial results keep their existing batch handling. The packed npm/Bun matrix and HTTP boundary initially passed 59 cases."
@@ -18,6 +18,8 @@ comments[9]{created_at,author,text}:
   "2026-11-28T14:42:13.587Z",codex-agent,"Two selected-import assertions expected the old CommandError class. They now assert the SDK refusal, stable HTTP code and request details while retaining the original exit 3, message and zero-write checks. The affected file will be rerun before push."
   "2026-11-28T14:56:17.841Z",codex-agent,"Completed the 64 referenced test files. The interrupted run retained 866 passes. The resumed run passed 887 and exposed two old selected-import class assertions. The strengthened selected-import file then passed all 27, covering both cases for 1755 distinct passing checks across the split. Typecheck, lint, documentation and identity-inventory checks passed. Main advanced to the 2026.11.28 release bookkeeping commit with the same dependency pins and no competing mirror for this issue."
   "2026-11-28T14:59:10.196Z",codex-agent,"The restored packed host and retry controls passed 20 of 20 on the 2026.11.28 release base. The shared Git object-store privacy check found four identity findings on two unreferenced commits. Neither object is reachable from main or the candidate. The unchanged privacy gate is being checked in a clean candidate clone, matching CI object transfer."
+  "2026-11-28T15:08:26.679Z",codex-agent,"The first PR head missed the separately registered closeout publication fixture. The focused unmodified permission-denied workflow test reproduced the review finding at discussion_r4727566721. Closeout now preserves its original public failure message and attaches the typed provider code, details and recovery. Existing workflow assertions stay intact."
+  "2026-11-28T15:18:50.011Z",codex-agent,"Closeout compatibility revert proof: the first pushed handler failed the unchanged publication test because it replaced the workflow annotation. Preserving the message and SDK refusal together passed both linked workflow scenarios and all 349 targeted Closeout, workflow diagnostic and packed host checks. Typecheck, build, test build, lint, docstrings and identity inventory passed."
 files[9]{path,scope}:
   closeout.ts,project
   github-http-error.ts,project
@@ -28,9 +30,10 @@ files[9]{path,scope}:
   test/http-boundary.test.ts,project
   test/import-selection.test.ts,project
   webhooks.ts,project
-tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/github-http-refusal.test.ts test/http-boundary.test.ts,project,240,codex-agent,"2026-11-28T13:45:39.692Z",local_mutation,fix/typed-refusal-for-github-http-status
   node --test --test-concurrency=2 test/import-selection.test.ts,project,240,codex-agent,"2026-11-28T14:54:24.259Z",local_mutation,fix/typed-refusal-for-github-http-status
+  node --test --test-concurrency=2 --test-name-pattern='permission-limited read token fails closed|closeout contract keeps sync safety' test/closeout-workflow.test.ts,project,240,codex-agent,"2026-11-28T15:11:10.908Z",local_mutation,fix/typed-refusal-for-github-http-status
 docs[1]{path,scope}:
   docs/github-http-refusals.md,project
 github_close_reason: ""

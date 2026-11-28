@@ -7852,7 +7852,10 @@ export default defineExtension({
           }
           return ctx.global.json === true || ctx.options.full === true ? report : compactCloseoutReport(report);
         } catch (error) {
-          if (error instanceof Error && isGithubHttpRefusal(error.cause)) throw error.cause;
+          if (error instanceof Error && isGithubHttpRefusal(error.cause)) {
+            const { code, context, exitCode } = error.cause;
+            throw createPmCliExpectedError(`${error.message} (${code})`, { exitCode, context });
+          }
           throw new CommandError((error as Error).message, error instanceof CloseoutUsageError ? EXIT_CODE.USAGE : EXIT_CODE.GENERIC_FAILURE);
         }
       },

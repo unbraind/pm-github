@@ -78,7 +78,10 @@ test("packed npm and Bun hosts refuse GitHub HTTP errors in JSON and TOON", { ti
               assert.doesNotMatch(result.stderr, /extension_command_handler_failed|Private provider response/);
               const code = `github_api_http_${scenario.status}`;
               assert.match(result.stderr, new RegExp(code));
-              assert.match(result.stderr, new RegExp(`HTTP ${scenario.status} for ${scenario.method} ${scenario.path}`));
+              const diagnostic = scenario.args[1] === "closeout"
+                ? /GitHub GET \/repos\/fixture\/project\/pulls failed; verify token read access and retry: HTTP 403/
+                : new RegExp(`HTTP ${scenario.status} for ${scenario.method} ${scenario.path}`);
+              assert.match(result.stderr, diagnostic);
               assert.match(result.stderr, /Check the GitHub endpoint, request parameters and token permissions before retrying\./);
               if (format === "json") {
                 const start = result.stderr.search(/^\{$/m);
