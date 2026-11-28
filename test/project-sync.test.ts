@@ -250,7 +250,7 @@ test("a rejected Projects status reports the attached card and retry reuses it",
       nodes.push(draft("attached"));
       jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "attached" } } } });
     } else if (statusReply === "reject") {
-      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: null }, errors: [{ type: "FORBIDDEN", message: "Status refused" }] });
+      jsonResponse(res, 200, { errors: [{ type: "FORBIDDEN", message: "Status refused" }] });
     } else if (statusReply === "wrong-card") {
       jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "different-card" } } } });
     } else {
@@ -262,7 +262,7 @@ test("a rejected Projects status reports the attached card and retry reuses it",
     assert.match(first.stderr.join("\n"), /Status refused/);
     assert.deepEqual(first.result.result, { project: "acme/5", pushed: 1, pushFailed: 0, pushPartial: 1, pulled: 0, pullFailed: 0, prefer: "pm",
       pushReceipts: [{ pmId: id, cardId: "attached", outcome: "partial", attachment: { outcome: "attached" },
-        status: { outcome: "failed", error: "Status refused" }, trackerTag: { outcome: "written" } }],
+        status: { outcome: "failed", error: "GitHub GraphQL error: Status refused." }, trackerTag: { outcome: "written" } }],
     });
     assert.deepEqual(items(root).find(item => item.id === id)?.tags, [projectItemTag(REF, "attached")]);
     statusReply = "wrong-card";
@@ -634,9 +634,40 @@ test("an opaque card cannot prove that a tracker-owned issue is absent", async t
   await withMockGithub(board([{ id: "private-card", content: null }], (_req, res) => {
     jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
   }), async server => {
+    const preview = await sync(root, { push: true, ids: id });
+    assert.deepEqual((preview.result as { push: unknown }).push, { actionable: 0, statusSkipped: 0,
+      blocked: [{ pmId: id, cardId: undefined, reason: "GitHub returned an incomplete Projects board inventory for issue attachment." }] });
     const result = await captureStderr(() => assert.rejects(sync(root, { push: true, apply: true, ids: id }), /Sync wrote nothing/));
     assert.match(result.stderr.join("\n"), /incomplete Projects board inventory for issue attachment/);
-    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+    assert.ok(server.requests.every(request => !/mutation|issueOrPullRequest/.test(request.body)));
+  });
+});
+
+test("an opaque card introduced during issue lookup fences attachment and preserves known bindings", async t => {
+  const root = tracker(t);
+  const id = create(root, "Lookup race");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const linked = create(root, "Known card", [projectItemTag(REF, "known")]);
+  const cards = [draft("known")];
+  await withMockGithub(board(cards, (_req, res, body) => {
+    if (body.includes("issueOrPullRequest")) {
+      cards.push({ id: "hidden-during-lookup", content: null });
+      jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
+    } else {
+      assert.match(body, /updateProjectV2ItemFieldValue/);
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "known" } } } });
+    }
+  }), async server => {
+    const args = { push: true, ids: id };
+    await sync(root, args);
+    assert.equal(server.requests.length, 2);
+    const first = await captureStderr(() => assert.rejects(sync(root, { ...args, apply: true }), /Sync wrote nothing/));
+    assert.match(first.stderr.join("\n"), /incomplete Projects board inventory for issue attachment/);
+    const noAdd = await sync(root, { ...args, "no-add-missing": true });
+    assert.deepEqual((noAdd.result as { push: unknown }).push, { actionable: 0, statusSkipped: 0 });
+    const { result } = await sync(root, { push: true, apply: true, ids: linked });
+    assert.equal((result as { pushed: number }).pushed, 1);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
   });
 });
 
@@ -1208,43 +1239,30 @@ for (const batched of [true, false]) test(`Status requires the tracker tag after
     assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
     await sdkUpdate(id, { removeTags: [tag] }, { pmRoot });
   }
-  const remove = fs.promises.rm;
-  const itemLock = path.join(pmRoot, "locks", `${id}.lock`);
-  const fileExists = fs.existsSync;
-  let journalSettled = false;
-  /** Restore the filesystem function after the standalone checkpoint. */
-  const restoreRemove = () => { fs.promises.rm = remove; };
-  if (!batched) fs.promises.rm = async (file, options) => {
-    await remove(file, options);
-    if (file === journal) journalSettled = true;
-    // Run the native edit once the journal unlink and item lease release finish.
-    if (journalSettled && !fileExists(itemLock)) {
-      journalSettled = false;
-      await removeTrackerTag();
-    }
-  };
   let inventoryReads = 0;
-  try {
-    await withMockGithub(async (req, res, body, base) => {
-      if (body.includes("items(first:") && ++inventoryReads === 3 && batched) await removeTrackerTag();
-      provider(req, res, body, base);
-    }, async server => {
-      const local = (await sdkGet(id, {}, { pmRoot })).item;
-      const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const,
-        statusField: { id: "status", name: "Status", options: OPTIONS } };
-      const plan = buildProjectPushPlan([local], REF, [], meta.statusField).entries[0]!;
-      const row = batched
-        ? ((await sync(root, { push: true, apply: true, ids: id })).result as { pushReceipts: Array<Record<string, unknown>> }).pushReceipts[0]!
-        : await applyPushEntry(plan, meta, REF, pmRoot, "fixture");
-      assert.equal(row.cardId, cardId);
-      assert.equal(row.outcome, "partial");
-      assert.deepEqual(row.trackerTag, { outcome: "written" });
-      assert.deepEqual(row.status, { outcome: "failed", error: "The tracker tag for the Projects card is missing." });
-      assert.ok(server.requests.every(request => !request.body.includes("mutation")));
-    });
-  } finally {
-    restoreRemove();
-  }
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++inventoryReads === (batched ? 3 : 2)) await removeTrackerTag();
+    provider(req, res, body, base);
+  }, async server => {
+    const local = (await sdkGet(id, {}, { pmRoot })).item;
+    const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const,
+      statusField: { id: "status", name: "Status", options: OPTIONS } };
+    const plan = buildProjectPushPlan([local], REF, [], meta.statusField).entries[0]!;
+    const row = batched
+      ? ((await sync(root, { push: true, apply: true, ids: id })).result as { pushReceipts: Array<Record<string, unknown>> }).pushReceipts[0]!
+      : await applyPushEntry(plan, meta, REF, pmRoot, "fixture");
+    assert.equal(row.cardId, cardId);
+    assert.equal(row.outcome, "partial");
+    if (batched) assert.deepEqual(row.trackerTag, { outcome: "written" });
+    else {
+      const trackerTag = row.trackerTag as { outcome: string; error?: string };
+      assert.equal(trackerTag.outcome, "written");
+      assert.match(trackerTag.error ?? "", /tracker tag.*missing/i);
+      assert.equal(fs.readFileSync(journal, "utf8"), JSON.stringify({ boardId: "board", cardId }));
+    }
+    assert.deepEqual(row.status, { outcome: "failed", error: "The tracker tag for the Projects card is missing." });
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
   assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags ?? [], []);
 });
 
@@ -1390,6 +1408,144 @@ test("a throttled draft retries and definitive HTTP rejection permits a correcte
   });
 });
 
+for (const type of ["RATE_LIMIT", "RATE_LIMITED"]) test(`a GraphQL request-level rate limit allows a later draft push (${type})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Retry after quota reset");
+  const journal = projectDraftJournal(root, id);
+  let limited = true;
+  await withMockGithub(board([], (_req, res, body) => {
+    assert.match(body, /addProjectV2DraftIssue/);
+    if (limited) jsonResponse(res, 200, { errors: [{ type, message: "Fixture GraphQL rate limit" }] }, { "X-RateLimit-Remaining": "0" });
+    else jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "after-reset" } } } });
+  }, false), async server => {
+    const args = { push: true, apply: true, ids: id };
+    await assert.rejects(sync(root, args), (error: unknown) => {
+      assert.ok(error instanceof Error && "context" in error);
+      assert.match(error.message, /Sync wrote nothing/);
+      const { pushReceipts } = error.context as { pushReceipts: Array<{ attachment: { outcome: string } }> };
+      assert.equal(pushReceipts[0]!.attachment.outcome, "failed");
+      return true;
+    });
+    assert.equal(fs.existsSync(journal), false);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+    limited = false;
+    const { result } = await sync(root, args);
+    assert.equal((result as { pushed: number }).pushed, 1);
+    assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags, [projectItemTag(REF, "after-reset")]);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 2);
+  });
+});
+
+for (const [shape, fields] of [
+  ["nested payload", { data: { addProjectV2DraftIssue: { projectItem: null } }, path: ["addProjectV2DraftIssue", "projectItem"] }],
+  ["execution path alone", { path: ["addProjectV2DraftIssue"] }],
+  ["explicit null data", { data: null }],
+] as const) test(`draft execution evidence retains an unconfirmed reservation (${shape})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Dispatched draft");
+  const journal = projectDraftJournal(root, id);
+  const cards: BoardNode[] = [];
+  await withMockGithub(board(cards, (_req, res, body) => {
+    assert.match(body, /addProjectV2DraftIssue/);
+    cards.push(draft("executed"));
+    const { path: errorPath, ...execution } = fields as { path?: readonly string[]; data?: unknown };
+    jsonResponse(res, 200, { ...execution, errors: [{
+      type: shape === "nested payload" ? "FORBIDDEN" : "RATE_LIMITED", message: "Fixture execution error",
+      ...(errorPath ? { path: errorPath } : {}),
+    }] });
+  }, false), async server => {
+    const args = { push: true, apply: true, ids: id };
+    for (let retry = 0; retry < 2; retry++) {
+      await assert.rejects(sync(root, args), (error: unknown) => {
+        assert.match(String(error), /could not confirm any writes/);
+        assert.equal(readFailedProjectsPush(error).pushReceipts[0]!.attachment.outcome, "unknown");
+        return true;
+      });
+      assert.deepEqual(JSON.parse(fs.readFileSync(journal, "utf8")), { boardId: "board" });
+    }
+    assert.equal(cards.length, 1);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+  });
+});
+
+for (const scenario of ["new draft", "recovered wave", "unknown Status"]) test(`confirmed draft remains bound through Status settlement (${scenario})`, async t => {
+  const root = tracker(t);
+  const cardId = "draft-through-status";
+  const tag = projectItemTag(REF, cardId);
+  const recovered = scenario === "recovered wave";
+  const id = create(root, "Preserve pending draft", recovered ? [tag] : []);
+  const journal = projectDraftJournal(root, id);
+  const record = JSON.stringify({ boardId: "board", cardId });
+  const cards = recovered ? [draft(cardId)] : [];
+  if (recovered) {
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.writeFileSync(journal, record);
+  }
+  let journalDuringStatus: string | undefined;
+  let statusAttempts = 0;
+  await withMockGithub(board(cards, async (_req, res, body) => {
+    if (body.includes("addProjectV2DraftIssue")) {
+      cards.push(draft(cardId));
+      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+    } else {
+      assert.match(body, /updateProjectV2ItemFieldValue/);
+      statusAttempts++;
+      journalDuringStatus = fs.existsSync(journal) ? fs.readFileSync(journal, "utf8") : undefined;
+      cards[0]!.fieldValueByName = { name: "Todo", optionId: "todo" };
+      if (scenario === "unknown Status") jsonResponse(res, 502, {});
+      else {
+        await sdkUpdate(id, { removeTags: [tag] }, { pmRoot: root });
+        jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+      }
+    }
+  }), async server => {
+    const args = { push: true, apply: true, ids: id };
+    const first = (await sync(root, args)).result as { pushReceipts: Array<{ outcome: string; status: { outcome: string }; cleanupError?: string }> };
+    assert.equal(journalDuringStatus, record);
+    assert.equal(first.pushReceipts[0]!.outcome, "partial");
+    if (scenario === "unknown Status") {
+      assert.equal(first.pushReceipts[0]!.status.outcome, "unknown");
+      await sdkUpdate(id, { removeTags: [tag] }, { pmRoot: root });
+    } else {
+      assert.equal(first.pushReceipts[0]!.status.outcome, "updated");
+      assert.match(first.pushReceipts[0]!.cleanupError ?? "", /tracker tag.*missing/i);
+    }
+    assert.equal(fs.readFileSync(journal, "utf8"), record);
+    const retry = (await sync(root, args)).result as { pushReceipts: unknown[] };
+    assert.deepEqual(retry.pushReceipts, [{ pmId: id, cardId, outcome: "applied", attachment: { outcome: "reused" },
+      status: { outcome: "unchanged" }, trackerTag: { outcome: "written" } }]);
+    assert.equal(fs.existsSync(journal), false);
+    assert.equal(cards.length, 1);
+    assert.equal(statusAttempts, 1);
+    assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, recovered ? 0 : 1);
+  });
+});
+
+for (const action of ["attachment", "status"] as const) test(`Projects execution errors keep ${action} delivery uncertain`, async t => {
+  const root = tracker(t);
+  const linked = action === "status";
+  const id = create(root, "Uncertain provider write", linked ? [projectItemTag(REF, "card")] : []);
+  if (!linked) await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const mutation = linked ? "updateProjectV2ItemFieldValue" : "addProjectV2ItemById";
+  await withMockGithub(board(linked ? [draft("card")] : [], (_req, res, body) => {
+    if (body.includes("issueOrPullRequest")) {
+      jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
+    } else {
+      assert.ok(body.includes(mutation));
+      const field = linked ? "projectV2Item" : "item";
+      jsonResponse(res, 200, { data: { [mutation]: { [field]: null } },
+        errors: [{ type: "FORBIDDEN", message: "Fixture execution failed", path: [mutation, field] }] });
+    }
+  }), async server => {
+    await assert.rejects(sync(root, { push: true, apply: true, ids: id }), (error: unknown) => {
+      assert.match(String(error), /could not confirm any writes/);
+      assert.deepEqual(readFailedProjectsPush(error).pushReceipts[0]![action], { outcome: "unknown", error: "Fixture execution failed" });
+      return true;
+    });
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+  });
+});
+
 test("a definitive draft refusal survives failed journal cleanup and can be retried", async t => {
   const root = tracker(t);
   const id = create(root, "Refused then corrected");
@@ -1471,28 +1627,30 @@ test("a persisted draft refusal remains definitive until journal unlink succeeds
   }
 });
 
-test("blank provider diagnostics keep typed attachment and Status failures visible", async t => {
+for (const executed of [false, true]) test(`blank provider diagnostics keep typed attachment and Status failures visible (execution: ${executed})`, async t => {
   const root = tracker(t);
   const draftId = create(root, "Attachment with blank detail");
   const statusId = create(root, "Status with blank detail", [projectItemTag(REF, "linked")]);
   await withMockGithub(board([draft("linked")], (_req, res, body) => {
     const mutation = body.includes("addProjectV2DraftIssue") ? "addProjectV2DraftIssue" : "updateProjectV2ItemFieldValue";
     const errors = [{ type: "FORBIDDEN", message: "" }];
-    if (mutation === "updateProjectV2ItemFieldValue") errors.push({ type: "FORBIDDEN", message: " " });
-    jsonResponse(res, 200, { data: { [mutation]: null }, errors });
+    if (executed && mutation === "updateProjectV2ItemFieldValue") errors.push({ type: "FORBIDDEN", message: " " });
+    jsonResponse(res, 200, executed ? { data: { [mutation]: null }, errors } : { errors });
   }), async server => {
     await assert.rejects(sync(root, { push: true, apply: true }), (error: unknown) => {
       assert.ok(error instanceof Error && "context" in error);
-      assert.match(error.message, /Sync wrote nothing; 2 operation/);
+      assert.match(error.message, executed ? /Sync could not confirm any writes; 2 operation/ : /Sync wrote nothing; 2 operation/);
       const { pushFailed, pushReceipts } = error.context as { pushFailed: number; pushReceipts: Array<{
         pmId: string; outcome: string; attachment: unknown; status: unknown;
       }> };
       assert.equal(pushFailed, 2);
       for (const row of pushReceipts) assert.equal(row.outcome, "failed");
+      const outcome = executed ? "unknown" : "failed";
+      const requestError = "GitHub GraphQL error (HTTP 200).";
       assert.deepEqual(pushReceipts.find(row => row.pmId === draftId)?.attachment,
-        { outcome: "failed", error: "GitHub did not confirm the Projects attachment." });
+        { outcome, error: executed ? "GitHub did not confirm the Projects attachment." : requestError });
       assert.deepEqual(pushReceipts.find(row => row.pmId === statusId)?.status,
-        { outcome: "failed", error: "GitHub did not confirm the Projects Status update." });
+        { outcome, error: executed ? "GitHub did not confirm the Projects Status update." : requestError });
       return true;
     });
     assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 2);

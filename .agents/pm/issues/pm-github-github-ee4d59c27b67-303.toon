@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-11-28T17:02:59.274Z"
+updated_at: "2026-11-28T17:56:34.163Z"
 author: pm-github
-comments[37]{created_at,author,text}:
+comments[41]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -46,17 +46,22 @@ comments[37]{created_at,author,text}:
   "2026-11-28T16:40:57.791Z",codex-agent,"Exact-head Greptile review r4727935860 exposed a stale-authority case within the new arbitration. Starting with an issue-owned item, the fixture kept its repaired card tag while an ordinary native writer withdrew issue ownership at the released-pull checkpoint. Before the fix, c41ec9b pulled once and closed the item. Reusing a refreshed status target requires the original issue ownership as well as the exact tracker/card IDs. The existing native writer already guards whichever owner set the arbiter passes."
   "2026-11-28T16:48:34.748Z",codex-agent,"Greptile thread PRRT_kwDOTbN4pM69F_gC confirmed in the released pull path. The pre-fix regression returned pulled 1 and pullFailed 0 after the native ownership withdrawal. The guarded refresh returns pulled 0 and pullFailed 1 while keeping the repaired tag and blocked tracker status. The pinned linked regression passed. Native Bun passed 21 focused cases, including both packed launchers. The 68-file exact-source Node rerun is in progress before delivery."
   "2026-11-28T17:02:59.272Z",codex-agent,"Round 5 delivery c41ec9b13ce60b66875dcf1ceb41c165b6ab1a1d was pushed at 16:34:05 UTC after the shared-runner hold check. Exact-head Node 22 and Node 26 each passed 2,349 tests. Node 26 passed the npm release gate with 100/100/100/100 coverage across 37 authored modules and 11 Bun smoke tests. CI run https://github.com/unbraind/pm-github/actions/runs/46165851684 and CodeQL run https://github.com/unbraind/pm-github/actions/runs/46165851707 finished within the 30-minute window. Semgrep passed. Greptile reported 4/5 and thread PRRT_kwDOTbN4pM69F_gC. CodeRabbit skipped. The Greptile ownership correction is saved locally in 4a2241724128e146606dc27de624c1c48392c5c6. Builds, typecheck, lint, changelog, identity, 4,957-object fresh-clone privacy, the pinned Node regression, and all 21 focused Bun cases passed on the supplement. The supplemental 68-file Node rerun could not finish before the push cutoff, so the supplement stays local. REST issue export remains tracked in #304. Tracker status is open and the claim is released."
+  "2026-11-28T17:17:55.998Z",codex-agent,"Round 6 resumed on the retained branch. Main is an ancestor. The live-tag settlement thread repeats a path already fixed in 6f52d93, and 4a22417 already fences refreshed pull ownership. I will reproduce the remaining four findings and verify both retained fixes. GraphQL request errors omit data and execution errors identify a response path. Status needs a live binding through settlement, and issue attachment preview must use the same absence rule as apply."
+  "2026-11-28T17:22:29.231Z",codex-agent,"On the pre-round-6 checkout, the opaque-card preview promised an issue attachment, both HTTP 200 quota errors left an unresolved reservation, an executed draft with a nested FORBIDDEN error lost its reservation, and three Status cases found the journal missing during dispatch. GraphQL request-error shape omits data and error paths. Only that shape with recognized refusal types clears a draft reservation, including RATE_LIMIT and RATE_LIMITED. See https://spec.graphql.org/September2025/#sec-Response-Format and https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#exceeding-the-rate-limit. The journal now lasts through the shared Status completion path, and the planner owns the opaque-card absence check for preview and both live attachment plans."
+  "2026-11-28T17:24:18.397Z",codex-agent,"Nine isolated behavioral reversions produced the expected failures. PRRT_kwDOTbN4pM69GSfa lost both quota retries. PRRT_kwDOTbN4pM69GSfc lost the reservation independently when the execution-path and data checks were removed, and three nested-payload cases across draft, issue, and Status failed when both checks were removed. PRRT_kwDOTbN4pM69GSfg failed all three pending Status cases with early settlement, and dropping the unknown-Status hold alone lost the recovery ID. PRRT_kwDOTbN4pM69GSfi reopened the opaque-card preview when its planner guard was removed. PRRT_kwDOTbN4pM69D9Pn already has its live-tag fix in 6f52d93. The isolated removal failed both Status-field variants. PRRT_kwDOTbN4pM69F_gC already has its original issue-owner fence in 4a22417. Removing that comparison let the refreshed pull close the item after ownership was withdrawn."
+  "2026-11-28T17:56:32.481Z",codex-agent,"Round 6 targeted gates passed for 2,033 distinct Node cases across 68 touched and cross-reference files. The first run had 2,031 passes and one blank-error fixture failure. The fixture now checks both a definite request refusal and an uncertain execution result with blank diagnostics. The two corrected cases passed on Node and Bun. No production code changed during that rerun. The pinned linked Node command passed 21 cases. Bun passed 23 focused cases including both packed JSON and TOON launchers, plus two blank-diagnostic cases. Typecheck, both builds, lint, docstrings, duplication, and ownership inventory passed. The pre-existing live-tag and original pull-owner fixes were verified and the supplemental ownership commit is included in delivery. Both telemetry opt-outs remained enabled."
 files[7]:
   - path: index.ts
     scope: project
-    note: "Round-one provider receipts and bounded Status waves; Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure."
+    note: "Round-one provider receipts and bounded Status waves; Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure.; Round 6 Projects mutation classification, durable Status settlement, and preview/apply absence checks."
   - path: projects.ts
     scope: project
+    note: "Round 6 Projects mutation classification, durable Status settlement, and preview/apply absence checks."
   - path: test/ownership-consistency.test.ts
     scope: project
   - path: test/project-sync.test.ts
     scope: project
-    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure."
+    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure.; Round 6 Projects mutation classification, durable Status settlement, and preview/apply absence checks."
   - path: test/projects.test.ts
     scope: project
   - path: test/round-eighteen.test.ts
@@ -64,7 +69,7 @@ files[7]:
     note: Round 5 ownership fixtures assert the exact request sequence including the post-tag board checkpoint.
   - path: test/round-seventeen.test.ts
     scope: project
-tests[11]:
+tests[12]:
   - command: "npm run build && PATH=node_modules/.bin:$PATH node --test --test-concurrency=2 test/project-sync.test.ts test/round-eighteen.test.ts test/round-seventeen.test.ts"
     scope: project
     provenance:
@@ -147,9 +152,17 @@ tests[11]:
       created_at: "2026-11-28T16:40:59.963Z"
       source_kind: local_mutation
       source_ref: fix/projects-push-fence-and-partial-receipts
+  - command: "PATH=node_modules/.bin:$PATH node --test --test-name-pattern=\"an opaque card|GraphQL request-level rate limit|draft execution evidence|confirmed draft remains bound|draft cleanup retains the journal|released pull preserves its original issue ownership|Status requires the tracker tag|a rejected Projects status|500 native comma atoms|Projects execution errors|tag-only recovery|persisted draft refusal\" test/project-sync.test.ts"
+    scope: project
+    timeout_seconds: 600
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-28T17:22:36.824Z"
+      source_kind: local_mutation
+      source_ref: fix/projects-push-fence-and-partial-receipts
 docs[2]{path,scope,note}:
-  docs/identity-ownership-inventory.md,project,Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.
-  README.md,project,Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.
+  docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery."
+  README.md,project,"Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-28T01:50:33Z"

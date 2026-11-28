@@ -6540,7 +6540,9 @@ type ProjectMutationAcknowledgement =
   | { outcome: "confirmed"; id: string }
   | { outcome: "failed" | "unknown"; error: string };
 
-const projectMutationRefusals = new Set(["FORBIDDEN", "UNAUTHORIZED", "NOT_FOUND", "UNPROCESSABLE", "GRAPHQL_VALIDATION_FAILED"]);
+const projectMutationRefusals = new Set([
+  "FORBIDDEN", "UNAUTHORIZED", "NOT_FOUND", "UNPROCESSABLE", "GRAPHQL_VALIDATION_FAILED", "RATE_LIMIT", "RATE_LIMITED",
+]);
 
 /** Distinguish an acknowledged mutation, a definitive refusal, and uncertain delivery. */
 async function readProjectMutation<T>(
@@ -6554,7 +6556,9 @@ async function readProjectMutation<T>(
     const id = hasData ? acknowledgedId(data) : undefined;
     if (isProjectNodeId(id) && (expectedId === undefined || id === expectedId)) return { outcome: "confirmed", id };
     const errors = response.errors ?? [];
-    const refusal = errors.length > 0 && errors.every(error => projectMutationRefusals.has(error.type ?? ""));
+    // Request errors omit data and execution paths. Explicit null data can result from execution.
+    const refusal = data === undefined && errors.length > 0 &&
+      errors.every(error => error.path === undefined && projectMutationRefusals.has(error.type ?? ""));
     const error = errors.length
       ? hasData ? errors.map(failure => failure.message).filter(message => message.trim()).join("; ") : graphqlNoDataMessage(response, status)
       : missingId;
@@ -7015,7 +7019,7 @@ async function replanProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: P
   }
   const fresh = buildProjectPushPlan([selected], ref, cards, meta.statusField, { ...options, corpus, quietOwnership: true }).entries[0]!;
   assertProjectPushReplan(entry, fresh);
-  return { current, fresh, cards };
+  return { current, fresh };
 }
 
 type ProjectPushSteps = Omit<ProjectPushReceipt, "pmId" | "outcome">;
@@ -7119,8 +7123,8 @@ async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, bindin
   }
 }
 
-type LinkedProjectPush = ProjectStatusBinding & { cards: ProjectItem[]; pending: boolean };
-type PreparedProjectPush = { steps: ProjectPushSteps; statusBinding?: ProjectStatusBinding };
+type LinkedProjectPush = ProjectStatusBinding & { pending: boolean };
+type PreparedProjectPush = { steps: ProjectPushSteps; statusBinding?: ProjectStatusBinding; draftJournal?: string };
 
 /** Prepare a confirmed card and tracker tag, retaining enough authority to recheck Status separately. */
 async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
@@ -7148,14 +7152,11 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
   const { fresh: planned } = first;
   const node = planned.action === "add-issue" ? await gqlResolveIssueNodeId(planned.issueRepo!, planned.issueNumber!, token) : undefined;
   if (planned.action === "add-issue" && !node) throw new CommandError(`could not resolve node id for ${planned.issueRepo}#${planned.issueNumber}`);
-  const { current, fresh, cards } = node ? await replan() : first;
+  const { current, fresh } = node ? await replan() : first;
 
   let cardId = fresh.itemId;
   let attachment: ProjectPushReceipt["attachment"] = { outcome: "reused" };
   if (fresh.action === "add-issue") {
-    if (cards.some(card => card.content.typename === "Unknown")) {
-      throw new CommandError("GitHub returned an incomplete Projects board inventory for issue attachment.");
-    }
     const result = await gqlAddIssue(meta.id, node!, token);
     if (result.outcome !== "confirmed") return { steps: { ...unattemptedPush, attachment: result } };
     cardId = result.id;
@@ -7173,21 +7174,27 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
   const steps = { ...unattemptedPush, cardId, attachment, trackerTag };
   if (trackerTag.outcome === "failed") return { steps };
 
-  if (recovery?.cardId || fresh.action === "add-draft") {
-    const cleanupError = await settleConfirmedProjectDraft(pmRoot, entry.pmId, projectItemTag(ref, cardId), file);
-    if (cleanupError) {
-      steps.cleanupError = cleanupError;
-      steps.trackerTag = { ...trackerTag, error: cleanupError };
-    }
-  }
-  return { steps, statusBinding: { current, fresh: { ...fresh, itemId: cardId } } };
+  return { steps, statusBinding: { current, fresh: { ...fresh, itemId: cardId } },
+    draftJournal: recovery?.cardId || fresh.action === "add-draft" ? file : undefined };
+}
+
+/** Keep the draft ID through Status and settle it only against the live tracker tag. */
+async function completeProjectPush(prepared: PreparedProjectPush, status: ProjectPushReceipt["status"], pmRoot: string, ref: ProjectRef):
+  Promise<ProjectPushSteps> {
+  const { steps, draftJournal, statusBinding } = prepared;
+  if (!draftJournal || status.outcome === "unknown") return { ...steps, status };
+  const cleanupError = await settleConfirmedProjectDraft(pmRoot, statusBinding!.fresh.pmId, projectItemTag(ref, steps.cardId!), draftJournal);
+  return cleanupError
+    ? { ...steps, status, cleanupError, trackerTag: { ...steps.trackerTag, error: cleanupError } }
+    : { ...steps, status };
 }
 
 /** Apply an attachment or standalone entry and confirm tracker authority before dispatching Status. */
 async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
   pmRoot: string, token: string | undefined, options: PushPlanOptions, preference: ProjectStatusPreference,
 ): Promise<ProjectPushSteps> {
-  const { steps, statusBinding } = await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference);
+  const prepared = await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference);
+  const { steps, statusBinding } = prepared;
   if (!statusBinding) return steps;
   const statusPlan = statusBinding.fresh;
   const cardId = statusPlan.itemId!;
@@ -7201,7 +7208,7 @@ async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
     }
     return replanProjectPush(statusPlan, meta, ref, pmRoot, cards, options);
   }));
-  return { ...steps, status };
+  return completeProjectPush(prepared, status, pmRoot, ref);
 }
 
 /** Execute one push under the workspace ownership lease and retain successes before later steps run. @internal */
@@ -7328,7 +7335,7 @@ async function applyProjectStatusBatch(
         const current = wave.items.get(entry.pmId)!;
         if (entry.action === "noop" || hasJournal || nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
           repaired = true;
-          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference, { current, fresh, cards, pending: hasJournal }));
+          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference, { current, fresh, pending: hasJournal }));
         } else {
           prepared.push({ statusBinding: { current, fresh },
             steps: { ...unattemptedPush, cardId, attachment: { outcome: "reused" }, trackerTag: { outcome: "present" } } });
@@ -7343,13 +7350,14 @@ async function applyProjectStatusBatch(
       ({ wave: planProjectStatusWave(statusEntries, await readProjectPushCorpus(pmRoot), live, meta, ref, options) }),
     ).catch((error: unknown) => ({ error })) : undefined;
     // Map starts the writes for all validated entries before awaiting any of their responses.
-    return Promise.all(prepared.map(async ({ steps, statusBinding }) => {
+    return Promise.all(prepared.map(async row => {
+      const { steps, statusBinding } = row;
       const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, refresh && (async () => {
         if ("error" in refresh) throw refresh.error;
         const fresh = validatedStatusPlan(statusBinding.fresh, refresh.wave);
         return { fresh, current: refresh.wave.items.get(fresh.pmId)! };
       })) : steps.status;
-      return { ...steps, status };
+      return completeProjectPush(row, status, pmRoot, ref);
     }));
   });
 }

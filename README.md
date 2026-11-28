@@ -843,6 +843,9 @@ the card. Status-only updates to already-tagged cards share one fresh board
 and tracker read per wave of up to 16 cards. Concurrent pushes in the same tracker reuse a card that the first push
 attached. A board tag whose card is missing from the live inventory blocks
 replacement. Verify the tag against the board before clearing or replacing it.
+An opaque board card prevents confirming that an unmatched issue is absent,
+so preview and apply both block that attachment. Existing card bindings can
+still be used.
 
 Applied pushes with attempted entries return `pushReceipts` in JSON and TOON.
 Each row includes the tracker item ID, the confirmed card ID when available, and
@@ -870,15 +873,16 @@ authority for its cards across push revalidation. The push can still repair
 their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live
-board Status and the original tracker binding again. If that check finds a
+board Status, tracker binding, and original issue ownership again. If that check finds a
 mapped local Status, it leaves the local status in place. If GitHub rejects Status,
 rerun the same push to update the attached card.
 
 The recovery journal in `runtime/github-project-push/` records a confirmed
-draft ID before writing the tracker tag. The push checks the live tag under the
-native item lock before removing that journal. If the tag has disappeared, it
-keeps the draft ID for the next retry. If GitHub's response lacks a confirmed
-ID, the next push reports `attachment.outcome: unknown` and retains the journal,
+draft ID before writing the tracker tag and keeps it through Status. The push
+checks the live tag under the native item lock before removing that journal.
+If the tag has disappeared or Status delivery is uncertain, the next push can
+recover the same draft. When draft delivery is uncertain, the next push reports
+`attachment.outcome: unknown` and retains the journal,
 even when the tracker already has a tag for a visible card. To reconcile the
 journal, stop pushes for that item and verify the specific draft created by
 the attempt. If you find it, set the journal's `cardId` to that draft's exact
@@ -886,7 +890,10 @@ node ID, leave `boardId` intact, and rerun the push. The retry checks that the
 recorded ID and the live binding agree, including when Status already matches.
 If GitHub confirms that no draft was created, remove the matching journal
 before retrying. When GitHub explicitly refuses a draft, a retry can clear the
-recorded refusal automatically after storage is writable. If the receipt says
+recorded refusal automatically after storage is writable. A GraphQL
+request-level rate-limit response with neither data nor an execution path can
+be retried after the quota resets. Responses with data or a mutation error
+path keep the reservation when the card ID is unconfirmed. If the receipt says
 the refusal could not be recorded, use the definitive refusal to verify and
 remove the original journal after repairing storage. Recovery filenames are
 the SHA-256 of the JSON array `[lowercase owner, project number, tracker item ID]`

@@ -487,6 +487,7 @@ export function buildProjectPushPlan(
   opts: PushPlanOptions = {},
 ): PushPlan {
   const addMissing = opts.addMissing !== false;
+  const hasOpaqueCards = projectItems.some(card => card.content.typename === "Unknown");
   const options = statusField?.options ?? [];
   const selected = pmItems.filter((item): item is PmItemLike => Boolean(item?.id));
   const corpus = (opts.corpus ?? selected).filter((item): item is PmItemLike => Boolean(item));
@@ -535,6 +536,10 @@ export function buildProjectPushPlan(
     }
     if (!addMissing) {
       entries.push({ ...identity, action: "noop", reason: "not on board (--no-add-missing)" });
+      continue;
+    }
+    if (issue.issueRepo && hasOpaqueCards) {
+      entries.push({ ...identity, action: "blocked", reason: "GitHub returned an incomplete Projects board inventory for issue attachment." });
       continue;
     }
     entries.push({ ...identity, ...option, action: issue.issueRepo ? "add-issue" : "add-draft" });
