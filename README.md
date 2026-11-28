@@ -860,8 +860,12 @@ If settling a draft journal also fails, the row includes a separate
 
 The tracker tag is recorded before the Status update. Existing cards are
 checked in bounded waves. After repairing local tags, the push refreshes the
-wave's board and tracker bindings again before sending Status. If GitHub rejects
-Status, rerun the same push to update the attached card.
+wave's board and tracker bindings. If the latest tracker read no longer contains
+the exact card tag, the push reports a failed Status step and retains the tag
+write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
+authority for its cards across push revalidation. The push can still repair
+their tracker tags. If GitHub rejects Status, rerun the same push to update
+the attached card.
 
 The recovery journal in `runtime/github-project-push/` records a confirmed
 draft ID before writing the tracker tag. If GitHub's response lacks a confirmed

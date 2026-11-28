@@ -884,6 +884,89 @@ test("a repaired Status wave retains tag writes when its single post-tag refresh
   });
 });
 
+for (const scenario of ["blocked", "open", "push-only"]) test(`GitHub preference respects applied pull ownership (${scenario})`, async t => {
+  const applyPull = scenario !== "push-only";
+  const initialStatus = scenario === "blocked" ? "blocked" : "open";
+  const root = tracker(t);
+  const id = create(root, "Pull-owned issue", [], initialStatus);
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "pull-owned";
+  const cards = [{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  const provider = board(cards, (_req, res) => jsonResponse(res, 200, {
+    data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } },
+  }));
+  let inventoryReads = 0;
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++inventoryReads === 2 && initialStatus === "blocked") {
+      await sdkUpdate(id, { status: "open" }, { pmRoot: root });
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const directions = applyPull ? { push: true, pull: true } : {};
+    const { result } = await sync(root, { ...directions, apply: true, prefer: "github", ids: id });
+    assert.deepEqual(aggregate(result), { project: "acme/5", prefer: "github", pushed: 1, pushFailed: 0, pulled: applyPull ? 1 : 0, pullFailed: 0 });
+    assert.deepEqual((result as { pushReceipts: unknown[] }).pushReceipts, [{ pmId: id, cardId, outcome: "applied",
+      attachment: { outcome: "reused" }, trackerTag: { outcome: "written" }, status: { outcome: applyPull ? "skipped" : "updated" } }]);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, applyPull ? 0 : 1);
+  });
+  assert.deepEqual(items(root)[0]?.tags, [projectItemTag(REF, cardId)]);
+  assert.equal(items(root)[0]?.status, applyPull ? "closed" : "open");
+});
+
+for (const batched of [true, false]) test(`Status requires the tracker tag after repair (${batched ? "wave" : "standalone"})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Tag changed after repair");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "tag-removed";
+  const tag = projectItemTag(REF, cardId);
+  const cards = [{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  const provider = board(cards, (_req, res) => jsonResponse(res, 200, {
+    data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } },
+  }));
+  const pmRoot = resolvePmRoot(root, root);
+  const journal = projectDraftJournal(root, id);
+  if (!batched) {
+    // Recover a known draft that now wraps an issue, so issue ownership can still resolve the card after tag removal.
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId }));
+  }
+  /** Make a native edit after proving the tag write completed. */
+  async function removeTrackerTag() {
+    assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
+    await sdkUpdate(id, { removeTags: [tag] }, { pmRoot });
+  }
+  const remove = fs.promises.rm;
+  /** Restore the actual filesystem function after the standalone checkpoint. */
+  const restoreRemove = () => { fs.promises.rm = remove; };
+  if (!batched) fs.promises.rm = async (file, options) => {
+    await remove(file, options);
+    if (file === journal) await removeTrackerTag();
+  };
+  let inventoryReads = 0;
+  try {
+    await withMockGithub(async (req, res, body, base) => {
+      if (body.includes("items(first:") && ++inventoryReads === 3 && batched) await removeTrackerTag();
+      provider(req, res, body, base);
+    }, async server => {
+      const local = (await sdkGet(id, {}, { pmRoot })).item;
+      const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const,
+        statusField: { id: "status", name: "Status", options: OPTIONS } };
+      const plan = buildProjectPushPlan([local], REF, [], meta.statusField).entries[0]!;
+      const row = batched
+        ? ((await sync(root, { push: true, apply: true, ids: id })).result as { pushReceipts: Array<Record<string, unknown>> }).pushReceipts[0]!
+        : await applyPushEntry(plan, meta, REF, pmRoot, "fixture");
+      assert.equal(row.cardId, cardId);
+      assert.equal(row.outcome, "partial");
+      assert.deepEqual(row.trackerTag, { outcome: "written" });
+      assert.deepEqual(row.status, { outcome: "failed", error: "The tracker tag for the Projects card is missing." });
+      assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+    });
+  } finally {
+    restoreRemove();
+  }
+  assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags ?? [], []);
+});
+
 test("an unreadable journal directory refuses the push before mutation", async t => {
   const root = tracker(t);
   const id = create(root, "Linked", [projectItemTag(REF, "status")]);
