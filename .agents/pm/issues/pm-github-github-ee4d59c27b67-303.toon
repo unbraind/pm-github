@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-11-28T14:14:55.224Z"
+updated_at: "2026-11-28T16:33:06.455Z"
 author: pm-github
-comments[31]{created_at,author,text}:
+comments[34]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -40,24 +40,28 @@ comments[31]{created_at,author,text}:
   "2026-11-28T13:15:40.957Z",codex-agent,"Round 4 isolated revert proofs: r4727084790: removing the live tag check deleted the confirmed journal after native tag removal with both Status settings. Removing the native lease alone let a competing native update remove the tag during the retry unlink checkpoint. r4727084794: restoring initial-plan-only arbitration failed the late mapped, late rejected, and both mapped-to-unmapped scenarios. Removing only the dispatch-time update failed the post-tag unmapped scenario. The unmapped control pulled, and the already-matched board control kept the fresh mapped choice. r4727084799: restoring the old README failed the cleanupError assertion while the fault fixture still produced a cleanup-only partial receipt. The fixed Node focus passed all 17 cases, including both existing wave and standalone tag-removal tests. The standalone fixture now makes the same native edit after the item lease is released."
   "2026-11-28T13:43:22.525Z",codex-agent,"Round 4 local gates passed: all 2,010 cases across 68 touched and cross-reference Node test files, with zero failures or skips. The Node focus passed 17, the pinned PM-linked run passed 11, and native Bun passed 13 including both packed launchers. Typecheck, build, test compilation, lint, docstrings, duplication, and the syntax-derived identity inventory passed. The prior late --prefer pm follow-up candidate is implemented here in the shared sync arbitration, using fresh Status choices without changing the Projects pull writer. The REST issue-creation analogue remains tracked separately in #304."
   "2026-11-28T14:14:55.224Z",codex-agent,"Round 4 verification for exact head 6f52d933d0de60380e5db885ebe2858997f17077. The shared-runner hold was clear before the push at 13:44:31 UTC. Node 22 passed all 2,339 tests: https://github.com/unbraind/pm-github/actions/runs/46151120726/job/140997774010. CodeQL passed: https://github.com/unbraind/pm-github/actions/runs/46151120717. At the last check inside the 30-minute window, Node 26 was still running the npm release gate, so exact-head coverage certification and the subsequent Bun smoke were pending: https://github.com/unbraind/pm-github/actions/runs/46151120726/job/140997774168 (workflow https://github.com/unbraind/pm-github/actions/runs/46151120726). CI Deep owns the full Bun release gate. The clean-clone privacy check audited 4,909 objects. The resumed session verified and preserved both telemetry opt-out flags. The item remains open with the claim released. This verification receipt is local to preserve the pushed PR head."
+  "2026-11-28T15:58:21.094Z",codex-agent,"Round 5 continued after merging the current main release commit. Both telemetry opt-outs are set for tracker and fixture commands. Repeated journal thread r4727084790 describes the pre-round-4 path; 6f52d93 already checks the live native tag while holding the item lease immediately before unlink. Its adversarial tests cover both Status settings and retry lock contention. The remaining findings are in post-repair revalidation, pull arbitration, and reporting a workspace lease release failure without losing completed steps."
+  "2026-11-28T16:08:07.801Z",codex-agent,"Round 5 rules and isolated proofs. PRRT_kwDOTbN4pM69D9Pn: settle only when the exact tag is live under the native item lease. Repeated report against older code; current head already has 6f52d93. Reverting only the live-tag settlement deleted two journals after a native tag removal. PRRT_kwDOTbN4pM69EvIL: a released push claim cannot use an earlier pull target. Omitting the released-card refresh wrote closed instead of in_progress; dropping the final mapped PM veto overwrote a newer open state. PRRT_kwDOTbN4pM69EvIN: decide standalone Status from the post-tag board. Reusing the original board failed both initial match polarities. PRRT_kwDOTbN4pM69EvIO: revalidate every Status binding after repair before arbitrating. Reinstating either the wave candidate or per-entry target gate independently failed both late mapping and refresh failure fixtures. PRRT_kwDOTbN4pM69EvIS: retain completed writes through lease teardown. Reinstating the pre-mutation failure mapping threw Sync wrote nothing in both the wave and standalone paths after confirmed Status. A dedicated leaseError now carries the teardown failure; prior steps remain in the partial row."
+  "2026-11-28T16:33:04.557Z",codex-agent,"Round 5 local verification passed for 2,020 distinct Node cases across 68 touched and cross-reference files. The first pass ran 2,020 cases with 2,015 passing. Five exact request-count assertions needed the new post-tag board read. Stronger request-sequence assertions and the additional interleaved native edit all passed in the focused rerun of seven cases. No production code changed after the first pass started. The pinned pm linked test passed 17 cases in a disposable non-git workspace. Native Bun passed 20 focused cases, including both packed launchers and their JSON and TOON receipts. Builds, typecheck, lint, docstrings, the duplication gate, the ownership inventory, and isolated tracker health passed. The shared object database has four privacy findings for two commits outside the delivery history. The unchanged privacy gate will audit the exact delivery in a fresh clone before push. Both telemetry opt-outs stayed enabled."
 files[7]:
   - path: index.ts
     scope: project
-    note: "Round-one provider receipts and bounded Status waves; Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration."
+    note: "Round-one provider receipts and bounded Status waves; Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure."
   - path: projects.ts
     scope: project
   - path: test/ownership-consistency.test.ts
     scope: project
   - path: test/project-sync.test.ts
     scope: project
-    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration."
+    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure."
   - path: test/projects.test.ts
     scope: project
   - path: test/round-eighteen.test.ts
     scope: project
+    note: Round 5 ownership fixtures assert the exact request sequence including the post-tag board checkpoint.
   - path: test/round-seventeen.test.ts
     scope: project
-tests[9]:
+tests[10]:
   - command: "npm run build && PATH=node_modules/.bin:$PATH node --test --test-concurrency=2 test/project-sync.test.ts test/round-eighteen.test.ts test/round-seventeen.test.ts"
     scope: project
     provenance:
@@ -124,12 +128,17 @@ tests[9]:
       created_at: "2026-11-28T13:14:12.760Z"
       source_kind: local_mutation
       source_ref: fix/projects-push-fence-and-partial-receipts
-docs[2]:
-  - path: docs/identity-ownership-inventory.md
+  - command: "PATH=node_modules/.bin:$PATH node --test --test-name-pattern=\"draft cleanup retains|PM preference follows the revalidated|unreadable post-repair|standalone Status reads|workspace lease release preserves\" test/project-sync.test.ts"
     scope: project
-  - path: README.md
-    scope: project
-    note: Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.
+    timeout_seconds: 600
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-28T16:07:41.856Z"
+      source_kind: local_mutation
+      source_ref: fix/projects-push-fence-and-partial-receipts
+docs[2]{path,scope,note}:
+  docs/identity-ownership-inventory.md,project,Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.
+  README.md,project,Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-28T01:50:33Z"

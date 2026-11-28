@@ -847,26 +847,31 @@ replacement. Verify the tag against the board before clearing or replacing it.
 Applied pushes with attempted entries return `pushReceipts` in JSON and TOON.
 Each row includes the tracker item ID, the confirmed card ID when available, and
 separate `attachment`, `status`, and `trackerTag` outcomes. A row is
-`partial` when it records at least one confirmed write and either a failed
-step, an uncertain step, or a `cleanupError`. `pushed` counts rows
-with confirmed writes, `pushPartial` counts the partial subset, and `pushFailed`
+`partial` when it records at least one confirmed write alongside a failed or
+uncertain step, a journal `cleanupError`, or a workspace `leaseError`. `pushed`
+counts rows with confirmed writes, `pushPartial` counts the partial subset, and `pushFailed`
 counts failed rows with zero confirmed writes. An issue attachment acknowledgement
 returns `attachment.outcome: confirmed` and the card ID. GitHub can return an
 existing card, so the acknowledgement confirms only that the card exists.
 A batch with only failed writes exits nonzero and exposes those receipts in its
 error context. The message distinguishes unknown delivery from a rejected write.
 If settling a draft journal also fails, the row includes a separate
-`cleanupError` alongside the provider outcome.
+`cleanupError` alongside the provider outcome. If releasing the workspace
+ownership lease fails after push steps finish, the row includes `leaseError`
+and retains those step outcomes.
 
 The tracker tag is recorded before the Status update. Existing cards are
 checked in bounded waves. After repairing local tags, the push refreshes the
-wave's board and tracker bindings. If the latest tracker read no longer contains
+board and tracker bindings before it decides whether a Status write is needed.
+If the latest tracker read no longer contains
 the exact card tag, the push reports a failed Status step and retains the tag
 write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
 authority for its cards across push revalidation. The push can still repair
 their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
-during revalidation suppresses the conflicting pull. A tag-only repair with an
-unmapped tracker status leaves the pull eligible. If GitHub rejects Status,
+during revalidation suppresses the conflicting pull. A tag-only repair with a
+still-unmapped tracker status leaves the pull eligible after checking the live
+board Status and the original tracker binding again. If that check finds a
+mapped local Status, it leaves the local status in place. If GitHub rejects Status,
 rerun the same push to update the attached card.
 
 The recovery journal in `runtime/github-project-push/` records a confirmed

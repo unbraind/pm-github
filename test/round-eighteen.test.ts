@@ -73,7 +73,9 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
       assert.deepEqual(bytes(root, item), peerBytes);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.tags!.some(tag => tag.startsWith("gh-project:")), false);
     } else {
-      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 5);
+      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal");
+      assert.deepEqual(server.requests.map(request => request.body.match(/items\(first:|issueOrPullRequest|addProjectV2ItemById|updateProjectV2ItemFieldValue/)?.[0]),
+        ["items(first:", "issueOrPullRequest", "items(first:", "addProjectV2ItemById", "items(first:", "updateProjectV2ItemFieldValue"]);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.github_url, issueUrl);
       assert.ok((await get(item.id!, {}, { pmRoot: root })).item.tags!.includes(projectItemTag(ref, "ATTACHED_NODE")));
     }
@@ -90,7 +92,8 @@ for (const removeTag of [false, true]) test(`a zero-owner board status needs its
     ? projectInventory(board) : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "EXISTING_NODE" } } } }), async server => {
     const result = await applyPushEntry(plan, meta, ref, root, "fixture");
     assert.equal(result.changed, !removeTag, result.error ?? "Unexpected board result");
-    assert.equal(server.requests.length, removeTag ? 1 : 2);
+    assert.deepEqual(server.requests.map(request => request.body.match(/items\(first:|updateProjectV2ItemFieldValue/)?.[0]),
+      removeTag ? ["items(first:"] : ["items(first:", "items(first:", "updateProjectV2ItemFieldValue"]);
     assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, removeTag ? 0 : 1);
     if (removeTag) assert.match(result.error!, /missing current board tag/);
     assert.deepEqual(bytes(root, item), before);
@@ -106,7 +109,9 @@ test("zero-owner draft creation remains authorized without an issue link or exis
       : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "DRAFT_NODE" } } } });
   }, async server => {
     const result = await applyPushEntry(plan, meta, ref, root, "fixture");
-    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 3);
+    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal");
+    assert.deepEqual(server.requests.map(request => request.body.match(/items\(first:|addProjectV2DraftIssue|updateProjectV2ItemFieldValue/)?.[0]),
+      ["items(first:", "addProjectV2DraftIssue", "items(first:", "updateProjectV2ItemFieldValue"]);
     const after = (await listAllComplete({ includeBody: true }, { pmRoot: root })).items[0]!;
     for (const field of ["title", "type", "created_at", "body"] as const) assert.equal(after[field], item[field]);
     assert.ok(after.tags!.includes(projectItemTag(ref, "DRAFT_NODE")));
@@ -274,7 +279,9 @@ test("board status retains a current matching issue owner", async () => tracker(
   await withMockGithub((_request, response, body) => jsonResponse(response, 200, { data: body.includes("items(first:")
     ? projectInventory(board) : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "EXISTING_NODE" } } } }), async server => {
     const result = await applyPushEntry(plan, meta, ref, root, "fixture");
-    assert.equal(result.changed, true, result.error ?? "Unexpected matching-owner refusal"); assert.equal(server.requests.length, 2);
+    assert.equal(result.changed, true, result.error ?? "Unexpected matching-owner refusal");
+    assert.deepEqual(server.requests.map(request => request.body.match(/items\(first:|updateProjectV2ItemFieldValue/)?.[0]),
+      ["items(first:", "items(first:", "updateProjectV2ItemFieldValue"]);
     assert.deepEqual(bytes(root, item), before);
   });
 }));

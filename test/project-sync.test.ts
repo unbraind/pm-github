@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, resolvePmRoot, runWithActiveExtensions, setActiveExtensionHooks } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, resolvePmRoot, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionServices } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { decode as decodeToon } from "@toon-format/toon";
 import { boundedCli } from "./helpers/bounded-cli.ts";
@@ -891,9 +891,12 @@ test("a repaired Status wave retains tag writes when its single post-tag refresh
 
 for (const scenario of [
   { name: "became-mapped", initial: "blocked", editAt: 2, live: "open", wins: true, writes: true },
+  { name: "became-mapped-after-tag-repair", initial: "blocked", editAt: 3, live: "open", wins: true, writes: true },
   { name: "remains-unmapped", initial: "blocked", wins: false, writes: false },
   { name: "became-unmapped", initial: "open", editAt: 2, live: "blocked", wins: false, writes: false },
   { name: "unmapped-before-dispatch", initial: "open", editAt: 3, live: "blocked", wins: false, writes: false },
+  { name: "unmapped-and-board-moved-before-dispatch", initial: "open", editAt: 3, live: "blocked", moved: true, wins: false, writes: false },
+  { name: "remapped-before-pull-replan", initial: "blocked", remapAt: 4, wins: true, writes: false },
   { name: "matched-before-dispatch", initial: "open", matchAt: 3, wins: true, writes: false, matched: true },
   { name: "late-rejected-status", initial: "blocked", editAt: 2, live: "open", wins: true, writes: true, rejected: true },
 ]) test(`PM preference follows the revalidated Status choice (${scenario.name})`, async t => {
@@ -913,6 +916,10 @@ for (const scenario of [
     if (body.includes("items(first:")) {
       inventoryReads++;
       if (inventoryReads === scenario.editAt) await sdkUpdate(id, { status: scenario.live! }, { pmRoot: root });
+      if (inventoryReads === scenario.remapAt) await sdkUpdate(id, { status: "open" }, { pmRoot: root });
+      if (inventoryReads === scenario.editAt && scenario.moved) {
+        cards[0]!.fieldValueByName = { name: "In Progress", optionId: "doing" };
+      }
       if (inventoryReads === scenario.matchAt) cards[0]!.fieldValueByName = { name: "Todo", optionId: "todo" };
     }
     provider(req, res, body, base);
@@ -927,7 +934,132 @@ for (const scenario of [
   });
   const item = (await sdkGet(id, {}, { pmRoot: root })).item;
   assert.deepEqual(item.tags, [projectItemTag(REF, cardId)]);
-  assert.equal(item.status, scenario.wins ? "open" : "closed");
+  assert.equal(item.status, scenario.wins ? "open" : scenario.moved ? "in_progress" : "closed");
+});
+
+for (const failAt of [3, 4]) test(`an unreadable post-repair Status snapshot withholds pull for that card (read ${failAt})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Unmapped before repair", [], "blocked");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "repaired";
+  const provider = board([{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }]);
+  let reads = 0;
+  await withMockGithub((req, res, body, base) => {
+    if (body.includes("items(first:") && ++reads === failAt) jsonResponse(res, 200, { data: { node: null } });
+    else provider(req, res, body, base);
+  }, async server => {
+    const { result } = await sync(root, { push: true, pull: true, apply: true, prefer: "pm", ids: id });
+    const { pulled, pullFailed, pushReceipts } = result as { pulled: number; pullFailed: number; pushReceipts: unknown[] };
+    assert.equal(pulled, 0);
+    assert.equal(pullFailed, failAt === 4 ? 1 : 0);
+    assert.deepEqual(pushReceipts, [{ pmId: id, cardId, outcome: failAt === 3 ? "partial" : "applied",
+      attachment: { outcome: "reused" }, trackerTag: { outcome: "written" },
+      status: failAt === 3 ? { outcome: "failed", error: "GitHub returned an incomplete Projects board inventory." } : { outcome: "skipped" } }]);
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
+  assert.equal((await sdkGet(id, {}, { pmRoot: root })).item.status, "blocked");
+});
+
+test("bidirectional repair on a board without Status only writes the tracker tag", async t => {
+  const root = tracker(t);
+  const id = create(root, "Tag only");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "tag-only";
+  const cards = [{ id: cardId, content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  await withMockGithub(board(cards, undefined, false), async server => {
+    const { result } = await sync(root, { push: true, pull: true, apply: true, prefer: "pm", ids: id });
+    assert.deepEqual(result, { project: "acme/5", pushed: 1, pushPartial: 0, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm",
+      pushReceipts: [{ pmId: id, cardId, outcome: "applied", attachment: { outcome: "reused" },
+        trackerTag: { outcome: "written" }, status: { outcome: "skipped" } }] });
+    assert.equal(server.requests.filter(request => request.body.includes("items(first:")).length, 2);
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
+});
+
+for (const initiallyMatched of [true, false]) test(`standalone Status reads the board after repairing a tag (first Status matched: ${initiallyMatched})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Issue attached during node resolution");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "just-attached";
+  const cards: BoardNode[] = [];
+  const pmRoot = resolvePmRoot(root, root);
+  const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const,
+    statusField: { id: "status", name: "Status", options: OPTIONS } };
+  const local = (await sdkGet(id, {}, { pmRoot })).item;
+  const plan = buildProjectPushPlan([local], REF, [], meta.statusField).entries[0]!;
+  assert.equal(plan.action, "add-issue");
+  await withMockGithub(board(cards, (_req, res, body) => {
+    if (body.includes("issueOrPullRequest(number:")) {
+      cards.push({ ...(initiallyMatched ? draft(cardId, "Todo", "todo") : draft(cardId)),
+        content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } });
+      jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
+    } else {
+      const call = JSON.parse(body) as GraphqlCall;
+      assert.match(call.query, /updateProjectV2ItemFieldValue/);
+      assert.equal(call.variables.o, "todo");
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+    }
+  }), async server => {
+    const row = await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], beforeMutation: [],
+        onWrite: [{ layer: "project", name: "fixture-remote-status-edit", run: async context => {
+          if (context.path.endsWith(`${id}.toon`)) cards[0]!.fieldValueByName = initiallyMatched
+            ? { name: "Done", optionId: "done" }
+            : { name: "Todo", optionId: "todo" };
+        } }],
+      });
+      return applyPushEntry(plan, meta, REF, pmRoot, "fixture");
+    });
+    assert.equal(row.attachment.outcome, "reused");
+    assert.equal(row.trackerTag.outcome, "written");
+    assert.equal(row.status.outcome, initiallyMatched ? "updated" : "unchanged");
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, initiallyMatched ? 1 : 0);
+  });
+});
+
+for (const batched of [true, false]) test(`workspace lease release preserves all completed push steps (${batched ? "wave" : "standalone"})`, async t => {
+  const root = tracker(t);
+  const cardId = "confirmed-card";
+  const tag = projectItemTag(REF, cardId);
+  const id = create(root, "Completed before lease release", batched ? [tag] : []);
+  const pmRoot = resolvePmRoot(root, root);
+  const settings = await readSettings(pmRoot);
+  let completedStatus = false;
+  let refusedRelease = false;
+  await withMockGithub(board(batched ? [draft(cardId)] : [], (_req, res, body) => {
+    if (body.includes("addProjectV2DraftIssue")) {
+      assert.equal(batched, false);
+      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+    } else {
+      assert.match(body, /updateProjectV2ItemFieldValue/);
+      completedStatus = true;
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+    }
+  }), async () => {
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionServices({ overrides: [{ layer: "project", name: "fixture-lease-release", service: "lock_acquire",
+        run: async ({ payload }) => {
+          const { id: lockId, owner } = payload as { id?: string; owner?: string };
+          if (lockId !== "github-ownership" || owner === "fixture") return { handled: false };
+          const lease = await acquireLockLease(pmRoot, lockId, settings.locks.ttl_seconds, "fixture",
+            false, false, settings.locks.wait_ms);
+          return { handled: true, result: { release: async () => {
+            await lease.release();
+            assert.equal(completedStatus, true);
+            refusedRelease = true;
+            throw new Error("Fixture workspace lease release failed");
+          } } };
+        },
+      }] });
+      const { result } = await sync(root, { push: true, apply: true, ids: id });
+      assert.equal(refusedRelease, true);
+      assert.deepEqual(result, { project: "acme/5", pushed: 1, pushPartial: 1, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm",
+        pushReceipts: [{ pmId: id, cardId, outcome: "partial", leaseError: "Projects push workspace lease release failed — Fixture workspace lease release failed",
+          attachment: { outcome: batched ? "reused" : "attached" }, trackerTag: { outcome: batched ? "present" : "written" },
+          status: { outcome: "updated" } }] });
+    });
+  });
+  assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
 });
 
 for (const statusField of [true, false]) test(`draft cleanup retains the journal when the live tag disappears (Status field: ${statusField})`, async t => {
@@ -1833,6 +1965,6 @@ test("project writers preserve 500 native comma atoms through import and sync wi
     const afterPush = (await sdkGet(pushed.id, {}, { pmRoot })).item;
     assert.deepEqual(new Set(afterPush.tags), new Set([...expected.get(pushed.id)!, projectItemTag(REF, "native-push")]));
     assert.equal(boundaries.get(imported.id), 2);
-    assert.equal(boundaries.get(pushed.id), 5);
+    assert.equal(boundaries.get(pushed.id), 6);
   });
 });
