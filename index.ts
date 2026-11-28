@@ -7,9 +7,9 @@ import { ownValue } from "./own-record.ts";
 import { uniqueGithubLabelNames } from "./label-names.ts";
 import { githubLabelsToTags, importTagArguments, importTagOptions, importTagValues, nativeTagAdditions } from "./import-tags.ts";
 import { importSourceSnapshot } from "./import-source.ts";
+import { githubHttpRefusal, isGithubHttpRefusal } from "./github-http-error.ts";
 export { githubLabelsToTags } from "./import-tags.ts";
 // pm-github — GitHub Issues + Projects v2 sync for pm-cli
-//
 // Capabilities (see manifest.json):
 //   commands   — `pm gh-issues import` (legacy) + `pm github sync` +
 //                `pm github gate` (fail-closed pre-push privacy gate) +
@@ -87,7 +87,7 @@ import {
   type CommitItemMutationsResult,
   type ItemDocument,
   type ItemMetadata,
-  type PmClientOptions,
+  type PmClientOptions, type PmCliExpectedError,
 } from "@unbrained/pm-cli/sdk";
 import { collectNewOrderingCycleWarnings as sdkCollectNewOrderingCycleWarnings } from "@unbrained/pm-cli/sdk/graph";
 
@@ -640,9 +640,9 @@ export function isRetryableStatus(status: number, headers: Record<string, string
   return false;
 }
 
-// Request with rate-limit/backoff handling. Retries on 429/5xx and GitHub
-// rate-limit 403s, honoring Retry-After / X-RateLimit-Reset. Throws on a
-// non-retryable error status so callers can map it to a semantic exit code.
+/** Retry throttled or transient responses with Retry-After or reset backoff,
+ * and expose terminal statuses as provider refusals.
+ */
 async function request(
   method: string,
   url: string,
@@ -664,7 +664,7 @@ async function request(
       attempt++;
       continue;
     }
-    throw new Error(`GitHub API returned HTTP ${res.status} for ${method} ${new URL(url).pathname}`);
+    throw githubHttpRefusal(res.status, method, new URL(url).pathname, token);
   }
 }
 
@@ -2317,9 +2317,9 @@ async function fetchSelectedIssues(repo: string, numbers: readonly number[], opt
     try {
       ({ body } = await fetchJSON(`${githubApiBase()}/repos/${repo}/issues/${number}`, token));
     } catch (err: unknown) {
-      if (!errorMessage(err).startsWith("GitHub API returned HTTP 404 for GET ")) throw err;
+      if (!isGithubHttpRefusal(err) || err.code !== "github_api_http_404") throw err;
       if (opts.expectSource !== undefined) return { issues, missingIssues: [number] };
-      if (!opts.dryRun) throw new Error(`GitHub issue ${repo}#${number} was not found (HTTP 404); no issues were imported.`);
+      if (!opts.dryRun) throw createPmCliExpectedError(`GitHub issue ${repo}#${number} was not found (HTTP 404); no issues were imported. ${err.message}`, { exitCode: EXIT_CODE.NOT_FOUND, context: err.context });
       missingIssues.push(number);
       console.error(`[dry-run] Missing issue: ${repo}#${number} (HTTP 404).`);
       continue;
@@ -3863,11 +3863,11 @@ export async function runImport(
     }
   } catch (err: unknown) {
     const msg = errorMessage(err);
-    const hint = !token && /HTTP 403/.test(msg)
-      ? " — set GITHUB_TOKEN/GH_TOKEN or run `gh auth login` to raise the rate limit (60→5000/hr) and reach private repos"
-      : "";
-    const exitCode = /HTTP 404/.test(msg) ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE;
-    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}${hint}`, exitCode);
+    if (isGithubHttpRefusal(err)) {
+      const exitCode = err.code === "github_api_http_404" ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE;
+      throw createPmCliExpectedError(`Failed to fetch issues from ${repo}: ${msg}`, { exitCode, context: err.context });
+    }
+    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}`);
   }
   if (opts.expectSource !== undefined && missingIssues.length > 0) refuseImportSourceDrift();
 
@@ -6102,13 +6102,13 @@ function detectTokenSource(): "env" | "gh" | "none" {
 
 // Command handler for `pm github validate`: checks token source, gh CLI, rate
 // limit, and the reachable issue counts for the configured repo.
-async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport> {
+async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport & { httpRefusal?: PmCliExpectedError }> {
   const options = ctx.options;
   const repo = optionString(options, "repo") || (ctx.args[0] as string | undefined);
   const gh_cli = detectGhCli();
   const token_source = detectTokenSource();
   const token = resolveGitHubToken();
-  const report: ValidateReport = {
+  const report: ValidateReport & { httpRefusal?: PmCliExpectedError } = {
     ok: true,
     gh_cli,
     token: Boolean(token),
@@ -6150,10 +6150,10 @@ async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport> 
               ".",
           );
         }
-        // fetchJSON only resolves for 2xx; every other status throws into the catch
-        // below, so a returned response is accessible by construction.
         report.messages.push(`Repo ${repo} is accessible (HTTP ${res.status}).`);
       } catch (err: unknown) {
+        // Retain the provider refusal alongside the validation report for the command to render.
+        if (isGithubHttpRefusal(err)) report.httpRefusal = err;
         report.ok = false;
         report.repo_accessible = false;
         report.messages.push(`Repo ${repo} check failed: ${errorMessage(err)}`);
@@ -7677,7 +7677,12 @@ export default defineExtension({
       arguments: [{ name: "owner/repo", required: true, description: "Expected repository boundary" }],
       flags: [{ long: "--limit", value_name: "N", description: "Maximum deliveries per batch, 1 to 100 (default 20)" }],
       async run(ctx: CommandHandlerContext) {
-        return withGithubInvocationScope(ctx.global.path, () => reconcileGithubWebhooks(ctx.pm_root, ctx.args[0] ?? "", ctx.options.limit === undefined ? 20 : Number(ctx.options.limit)));
+        try {
+          return await withGithubInvocationScope(ctx.global.path, () => reconcileGithubWebhooks(ctx.pm_root, ctx.args[0] ?? "", ctx.options.limit === undefined ? 20 : Number(ctx.options.limit)));
+        } catch (error) {
+          if (error instanceof WebhookRefusal && isGithubHttpRefusal(error.cause)) throw error.cause;
+          throw error;
+        }
       },
     });
 
@@ -7788,14 +7793,13 @@ export default defineExtension({
         "Pass --repo <owner/repo> to verify a specific repo is reachable.",
       ],
       async run(ctx: CommandHandlerContext) {
-        const report = await runValidate(ctx);
+        const { httpRefusal, ...report } = await runValidate(ctx);
         const jsonMode = ctx.global.json === true;
         if (!jsonMode) {
           for (const line of report.messages) console.error(line);
         }
         if (!report.ok) {
-          // Surface a non-zero exit for scripts; the report still returns so
-          // --json consumers get structured detail.
+          if (httpRefusal) throw createPmCliExpectedError(report.messages.join(" "), { exitCode: EXIT_CODE.NOT_FOUND, context: httpRefusal.context });
           throw new CommandError(
             report.messages.join(" "),
             report.repo && report.repo_accessible === false ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE,
@@ -7848,7 +7852,10 @@ export default defineExtension({
           }
           return ctx.global.json === true || ctx.options.full === true ? report : compactCloseoutReport(report);
         } catch (error) {
-          // A plain Error would make the host re-run the handler (repeating GitHub reads and remaining closes).
+          if (error instanceof Error && isGithubHttpRefusal(error.cause)) {
+            const { code, context, exitCode } = error.cause;
+            throw createPmCliExpectedError(`${error.message} (${code})`, { exitCode, context });
+          }
           throw new CommandError((error as Error).message, error instanceof CloseoutUsageError ? EXIT_CODE.USAGE : EXIT_CODE.GENERIC_FAILURE);
         }
       },
