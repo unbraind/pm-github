@@ -1,0 +1,46 @@
+id: pm-github-github-ee4d59c27b67-289
+title: "github import: a non-retryable GitHub HTTP status is thrown as a plain Error, so the pm host reports it as an unexpected handler fault (PM-CLI-42 blocked pm-cli's release)"
+description: "GH issue #289: https://github.com/unbraind/pm-github/issues/289 · author @unbraind · created 2026-11-26T12:17:06Z · updated 2026-11-26T12:17:06Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#289","github_author:unbraind"
+created_at: "2026-11-26T12:17:06Z"
+updated_at: "2026-11-28T14:59:10.196Z"
+author: pm-github
+comments[9]{created_at,author,text}:
+  "2026-11-28T13:38:50.631Z",codex-agent,"Imported issue 289 through pm-github. Reproducing the closure-timeline POST failure in non-git consumers using the pinned host; checking REST wrappers and preserved batch receipts. Projects push PR 305 overlaps index.ts, so its Projects handlers and tests are out of scope."
+  "2026-11-28T13:41:10.194Z",codex-agent,"Baseline reproduction: the real pinned pm host ran the import handler twice and exited 1 with extension_command_handler_failed for POST GraphQL 405/404 and REST timeline GET 403. Every npm/Bun and JSON/TOON case failed the refusal assertions. All fixture invocations were tagged as test telemetry."
+  "2026-11-28T13:45:31.391Z",codex-agent,"Implemented the pinned SDK expected-error contract. Terminal HTTP responses carry status, method, pathname and recovery guidance. REST import and validate preserve exit 3. Closeout and webhook keep their lower-level refusal contracts and surface the provider code at the host. Sync and Projects partial results keep their existing batch handling. The packed npm/Bun matrix and HTTP boundary initially passed 59 cases."
+  "2026-11-28T13:49:28.940Z",codex-agent,"PR 305 also edits request() to suppress ambiguous server-error retries on specific Projects writes. This branch leaves its Projects handlers, tests and docs alone. When both changes are combined, use the SDK refusal details.status for its delivery classification and keep its retryServerErrors guard. The minimum SDK has the expected-error factory and guard; the HTTP details object is compatible with that SDK even though its renderer predates structured details."
+  "2026-11-28T14:09:27.430Z",codex-agent,Resumed with telemetry and Sentry disabled for the session. Stopped the previous test runner and retained its completed file results before resuming the interrupted and unverified files.
+  "2026-11-28T14:13:55.861Z",codex-agent,"Behavioral revert proof in a disposable copy: restoring only the original plain Error throw in request() failed all 18 packed host scenarios and the focused HTTP boundary assertion. Node counted 20 failures including the matrix parent. Core import responses again reported extension_command_handler_failed. Bypassing only retries, with typing intact, failed one test because it returned github_api_http_503 instead of retrying to github_api_http_405. The restored pm-linked command passed 60 of 60 cases. The packed consumer passed on the declared minimum SDK 2026.10.23. Both disable flags remained set throughout these runs."
+  "2026-11-28T14:42:13.587Z",codex-agent,"Two selected-import assertions expected the old CommandError class. They now assert the SDK refusal, stable HTTP code and request details while retaining the original exit 3, message and zero-write checks. The affected file will be rerun before push."
+  "2026-11-28T14:56:17.841Z",codex-agent,"Completed the 64 referenced test files. The interrupted run retained 866 passes. The resumed run passed 887 and exposed two old selected-import class assertions. The strengthened selected-import file then passed all 27, covering both cases for 1755 distinct passing checks across the split. Typecheck, lint, documentation and identity-inventory checks passed. Main advanced to the 2026.11.28 release bookkeeping commit with the same dependency pins and no competing mirror for this issue."
+  "2026-11-28T14:59:10.196Z",codex-agent,"The restored packed host and retry controls passed 20 of 20 on the 2026.11.28 release base. The shared Git object-store privacy check found four identity findings on two unreferenced commits. Neither object is reachable from main or the candidate. The unchanged privacy gate is being checked in a clean candidate clone, matching CI object transfer."
+files[9]{path,scope}:
+  closeout.ts,project
+  github-http-error.ts,project
+  index.ts,project
+  test/coverage-remainder.test.ts,project
+  test/github-http-refusal.test.ts,project
+  test/handler-failures.test.ts,project
+  test/http-boundary.test.ts,project
+  test/import-selection.test.ts,project
+  webhooks.ts,project
+tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/github-http-refusal.test.ts test/http-boundary.test.ts,project,240,codex-agent,"2026-11-28T13:45:39.692Z",local_mutation,fix/typed-refusal-for-github-http-status
+  node --test --test-concurrency=2 test/import-selection.test.ts,project,240,codex-agent,"2026-11-28T14:54:24.259Z",local_mutation,fix/typed-refusal-for-github-http-status
+docs[1]{path,scope}:
+  docs/github-http-refusals.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-26T12:17:06Z"
+github_link_only: false
+github_number: 289
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-26T12:17:06Z"
+github_url: "https://github.com/unbraind/pm-github/issues/289"
+body: "## Observed\n\npm-cli's release Sentry gate blocked the 2026-11-26 Auto Release on **PM-CLI-42**, a single event (environment `automation`, pm-cli 2026.11.24, pm-github 2026.11.25 as a project extension) from `pm github import`:\n\n```\nExtensionCommandError: Command \"github import\" failed in extension handler (extension_command_handler_failed:project:pm-github:github import).\nGitHub API returned HTTP 405 for POST [path]\n  index.ts runImport → prepareGithubImport → import-fidelity.ts fetchImportTimeline → githubGraphQL → githubGraphQLResponse → request\n```\n\n`request()` throws a plain `Error` for every non-retryable HTTP status (`index.ts` ~L661). A plain error is a handler crash to the pm host, so it is reported as an unexpected fault. The same happens for a 401, 403, 404 or 422, which are ordinary provider refusals.\n\nA 405 on `POST /graphql` points at a `PM_GITHUB_API_BASE` loopback test server without a GraphQL route, rather than api.github.com. That matters less than the classification.\n\n## Expected\n\nA non-retryable GitHub HTTP status is a typed provider refusal: a pm-style error with a stable code such as `github_api_http_<status>`, the method and path, and a recovery hint. The host then reports it as a refused command rather than a crash, and only genuine defects reach Sentry.\n\n## Acceptance criteria\n\n- `request()` raises a typed refusal for non-retryable statuses, preserving the status and the method/path in its context.\n- A unit test pins that a 405/404/403 from the HTTP boundary server reaches the host as a typed refusal (exit 1), not as `extension_command_handler_failed`.\n- Retryable statuses keep their backoff behaviour."
