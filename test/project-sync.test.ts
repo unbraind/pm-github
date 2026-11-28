@@ -976,6 +976,37 @@ test("bidirectional repair on a board without Status only writes the tracker tag
   });
 });
 
+test("a released pull preserves its original issue ownership through revalidation", async t => {
+  const root = tracker(t);
+  const id = create(root, "Ownership withdrawn after tag repair", [], "blocked");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "withdrawn-owner";
+  const tag = projectItemTag(REF, cardId);
+  const pmRoot = resolvePmRoot(root, root);
+  const settings = await readSettings(pmRoot);
+  const provider = board([{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }]);
+  let reads = 0;
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++reads === 4) {
+      assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
+      await mutateItem({ pmRoot, id, settings, author: "peer", op: "update", mutate: document => {
+        delete document.metadata.github_url;
+        return { changedFields: ["github_url"] };
+      } });
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const syncResult = await captureStderr(() => sync(root, { push: true, pull: true, apply: true, prefer: "pm", ids: id }));
+    assert.deepEqual(aggregate(syncResult.result.result), { project: "acme/5", pushed: 1, pushFailed: 0, pulled: 0, pullFailed: 1, prefer: "pm" });
+    assert.match(syncResult.stderr.join("\n"), /Projects pull issue ownership changed/);
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
+  const item = (await sdkGet(id, {}, { pmRoot })).item;
+  assert.equal(item.github_url, undefined);
+  assert.equal(item.status, "blocked");
+  assert.deepEqual(item.tags, [tag]);
+});
+
 for (const initiallyMatched of [true, false]) test(`standalone Status reads the board after repairing a tag (first Status matched: ${initiallyMatched})`, async t => {
   const root = tracker(t);
   const id = create(root, "Issue attached during node resolution");

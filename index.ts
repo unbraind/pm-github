@@ -7592,6 +7592,11 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     for (const planned of eligible) {
       const e = statusPreference.refreshPull?.has(planned.itemId) ? refreshed.get(planned.itemId) : planned;
       if (e?.pmId !== planned.pmId) continue;
+      if (e !== planned && JSON.stringify(getProjectWriteBinding(e)!.owners) !== JSON.stringify(getProjectWriteBinding(planned)!.owners)) {
+        console.error(`  pull ${planned.pmId} "${planned.title}": Projects pull issue ownership changed after planning.`);
+        pullFailed++;
+        continue;
+      }
       const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
