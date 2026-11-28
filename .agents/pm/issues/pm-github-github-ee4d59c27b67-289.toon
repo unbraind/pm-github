@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#289","github_author:unbraind"
 created_at: "2026-11-26T12:17:06Z"
-updated_at: "2026-11-28T19:05:06.922Z"
+updated_at: "2026-11-28T19:35:27.651Z"
 author: pm-github
-comments[15]{created_at,author,text}:
+comments[16]{created_at,author,text}:
   "2026-11-28T13:38:50.631Z",codex-agent,"Imported issue 289 through pm-github. Reproducing the closure-timeline POST failure in non-git consumers using the pinned host; checking REST wrappers and preserved batch receipts. Projects push PR 305 overlaps index.ts, so its Projects handlers and tests are out of scope."
   "2026-11-28T13:41:10.194Z",codex-agent,"Baseline reproduction: the real pinned pm host ran the import handler twice and exited 1 with extension_command_handler_failed for POST GraphQL 405/404 and REST timeline GET 403. Every npm/Bun and JSON/TOON case failed the refusal assertions. All fixture invocations were tagged as test telemetry."
   "2026-11-28T13:45:31.391Z",codex-agent,"Implemented the pinned SDK expected-error contract. Terminal HTTP responses carry status, method, pathname and recovery guidance. REST import and validate preserve exit 3. Closeout and webhook keep their lower-level refusal contracts and surface the provider code at the host. Sync and Projects partial results keep their existing batch handling. The packed npm/Bun matrix and HTTP boundary initially passed 59 cases."
@@ -24,7 +24,8 @@ comments[15]{created_at,author,text}:
   "2026-11-28T18:59:11.458Z",codex-agent,"Round 2. Pulled the PR branch and fetched main. Main already contains PRs 298, 301 and 302 and is an ancestor of this branch. GitHub synthetic merge tree matches the branch byte for byte. The Node 26 release audit found only index.ts lines 7856-7858 missing in package coverage, at the registered Closeout SDK refusal rethrow. Add a source-registered handler test against real HTTP and a real non-git SDK tracker. Keep product code and coverage configuration intact."
   "2026-11-28T19:00:38.928Z",codex-agent,"Focused source c8 receipt records one hit each at index.ts lines 7856, 7857 and 7858. In a disposable copy, forwarding the provider cause directly made the new test fail on the missing workflow diagnostic. The PM-linked test passed 1 of 1 on the unchanged production implementation. The full touched Closeout test file is running with c8 receipts. The previous Node 26 attempt was cancelled after 30m06s and its later attempt failed coverage after 21m29s."
   "2026-11-28T19:05:04.283Z",codex-agent,"Full touched test file passed 97 of 97 with c8 collection in under four minutes. Its index.ts report confirms all three previously missing source lines executed. Typecheck, build, test build, lint and ownership inventory passed. The commit adds only the behavioral test and the tracker record. The unchanged package-wide thresholds will be checked by exact-head CI."
-files[10]{path,scope}:
+  "2026-11-28T19:35:24.791Z",codex-agent,"Exact-head run 46179375788 confirmed 100% lines, statements and functions. Branches reached 99.98%, with only the typed webhook cause unwrap at index.ts line 7683 missing. The registered webhook source test confirms the typed 401, request details, one attempt and durable delivery. Its removal control failed the SDK expected-error assertion. The restored file passed 14 of 14 and c8 recorded one hit for the missing branch. No production code, thresholds or workflows changed."
+files[11]{path,scope}:
   closeout.ts,project
   github-http-error.ts,project
   index.ts,project
@@ -34,12 +35,14 @@ files[10]{path,scope}:
   test/handler-failures.test.ts,project
   test/http-boundary.test.ts,project
   test/import-selection.test.ts,project
+  test/webhooks.test.ts,project
   webhooks.ts,project
-tests[4]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[5]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/github-http-refusal.test.ts test/http-boundary.test.ts,project,240,codex-agent,"2026-11-28T13:45:39.692Z",local_mutation,fix/typed-refusal-for-github-http-status
   node --test --test-concurrency=2 test/import-selection.test.ts,project,240,codex-agent,"2026-11-28T14:54:24.259Z",local_mutation,fix/typed-refusal-for-github-http-status
   node --test --test-concurrency=2 --test-name-pattern='permission-limited read token fails closed|closeout contract keeps sync safety' test/closeout-workflow.test.ts,project,240,codex-agent,"2026-11-28T15:11:10.908Z",local_mutation,fix/typed-refusal-for-github-http-status
   node --test --test-concurrency=2 --test-name-pattern='registered closeout preserves the typed GitHub refusal' test/closeout.test.ts,project,120,codex-agent,"2026-11-28T18:59:14.848Z",local_mutation,fix/typed-refusal-for-github-http-status
+  node --test --test-concurrency=2 --test-name-pattern='registered webhook reconciliation surfaces' test/webhooks.test.ts,project,120,codex-agent,"2026-11-28T19:34:47.816Z",local_mutation,fix/typed-refusal-for-github-http-status
 docs[1]{path,scope}:
   docs/github-http-refusals.md,project
 github_close_reason: ""
