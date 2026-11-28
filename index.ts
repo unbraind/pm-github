@@ -68,7 +68,7 @@ import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
 
 import {
-  PmClient, createPmCliExpectedError,
+  PmClient, createPmCliExpectedError, acquireLockLease, get as sdkGetItem,
   comments as pmCommentsFn,
   commitItemMutations as sdkCommitItemMutations,
   isExternalDependencyReference,
@@ -7027,6 +7027,26 @@ async function removeProjectDraftRecovery(file: string, context: string): Promis
     (error: unknown) => `${context}, but draft recovery cleanup failed — ${errorMessage(error)}`);
 }
 
+/** Settle a confirmed draft only while its exact native tag is protected by the item lease. */
+async function settleConfirmedProjectDraft(pmRoot: string, pmId: string, tag: string, file: string): Promise<string | undefined> {
+  try {
+    const settings = await sdkReadSettings(pmRoot);
+    const lease = await acquireLockLease(pmRoot, pmId, settings.locks.ttl_seconds, "pm-github:project-draft",
+      false, settings.governance.force_required_for_stale_lock, settings.locks.wait_ms);
+    try {
+      return await lease.fence(async () => {
+        const { item } = await sdkGetItem(pmId, {}, { pmRoot, noExtensions: true });
+        if (nativeTagAdditions(item.tags, [tag]).length) throw new CommandError("The tracker tag is missing. The draft journal was retained.");
+        return removeProjectDraftRecovery(file, "tracker tag confirmed");
+      });
+    } finally {
+      await lease.release();
+    }
+  } catch (error) {
+    return `draft recovery cleanup deferred — ${errorMessage(error)}`;
+  }
+}
+
 /** Reserve a draft attempt durably before sending its non-idempotent mutation. */
 async function attachProjectDraft(file: string, boardId: string, title: string, body: string | undefined, token: string | undefined):
   Promise<Pick<ProjectPushSteps, "cardId" | "attachment" | "cleanupError">> {
@@ -7063,16 +7083,24 @@ async function confirmProjectPushTag(
 }
 
 type ProjectStatusBinding = { current: PmItem; fresh: PushPlanEntry };
-const noPullStatusCards: ReadonlySet<string> = new Set();
+type ProjectStatusPreference = { pull: ReadonlySet<string>; push?: Set<string> };
+const noProjectStatusPreference: ProjectStatusPreference = { pull: new Set() };
+
+/** Record the latest mapped choice, including Status that already matches the refreshed board. */
+function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId: string, plan: PushPlanEntry): void {
+  if (plan.targetOptionName) preference.push?.add(cardId);
+  else preference.push?.delete(cardId);
+}
 
 /** Send Status only for a push-owned card whose latest certified tracker item carries its tag. */
 async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, binding: ProjectStatusBinding, token: string | undefined,
-  pullStatusCards: ReadonlySet<string>, recheck?: () => Promise<ProjectStatusBinding>,
+  preference: ProjectStatusPreference, recheck?: () => Promise<ProjectStatusBinding>,
 ): Promise<ProjectPushReceipt["status"]> {
   try {
     const cardId = binding.fresh.itemId!;
-    if (pullStatusCards.has(cardId)) return { outcome: "skipped" };
+    if (preference.pull.has(cardId)) return { outcome: "skipped" };
     const { fresh, current } = binding.fresh.targetOptionId && recheck ? await recheck() : binding;
+    rememberProjectStatusChoice(preference, cardId, fresh);
     if (!fresh.targetOptionId) return { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
     if (nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
       throw new CommandError("The tracker tag for the Projects card is missing.");
@@ -7089,7 +7117,7 @@ type PreparedProjectPush = { steps: ProjectPushSteps; statusBinding?: ProjectSta
 
 /** Prepare a confirmed card and tracker tag, retaining enough authority to recheck Status separately. */
 async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
-  pmRoot: string, token: string | undefined, options: PushPlanOptions, linked?: LinkedProjectPush,
+  pmRoot: string, token: string | undefined, options: PushPlanOptions, preference: ProjectStatusPreference, linked?: LinkedProjectPush,
 ): Promise<PreparedProjectPush> {
   const file = path.join(projectRecoveryDirectory(pmRoot), projectRecoveryName(ref, entry.pmId));
   const recovery = linked && !linked.pending ? undefined : await readProjectDraftRecovery(file);
@@ -7133,30 +7161,26 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
     attachment = draft.attachment;
   }
   if (!cardId) return { steps: unattemptedPush };
+  rememberProjectStatusChoice(preference, cardId, fresh);
   const trackerTag = await confirmProjectPushTag(pmRoot, ref, cardId, current, fresh, file, meta.id);
   const steps = { ...unattemptedPush, cardId, attachment, trackerTag };
   if (trackerTag.outcome === "failed") return { steps };
 
   if (recovery?.cardId || fresh.action === "add-draft") {
-    const cleanupError = await removeProjectDraftRecovery(file, "tracker tag confirmed");
+    const cleanupError = await settleConfirmedProjectDraft(pmRoot, entry.pmId, projectItemTag(ref, cardId), file);
     if (cleanupError) {
       steps.cleanupError = cleanupError;
       steps.trackerTag = { ...trackerTag, error: cleanupError };
     }
   }
-  const statusPlan = { ...fresh, itemId: cardId };
-  if (entry.action === "noop" && statusPlan.targetOptionId) {
-    statusPlan.targetOptionId = undefined;
-    statusPlan.targetOptionName = undefined;
-  }
-  return { steps, statusBinding: { current, fresh: statusPlan }, cards };
+  return { steps, statusBinding: { current, fresh: { ...fresh, itemId: cardId } }, cards };
 }
 
 /** Apply an attachment or standalone entry and confirm tracker authority before dispatching Status. */
 async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
-  pmRoot: string, token: string | undefined, options: PushPlanOptions, pullStatusCards: ReadonlySet<string>,
+  pmRoot: string, token: string | undefined, options: PushPlanOptions, preference: ProjectStatusPreference,
 ): Promise<ProjectPushSteps> {
-  const { steps, statusBinding, cards } = await prepareProjectPush(entry, meta, ref, pmRoot, token, options);
+  const { steps, statusBinding, cards } = await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference);
   if (!statusBinding) return steps;
   const statusPlan = statusBinding.fresh;
   const cardId = statusPlan.itemId!;
@@ -7167,17 +7191,17 @@ async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
       ? { typename: "Issue", title: statusPlan.title, repo: statusPlan.issueRepo, number: statusPlan.issueNumber }
       : { typename: "DraftIssue", title: statusPlan.title },
   }];
-  const status = await applyProjectPushStatus(meta, ref, statusBinding, token, pullStatusCards,
+  const status = await applyProjectPushStatus(meta, ref, statusBinding, token, preference,
     () => replanProjectPush(statusPlan, meta, ref, pmRoot, statusCards, options));
   return { ...steps, status };
 }
 
 /** Execute one push under the workspace ownership lease and retain successes before later steps run. @internal */
 export async function applyPushEntry(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
-  pmPath: string, token: string | undefined, options: PushPlanOptions = {}, pullStatusCards = noPullStatusCards,
+  pmPath: string, token: string | undefined, options: PushPlanOptions = {}, preference = noProjectStatusPreference,
 ): Promise<ReturnType<typeof projectPushReceipt>> {
   const steps = await readGithubWorkspace(pmPath).then(({ pmRoot }) =>
-    withGithubOwnershipLock(pmRoot, () => performProjectPush(entry, meta, ref, pmRoot, token, options, pullStatusCards)))
+    withGithubOwnershipLock(pmRoot, () => performProjectPush(entry, meta, ref, pmRoot, token, options, preference)))
     .catch((error: unknown): ProjectPushSteps => ({ ...unattemptedPush, attachment: { outcome: "failed", error: errorMessage(error) } }));
   return projectPushReceipt(entry, steps);
 }
@@ -7265,7 +7289,7 @@ function validatedStatusPlan(entry: PushPlanEntry, wave: ReturnType<typeof planP
 /** Repair local links serially, then dispatch Status from one certified snapshot for the whole wave. */
 async function applyProjectStatusBatch(
   entries: PushPlanEntry[], meta: ProjectMeta, ref: ProjectRef, pmRoot: string, token: string | undefined, options: PushPlanOptions,
-  pullStatusCards: ReadonlySet<string>,
+  preference: ProjectStatusPreference,
 ): Promise<Array<ReturnType<typeof projectPushReceipt>>> {
   return withGithubOwnershipLock(pmRoot, async () => {
     const pending = await pendingProjectPushIds(pmRoot, ref, entries);
@@ -7281,7 +7305,7 @@ async function applyProjectStatusBatch(
         const current = wave.items.get(entry.pmId)!;
         if (entry.action === "noop" || hasJournal || nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
           repaired = true;
-          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, { current, fresh, cards, pending: hasJournal }));
+          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference, { current, fresh, cards, pending: hasJournal }));
         } else {
           prepared.push({ statusBinding: { current, fresh },
             steps: { ...unattemptedPush, cardId, attachment: { outcome: "reused" }, trackerTag: { outcome: "present" } } });
@@ -7297,7 +7321,7 @@ async function applyProjectStatusBatch(
     ).catch((error: unknown) => ({ error })) : undefined;
     // Map starts the writes for all validated entries before awaiting any of their responses.
     return Promise.all(prepared.map(async ({ steps, statusBinding }, i) => {
-      const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, pullStatusCards, refresh && (async () => {
+      const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, refresh && (async () => {
         if ("error" in refresh) throw refresh.error;
         const fresh = validatedStatusPlan(statusBinding.fresh, refresh.wave);
         return { fresh, current: refresh.wave.items.get(fresh.pmId)! };
@@ -7444,10 +7468,11 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
-  // Conflict resolution when applying both directions. GitHub preference also
-  // applies to Status targets produced by a later push revalidation.
-  const pushItemIds = new Set((pushPlan?.entries ?? []).filter((e) => e.action === "set-status").map((e) => e.itemId));
+  // Start with the planned conflicts. Push updates its claims as fresh Status
+  // decisions become available, before pull consumes the preference.'
+  const pushItemIds = new Set((pushPlan?.entries ?? []).flatMap(e => e.action === "set-status" ? [e.itemId!] : []));
   const pullStatusCards = new Set(applyPull && prefer === "github" ? pullPlan!.entries.map(e => e.itemId) : []);
+  const statusPreference = { pull: pullStatusCards, push: pushItemIds };
 
   const pushEntries = pushPlan?.entries ?? [];
   const pendingPushIds = pushPlan ? await pendingProjectPushIds(workspace.pmRoot, ref, pushEntries) : new Set<string>();
@@ -7498,17 +7523,16 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pushReceipts: ProjectPushReceipt[] = [];
   if (applyPush && pushPlan) {
     const trackerItems = new Map(scoped.selected.map(item => [item.id, item]));
-    const preferred = pushCandidates.flatMap(entry => {
-      if (entry.action !== "set-status" || !pullStatusCards.has(entry.itemId!)) return [entry];
+    const preferred = pushCandidates.filter(entry => {
+      if (entry.action !== "set-status" || !pullStatusCards.has(entry.itemId!)) return true;
       // Keep needed tag repairs and journal reconciliation even when pull owns Status.
       const tag = projectItemTag(ref, entry.itemId!);
-      if (nativeTagAdditions(trackerItems.get(entry.pmId)!.tags, [tag]).length) return [entry];
-      return pendingPushIds.has(entry.pmId) ? [{ ...entry, action: "noop" as const }] : [];
+      return nativeTagAdditions(trackerItems.get(entry.pmId)!.tags, [tag]).length > 0 || pendingPushIds.has(entry.pmId);
     });
     for (const batch of projectPushBatches(preferred)) {
       const rows = batch.linked
-        ? await applyProjectStatusBatch(batch.entries, meta, ref, workspace.pmRoot, token, pushOptions, pullStatusCards)
-        : [await applyPushEntry(batch.entries[0]!, meta, ref, workspace.pmRoot, token, pushOptions, pullStatusCards)];
+        ? await applyProjectStatusBatch(batch.entries, meta, ref, workspace.pmRoot, token, pushOptions, statusPreference)
+        : [await applyPushEntry(batch.entries[0]!, meta, ref, workspace.pmRoot, token, pushOptions, statusPreference)];
       for (const { changed, error, ...receipt } of rows) {
         pushReceipts.push(receipt);
         if (error) console.error(`  push ${receipt.pmId} (${receipt.outcome}): ${error}`);

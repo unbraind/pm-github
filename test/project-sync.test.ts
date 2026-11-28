@@ -550,7 +550,12 @@ test("a tag-only recovery remains a confirmed write when journal cleanup fails",
     assert.equal(result.outcome, "partial");
     assert.equal(result.attachment.outcome, "attached");
     assert.equal(result.trackerTag.outcome, "written");
+    assert.equal(result.status.outcome, "skipped");
+    assert.match(result.cleanupError!, /draft recovery cleanup failed/);
     assert.match(result.trackerTag.error!, /draft recovery cleanup failed/);
+    const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const partialDefinition = readme.match(/`partial` when[\s\S]*?(?=`pushed`)/)?.[0] ?? "";
+    assert.match(partialDefinition, /`cleanupError`/);
   });
   assert.deepEqual(items(root).find(item => item.id === id)?.tags, [projectItemTag(REF, "cleanup-card")]);
 });
@@ -884,6 +889,111 @@ test("a repaired Status wave retains tag writes when its single post-tag refresh
   });
 });
 
+for (const scenario of [
+  { name: "became-mapped", initial: "blocked", editAt: 2, live: "open", wins: true, writes: true },
+  { name: "remains-unmapped", initial: "blocked", wins: false, writes: false },
+  { name: "became-unmapped", initial: "open", editAt: 2, live: "blocked", wins: false, writes: false },
+  { name: "unmapped-before-dispatch", initial: "open", editAt: 3, live: "blocked", wins: false, writes: false },
+  { name: "matched-before-dispatch", initial: "open", matchAt: 3, wins: true, writes: false, matched: true },
+  { name: "late-rejected-status", initial: "blocked", editAt: 2, live: "open", wins: true, writes: true, rejected: true },
+]) test(`PM preference follows the revalidated Status choice (${scenario.name})`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Locally preferred issue", [], scenario.initial);
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "local-first";
+  const cards = [{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  const provider = board(cards, (_req, res, body) => {
+    const call = JSON.parse(body) as GraphqlCall;
+    assert.equal(call.variables.o, "todo");
+    if (scenario.rejected) jsonResponse(res, 200, { errors: [{ type: "FORBIDDEN", message: "Fixture late refusal" }] });
+    else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+  });
+  let inventoryReads = 0;
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:")) {
+      inventoryReads++;
+      if (inventoryReads === scenario.editAt) await sdkUpdate(id, { status: scenario.live! }, { pmRoot: root });
+      if (inventoryReads === scenario.matchAt) cards[0]!.fieldValueByName = { name: "Todo", optionId: "todo" };
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const { result } = await sync(root, { push: true, pull: true, apply: true, prefer: "pm", ids: id });
+    assert.deepEqual(aggregate(result), { project: "acme/5", prefer: "pm", pushed: 1, pushFailed: 0, pulled: scenario.wins ? 0 : 1, pullFailed: 0 });
+    const status = scenario.rejected ? { outcome: "failed", error: "GitHub GraphQL error: Fixture late refusal." }
+      : { outcome: scenario.matched ? "unchanged" : scenario.writes ? "updated" : "skipped" };
+    assert.deepEqual((result as { pushReceipts: unknown[] }).pushReceipts, [{ pmId: id, cardId, outcome: scenario.rejected ? "partial" : "applied",
+      attachment: { outcome: "reused" }, trackerTag: { outcome: "written" }, status }]);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, scenario.writes ? 1 : 0);
+  });
+  const item = (await sdkGet(id, {}, { pmRoot: root })).item;
+  assert.deepEqual(item.tags, [projectItemTag(REF, cardId)]);
+  assert.equal(item.status, scenario.wins ? "open" : "closed");
+});
+
+for (const statusField of [true, false]) test(`draft cleanup retains the journal when the live tag disappears (Status field: ${statusField})`, async t => {
+  const root = tracker(t);
+  const cardId = "retained-draft";
+  const tag = projectItemTag(REF, cardId);
+  const id = create(root, "Pending draft", [tag]);
+  const pmRoot = resolvePmRoot(root, root);
+  const file = projectDraftJournal(root, id);
+  const record = JSON.stringify({ boardId: "board", cardId });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, record);
+  const read = fs.promises.readFile;
+  const remove = fs.promises.rm;
+  let interrupted = false;
+  let retry = false;
+  let leaseProved = false;
+  fs.promises.readFile = (async (...args: Parameters<typeof read>) => {
+    const result = await read(...args);
+    if (args[0] === file && !interrupted) {
+      interrupted = true;
+      await sdkUpdate(id, { removeTags: [tag] }, { pmRoot });
+    }
+    return result;
+  }) as typeof read;
+  fs.promises.rm = async (target, options) => {
+    if (target === file && retry) {
+      await assert.rejects(withEnv({ PM_LOCK_WAIT_MS: "0" }, () => sdkUpdate(id, { removeTags: [tag] }, { pmRoot })), /lock/i);
+      leaseProved = true;
+    }
+    await remove(target, options);
+  };
+  /** Restore the filesystem after these native edit checkpoints. */
+  const restoreFilesystem = () => {
+    fs.promises.readFile = read;
+    fs.promises.rm = remove;
+  };
+  try {
+    await withMockGithub(board([draft(cardId)], (_req, res, body) => {
+      assert.match(body, /updateProjectV2ItemFieldValue/);
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+    }, statusField), async server => {
+      const args = { push: true, apply: true, ids: id };
+      await assert.rejects(sync(root, args), (error: unknown) => {
+        assert.equal(fs.existsSync(file), true, "a vanished live tag must keep the confirmed draft journal");
+        assert.ok(error instanceof Error && "context" in error);
+        const { pushReceipts: [receipt] } = error.context as { pushReceipts: { outcome: string; cleanupError?: string }[] };
+        assert.equal(receipt?.outcome, "failed");
+        assert.match(receipt?.cleanupError ?? "", /tracker tag.*missing/i);
+        return true;
+      });
+      assert.equal(fs.readFileSync(file, "utf8"), record);
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+      retry = true;
+      const { result } = await sync(root, args);
+      assert.equal((result as { pushed: number }).pushed, 1);
+      assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
+      assert.equal(fs.existsSync(file), false);
+      assert.equal(leaseProved, true, "a native writer must be locked out until journal unlink");
+      assert.ok(server.requests.every(request => !request.body.includes("addProjectV2DraftIssue")));
+    });
+  } finally {
+    restoreFilesystem();
+  }
+});
+
 for (const scenario of ["blocked", "open", "push-only"]) test(`GitHub preference respects applied pull ownership (${scenario})`, async t => {
   const applyPull = scenario !== "push-only";
   const initialStatus = scenario === "blocked" ? "blocked" : "open";
@@ -936,11 +1046,19 @@ for (const batched of [true, false]) test(`Status requires the tracker tag after
     await sdkUpdate(id, { removeTags: [tag] }, { pmRoot });
   }
   const remove = fs.promises.rm;
-  /** Restore the actual filesystem function after the standalone checkpoint. */
+  const itemLock = path.join(pmRoot, "locks", `${id}.lock`);
+  const fileExists = fs.existsSync;
+  let journalSettled = false;
+  /** Restore the filesystem function after the standalone checkpoint. */
   const restoreRemove = () => { fs.promises.rm = remove; };
   if (!batched) fs.promises.rm = async (file, options) => {
     await remove(file, options);
-    if (file === journal) await removeTrackerTag();
+    if (file === journal) journalSettled = true;
+    // Run the native edit once the journal unlink and item lease release finish.
+    if (journalSettled && !fileExists(itemLock)) {
+      journalSettled = false;
+      await removeTrackerTag();
+    }
   };
   let inventoryReads = 0;
   try {

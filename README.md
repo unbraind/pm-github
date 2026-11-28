@@ -847,8 +847,8 @@ replacement. Verify the tag against the board before clearing or replacing it.
 Applied pushes with attempted entries return `pushReceipts` in JSON and TOON.
 Each row includes the tracker item ID, the confirmed card ID when available, and
 separate `attachment`, `status`, and `trackerTag` outcomes. A row is
-`partial` when it records a confirmed write and another step was refused or
-has uncertain delivery. `pushed` counts rows
+`partial` when it records at least one confirmed write and either a failed
+step, an uncertain step, or a `cleanupError`. `pushed` counts rows
 with confirmed writes, `pushPartial` counts the partial subset, and `pushFailed`
 counts failed rows with zero confirmed writes. An issue attachment acknowledgement
 returns `attachment.outcome: confirmed` and the card ID. GitHub can return an
@@ -864,11 +864,15 @@ wave's board and tracker bindings. If the latest tracker read no longer contains
 the exact card tag, the push reports a failed Status step and retains the tag
 write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
 authority for its cards across push revalidation. The push can still repair
-their tracker tags. If GitHub rejects Status, rerun the same push to update
-the attached card.
+their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
+during revalidation suppresses the conflicting pull. A tag-only repair with an
+unmapped tracker status leaves the pull eligible. If GitHub rejects Status,
+rerun the same push to update the attached card.
 
 The recovery journal in `runtime/github-project-push/` records a confirmed
-draft ID before writing the tracker tag. If GitHub's response lacks a confirmed
+draft ID before writing the tracker tag. The push checks the live tag under the
+native item lock before removing that journal. If the tag has disappeared, it
+keeps the draft ID for the next retry. If GitHub's response lacks a confirmed
 ID, the next push reports `attachment.outcome: unknown` and retains the journal,
 even when the tracker already has a tag for a visible card. To reconcile the
 journal, stop pushes for that item and verify the specific draft created by
