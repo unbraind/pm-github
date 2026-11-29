@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-11-29T10:09:13.207Z"
+updated_at: "2026-11-29T10:39:43.973Z"
 author: pm-github
-comments[47]{created_at,author,text}:
+comments[48]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -56,6 +56,7 @@ comments[47]{created_at,author,text}:
   "2026-11-29T08:26:35.827Z",codex-agent,"The wider linked command timed out at 600 seconds on a saturated host, with no test assertions failing before interruption. Bun passed the eight focused cases, including both packed launchers. The narrower linked command isolates the newly added adversarial cases and documentation contract; the related Node gates separately cover every affected test file and the typed HTTP integration."
   "2026-11-29T09:21:38.075Z",codex-agent,"The extended malformed-ID matrix now gives invalid provider inputs ordinary tracker titles and gives each issue row distinct ownership. The corrected matrix passed and the isolated codec revert produced a missing rejection. The production changes stayed the same. Older unresolved threads were verified on the current merge: PRRT_kwDOTbN4pM69BWFP pending no-op reconciliation came from cf04ccb; PRRT_kwDOTbN4pM69EvIS lease-release receipt preservation came from c41ec9b; PRRT_kwDOTbN4pM69GSfg post-Status draft settlement came from 450b5b7. Their existing controlled reverts and restored passes are recorded in the earlier round comments. Inbound Projects ID handling and shared lease teardown callers are outside the push scope."
   "2026-11-29T10:09:07.859Z",codex-agent,"Round 7 local gates passed 2,064 distinct Node cases across 69 related files, in four batches of 451, 55, 370, and 1,188. The Projects batch initially had 369 passes and one fixture setup failure. The corrected matrix passed and failed on its isolated codec revert. The seven-case pinned linked retry passed after the wider linked command timed out under host load. Bun passed eight focused cases including both packed JSON and TOON launchers. Typecheck, builds, lint, ownership inventory, and targeted HTTP refusal tests passed. Both telemetry opt-outs remained enabled."
+  "2026-11-29T10:39:43.971Z",codex-agent,"Round 7 pushed exact head cacd24f1d14adb6d4e3740715756421e02c2cf51 at 10:11:12 UTC after checking the shared-runner hold. Node 22 passed 2,393 tests with zero failures or skips. CodeQL, Semgrep, and Greptile passed. CodeRabbit skipped and cubic reached its review quota. At the final in-window observation at 10:39:21 UTC, Node 26 was still running the npm release gate. Exact-head coverage, release, and Bun smoke evidence remain pending at https://github.com/unbraind/pm-github/actions/runs/46251065102/job/141309178608. Node 22 passed at https://github.com/unbraind/pm-github/actions/runs/46251065102/job/141309178336. The fresh-clone delivery privacy gate passed 5,035 Git objects. The tracker item remains open and released."
 files[7]:
   - path: index.ts
     scope: project
