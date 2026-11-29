@@ -1,0 +1,231 @@
+/** Exercise native REST export with real trackers and a synthetic repository. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { init, create, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { decode } from "@toon-format/toon";
+import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import extension, { applyExportPlan, buildExportPlan, type ExportApplyResult } from "../index.ts";
+import { createExportIssue, exportBindingFile, readExportBinding } from "../export-binding.ts";
+import { githubHttpRefusal } from "../github-http-error.ts";
+import { captureStderr, jsonResponse, withMockGithub, withEnv } from "./helpers/mock-github-server.ts";
+import { withPackedFixture } from "./helpers/packed-fixture.ts";
+import { boundedCli } from "./helpers/bounded-cli.ts";
+
+const repo = "fixture/repo";
+const harness = createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
+
+/** Give each case a plain directory with a native tracker and no git dependency. */
+async function tracker(run: (root: string, id: string) => Promise<void>) {
+  const directory = mkdtempSync(join(tmpdir(), "github-export-"));
+  const root = join(directory, "tracker");
+  try {
+    await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, cwd: directory, noExtensions: true });
+    const { item } = await create({ title: "Native issue", type: "Task" }, { pmRoot: root, noExtensions: true });
+    await withEnv({ GITHUB_TOKEN: "fixture", PM_PATH: root, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" }, () => run(root, item.id));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+test("two prebuilt native plans fence one POST and bind its returned issue across retries", async () => tracker(async (root, id) => {
+  const plan = () => buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  const first = plan(), second = plan();
+  let posts = 0;
+  const send = async (method: string) => { assert.equal(method, "POST"); posts++; return new Response('{"number":17}'); };
+  const results = await Promise.all([applyExportPlan(first, repo, undefined, send), applyExportPlan(second, repo, undefined, send)]);
+  assert.equal(posts, 1);
+  assert.deepEqual(results.flatMap(result => result.creates!).map(row => row.outcome).sort(), ["already_bound", "created"]);
+  for (const result of results) assert.equal(result.creates![0]!.url, "https://github.com/fixture/repo/issues/17");
+  assert.deepEqual(readExportBinding(root, "Fixture/Repo", id), { repo, id, number: 17 });
+  assert.equal(plan()[0]!.action, "update");
+  const stale = await applyExportPlan(JSON.parse(JSON.stringify(second)), repo, undefined, send);
+  assert.equal(stale.creates![0]!.number, 17);
+  assert.equal(posts, 1);
+  await assert.rejects(() => applyExportPlan(first, "other/repo", undefined, send), /planned owner\/repo/);
+  await assert.rejects(() => applyExportPlan(JSON.parse(JSON.stringify(first)), "other/repo", undefined, send), /different repository/);
+  assert.throws(() => buildExportPlan([{ id, github_repo: repo, github_number: 18 }], repo, undefined, undefined, { pmRoot: root }), { code: "github_import_owner_conflict" });
+  assert.throws(() => buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root, corpus: [{ id }, { id: "peer", github_repo: repo, github_number: 17 }] }), { code: "github_import_owner_conflict" });
+}));
+
+for (const fault of ["drop", "503", "redirect", "malformed"] as const) test(`ambiguous ${fault} never resends an issue POST`, async () => tracker(async (root, id) => {
+  await withMockGithub((req, res) => {
+    if (req.method === "PATCH") jsonResponse(res, 200, { number: 72 });
+    else if (fault === "drop") res.destroy();
+    else if (fault === "redirect") jsonResponse(res, 307, {}, { location: "/redirected" });
+    else if (fault === "503") jsonResponse(res, 503, {}, { "retry-after": "0" });
+    else jsonResponse(res, 201, { number: 0 });
+  }, async server => {
+    const h = await harness;
+    const options = { repo, ids: id };
+    const apply = () => h.runExporter({ exporter: "github", pmRoot: root, global: { json: true }, options: { ...options, apply: true } });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(apply, { code: "github_export_ambiguous" });
+      assert.equal(server.requests.length, 1);
+    }
+    const preview = (await h.runExporter({ exporter: "github", pmRoot: root, options, global: { json: true } })).result;
+    assert.equal((preview as { would_reconcile: number }).would_reconcile, 1);
+    assert.equal((preview as { would_create: number }).would_create, 0);
+    assert.equal(readExportBinding(root, repo, id)?.number, null);
+    if (fault === "drop") {
+      const held = await captureStderr(() => h.runExporter({ exporter: "github", pmRoot: root, global: { json: false }, options: { ...options, format: "md" } }));
+      assert.match(held.stderr.join("\n"), /\[reconcile\]/);
+      assert.match(held.stderr.join("\n"), /1 item\(s\) need delivery reconciliation/);
+      await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
+        mutate(document) { document.metadata.github_url = "https://github.com/fixture/repo/issues/72"; return { changedFields: ["github_url"] }; } });
+      assert.equal(((await apply()).result as ExportApplyResult).updated, 1);
+      assert.deepEqual(server.requests.map(req => req.method + " " + req.url), ["POST /repos/fixture/repo/issues", "PATCH /repos/fixture/repo/issues/72"]);
+    }
+  });
+}));
+
+test("a stale binding is still public when the other item is refused", async () => tracker(async (root, firstId) => {
+  const second = await create({ title: "Second item", type: "Task" }, { pmRoot: root, noExtensions: true });
+  let bound = "";
+  await withMockGithub(async (_req, response, body) => {
+    bound = JSON.parse(body).title === "Second item" ? firstId : second.item.id;
+    await createExportIssue(root, repo, bound, async () => ({ number: 71 }));
+    jsonResponse(response, 422, {});
+  }, async server => {
+    const h = await harness;
+    await assert.rejects(() => h.runExporter({ exporter: "github", pmRoot: root, options: { repo, apply: true } }), (error: Error & { code?: string; context?: { details?: unknown } }) => {
+      assert.equal(error.code, "github_export_failed");
+      assert.match(error.message, /1 of 2 item\(s\) failed/);
+      assert.deepEqual(error.context?.details, { repo, creates: [{ id: bound, outcome: "already_bound", number: 71, url: "https://github.com/fixture/repo/issues/71" }] });
+      return true;
+    });
+    assert.equal(server.requests.length, 1);
+  });
+}));
+
+test("exclusive reservation is visible before the first transport completes", async () => tracker(async (root, id) => {
+  let markStarted!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  let posts = 0;
+  const send = async () => { posts++; markStarted(); await resume; return { number: 31 }; };
+  const owner = createExportIssue(root, repo, id, send);
+  try {
+    await started;
+    assert.equal(readExportBinding(root, repo, id)?.number, null);
+    const concurrent = await createExportIssue(root, repo, id, async () => { posts++; return { number: 32 }; });
+    assert.equal(concurrent.outcome, "ambiguous");
+    assert.equal(posts, 1);
+  } finally { release(); await owner; }
+  assert.equal(readExportBinding(root, repo, id)?.number, 31);
+}));
+
+test("only a definitive refusal releases a create reservation", async () => tracker(async (root, id) => {
+  const file = exportBindingFile(root, repo, id);
+  await assert.rejects(() => createExportIssue(root, repo, id, async () => new Response('{"number":1}', { status: 404 })), { code: "github_api_http_404" });
+  for (const body of [null, "invalid", Object.create({ number: 8 }) as object]) {
+    assert.equal((await createExportIssue(root, repo, id, async () => body)).outcome, "ambiguous");
+    rmSync(file);
+  }
+  const refuse = (status: number) => createExportIssue(root, repo, id, async () => { throw githubHttpRefusal(status, "POST", "/issues", "fixture"); });
+  await assert.rejects(() => refuse(422), { code: "github_api_http_422" });
+  assert.equal(readExportBinding(root, repo, id), undefined);
+  assert.equal((await refuse(408)).outcome, "ambiguous");
+  assert.equal((await createExportIssue(root, repo, id, async () => assert.fail())).outcome, "ambiguous");
+  for (const invalid of [null, { repo: "other/repo", id, number: 1 }, { repo, id: "other", number: 1 }, { repo, id, number: -1 }]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    assert.throws(() => readExportBinding(root, repo, id), /Invalid GitHub export binding/);
+  }
+  writeFileSync(file, JSON.stringify({ repo, id, number: 19 }));
+  assert.equal((await createExportIssue(root, repo, id, async () => assert.fail())).number, 19);
+  rmSync(file); mkdirSync(file);
+  assert.throws(() => readExportBinding(root, repo, id));
+}));
+
+test("detached, unscoped and obsolete plans respect the selected native tracker", async () => tracker(async (root, id) => {
+  const draft = buildExportPlan([{ id }], undefined);
+  const invalid = async () => assert.fail("Unexpected transport");
+  for (const name of ["a/b/c", "a/.."]) await assert.rejects(() => applyExportPlan(draft, name, undefined, invalid), /owner\/repo/);
+  await withEnv({ PM_GITHUB_API_BASE: "invalid" }, async () => {
+    const invalidBase = await applyExportPlan(draft, repo, undefined, invalid);
+    assert.match(invalidBase.failures[0]!.error, /valid absolute URL/);
+    assert.equal(readExportBinding(root, repo, id), undefined);
+  });
+  const success = await applyExportPlan(draft, repo, undefined, async () => ({ status: 201, body: '{"number":21}' }));
+  assert.equal(success.created, 1);
+  const priorUpdate = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  const record = exportBindingFile(root, repo, id);
+  rmSync(record);
+  await assert.rejects(() => applyExportPlan(priorUpdate, repo, undefined, invalid), { code: "github_import_owner_conflict" });
+  const raw = [{ ...draft[0]!, action: "update" as const }];
+  await assert.rejects(() => applyExportPlan(raw, repo, undefined, invalid), /export action changed/);
+  const missing = [{ ...draft[0]!, id: undefined }];
+  await assert.rejects(() => applyExportPlan(missing, repo, undefined, invalid, undefined, root), { code: "github_import_owner_conflict" });
+  const reconcile = [{ ...draft[0]!, action: "reconcile" as const }];
+  assert.equal((await applyExportPlan(reconcile, repo, undefined, invalid)).creates![0]!.outcome, "ambiguous");
+  const detached = [{ action: "reconcile" as const, payload: draft[0]!.payload }];
+  assert.match((await applyExportPlan(detached, repo, undefined, invalid)).failures[0]!.error, /original tracker/);
+  await update(id, { description: "GH issue #44: https://github.com/fixture/repo/issues/44" }, { pmRoot: root, noExtensions: true });
+  await assert.rejects(() => applyExportPlan(draft, repo, undefined, invalid), { code: "github_import_owner_conflict" });
+  rmSync(join(root, "github-exports"), { recursive: true });
+  writeFileSync(join(root, "github-exports"), "unwritable");
+  await assert.rejects(() => createExportIssue(root, repo, id, invalid), /Could not read/);
+  await assert.rejects(() => createExportIssue(join(root, "github-exports", "nested"), repo, id, invalid), /Could not reserve/);
+}));
+
+test("confirmed remote identity survives a failed local confirmation in the receipt", async () => tracker(async (root, id) => {
+  const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  const file = exportBindingFile(root, repo, id);
+  const result = await applyExportPlan(plan, repo, undefined, async () => {
+    rmSync(file); mkdirSync(file); // fail atomic replacement after the provider accepted the create
+    return { number: 23 };
+  });
+  assert.equal(result.created, 1);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(result.creates, [{ id, outcome: "binding_failed", number: 23, url: "https://github.com/fixture/repo/issues/23" }]);
+  let sends = 0;
+  const retry = await applyExportPlan(plan, repo, undefined, async () => { sends++; });
+  assert.equal(retry.failed, 1);
+  assert.equal(sends, 0);
+}));
+
+test("packed npm and Bun consumers report confirmed and ambiguous delivery in JSON and TOON", { timeout: 600_000 }, async t => {
+  const pkg = join(import.meta.dirname, ".."), cli = join(pkg, "node_modules/@unbrained/pm-cli/dist/cli.js");
+  await withPackedFixture(mkdtempSync(join(tmpdir(), "pm-export-package-")), async ({ root, env }) => {
+    const pmRoot = join(root, ".agents/pm");
+    const environment = { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" };
+    await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { cwd: root, pmRoot, noExtensions: true });
+    writeFileSync(join(root, "package.json"), "{}");
+    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+    symlinkSync(cli, join(root, "node_modules/.bin/pm"));
+    mkdirSync(join(root, "node_modules/@unbrained"), { recursive: true });
+    symlinkSync(join(pkg, "node_modules/@unbrained/pm-cli"), join(root, "node_modules/@unbrained/pm-cli"));
+    const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root], pkg, environment);
+    assert.equal(packed.code, 0, packed.stderr);
+    const [{ filename }] = JSON.parse(packed.stdout) as [{ filename: string }];
+    const install = await boundedCli(cli, ["--path", pmRoot, "package", "install", join(root, filename), "--project"], root, environment);
+    assert.equal(install.code, 0, install.stderr);
+    let number = 40;
+    await withMockGithub((_req, res, body) => {
+      if (JSON.parse(body).title === "Dropped") res.destroy();
+      else jsonResponse(res, 201, { number: ++number });
+    }, async server => {
+      for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) await t.test(`${runner} ${format}`, async () => {
+        const prefix = runner === "npm" ? ["exec", "--offline", "--", "pm"] : ["--bun", cli];
+        const ids = await Promise.all(["Confirmed", "Dropped"].map(async title => (await create({ type: "Task", title }, { pmRoot, noExtensions: true })).item.id));
+        const run = (selected: string[]) => boundedCli(runner, [...prefix, "--path", pmRoot, "--output-format", format, "github", "export", "--repo", repo, "--ids", selected.join(","), "--apply"], root, { ...environment, PM_GITHUB_API_BASE: server.baseUrl });
+        const start = server.requests.length;
+        const mixed = await run(ids);
+        assert.equal(mixed.code, 0, mixed.stderr);
+        const report: ExportApplyResult = format === "json" ? JSON.parse(mixed.stdout) : decode(mixed.stdout) as unknown as ExportApplyResult;
+        assert.deepEqual([report.created, report.failed], [1, 1]);
+        assert.ok(Array.isArray(report.creates), "receipt must expose create outcomes");
+        assert.equal(report.creates!.find(row => row.id === ids[0])?.url, `https://github.com/${repo}/issues/${number}`);
+        assert.equal(report.creates!.find(row => row.id === ids[1])?.outcome, "ambiguous");
+        const replay = await run([ids[1]!]);
+        assert.equal(replay.code, 1);
+        assert.match(replay.stderr, /github_export_ambiguous/);
+        assert.match(replay.stderr, new RegExp(ids[1]!));
+        const changed = await run([ids[0]!]);
+        assert.equal(changed.code, 0, changed.stderr);
+        assert.deepEqual(server.requests.slice(start).map(req => req.method), ["POST", "POST", "PATCH"]);
+        assert.equal(server.requests.at(-1)!.url, `/repos/${repo}/issues/${number - 1}`);
+      });
+    });
+  });
+});

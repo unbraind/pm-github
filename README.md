@@ -267,9 +267,7 @@ exported title. Form labels augment exported labels. Missing/invalid answers
 produce `incomplete_answers`, exit 2, and **one** checklist of at most 20 repairs
 plus an omitted count. A batch validates all selected items before any POST or
 PATCH, so one incomplete item yields zero remote writes. Pass the same form
-flags to `export --apply` only after reviewing the preview. Without `--form`,
-export retains its existing behavior. This does not repair export identity,
-retry or idempotency defects, and a form check is not an approval for later use.
+flags to `export --apply` only after reviewing the preview. Form exports use the same creation fence and delivery receipts as other REST exports.
 
 Normal form output is compact host-rendered TOON (`--json` selects JSON): contract,
 binding names, counts and repair evidence, without item contents or answer values.
@@ -763,6 +761,14 @@ pm github export --repo owner/repo --ids pm-12,pm-34 --apply
 | `--format <json\|md>` | string | Dry-run output format (default: json) |
 | `--apply` | boolean | Perform real GitHub writes (alias: `--no-dry-run`, legacy `--push`). Requires a token + `--repo` |
 | `--dry-run` | boolean | Force preview even alongside `--apply` (dry-run always wins) |
+
+Export saves one binding per native item and destination repository in the tracker's `github-exports/` directory. Keep these records with the tracker when backing it up or moving it. A confirmed issue number changes the next preview to `update`. Applying an older create plan returns `already_bound` without sending its stale payload. Export preserves the native item and its history, including any links to other repositories.
+
+SDK callers can pass `{ pmRoot, corpus }` as the fifth argument to `buildExportPlan` to include the tracker's export bindings in a preview. When applying a serialized native plan, select the original tracker with `PM_PATH` or pass its path as the sixth argument to `applyExportPlan`. Detached transport entries without a native tracker identity retain caller-managed delivery.
+
+JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. When all writes are unconfirmed, the command exits nonzero and reports `github_export_ambiguous` with the affected rows.
+
+A pending record survives process restarts. Preview shows `reconcile` and subsequent runs hold the POST. Check the destination repository for the issue. If creation succeeded, set the item's explicit `github_url` to its verified issue URL and preview again. If you have independently established that GitHub rejected the request, stop concurrent exports and remove only the pending JSON record matching that repository and item before retrying. Normal definitive client refusals release their reservation automatically.
 
 ## Status sync (pm → GitHub state)
 

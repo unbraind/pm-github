@@ -1,0 +1,84 @@
+/** Durable, repository-scoped issue identities for outbound REST export. */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { unlink } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
+import { ownValue } from "./own-record.ts";
+import { githubHttpRefusal, isGithubHttpRefusal } from "./github-http-error.ts";
+
+/** A null issue number reserves the item until delivery is reconciled. */
+export type ExportBinding = { repo: string; id: string; number: number | null };
+/** Per-item evidence shared by programmatic, JSON and TOON export receipts. */
+export type CreateReceipt = { id: string; outcome: "created" | "already_bound" | "ambiguous" | "binding_failed"; number?: number; url?: string };
+
+/** Hash both identifiers so even legacy native IDs cannot affect the path. */
+export function exportBindingFile(root: string, repo: string, id: string): string {
+  const key = createHash("sha256").update(JSON.stringify([repo.toLowerCase(), id])).digest("hex");
+  return join(root, "github-exports", key + ".json");
+}
+
+/** Read an atomic record. A missing or malformed number must never authorize a second POST. */
+export function readExportBinding(root: string, repo: string, id: string): ExportBinding | undefined {
+  let bytes: string;
+  try { bytes = readFileSync(exportBindingFile(root, repo, id), "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error("Could not read the GitHub export binding for " + id + ".");
+  }
+  const value = JSON.parse(bytes) as ExportBinding | null;
+  if (value?.repo !== repo.toLowerCase() || value.id !== id || !(value.number === null || validNumber(value.number))) {
+    throw new Error("Invalid GitHub export binding for " + id + ". Restore the verified export record before retrying.");
+  }
+  return value;
+}
+
+/** GitHub issue numbers must survive JSON round trips without loss. */
+function validNumber(number: unknown): number is number {
+  return typeof number === "number" && Number.isSafeInteger(number) && number > 0;
+}
+
+/** Recover an issue number from either the REST adapter or a supplied fetch transport. */
+async function createdIssueNumber(response: unknown, repo: string): Promise<number> {
+  if (response && typeof response === "object" && "status" in response && typeof response.status === "number" &&
+      (response.status < 200 || response.status >= 300)) {
+    throw githubHttpRefusal(response.status, "POST", `/repos/${repo}/issues`, undefined);
+  }
+  const body: unknown = response instanceof Response ? await response.json()
+    : response && typeof response === "object" && "body" in response && typeof response.body === "string" ? JSON.parse(response.body) : response;
+  const number = body && typeof body === "object" ? ownValue(body as Record<string, unknown>, "number") : undefined;
+  if (!validNumber(number)) throw new Error("Missing GitHub issue number.");
+  return number;
+}
+
+/** Build identity from the requested endpoint and returned number. */
+export function confirmedExport(id: string, repo: string, number: number, outcome: CreateReceipt["outcome"]): CreateReceipt {
+  return { id, outcome, number, url: `https://github.com/${repo.toLowerCase()}/issues/${number}` };
+}
+
+/** Reserve before sending. A crash, lost response or unreadable reply leaves the reservation in place. */
+export async function createExportIssue(root: string, repo: string, id: string, send: () => Promise<unknown>): Promise<CreateReceipt> {
+  const file = exportBindingFile(root, repo, id);
+  const record: ExportBinding = { repo: repo.toLowerCase(), id, number: null };
+  try { await writeGithubStateAtomic(file, JSON.stringify(record), { exclusive: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new Error("Could not reserve the GitHub export binding for " + id + ".");
+    const previous = readExportBinding(root, repo, id);
+    return previous?.number ? confirmedExport(id, repo, previous.number, "already_bound") : { id, outcome: "ambiguous" };
+  }
+
+  let number: number;
+  try { number = await createdIssueNumber(await send(), repo); }
+  catch (error) {
+    // A definitive client refusal is safe to retry after its cause is corrected.
+    if (isGithubHttpRefusal(error) && /^github_api_http_4\d\d$/.test(String(error.code)) && error.code !== "github_api_http_408") {
+      await unlink(file);
+      await syncGithubStatePath(dirname(file), true);
+      throw error;
+    }
+    return { id, outcome: "ambiguous" };
+  }
+  try { await writeGithubStateAtomic(file, JSON.stringify({ ...record, number })); }
+  catch { return confirmedExport(id, repo, number, "binding_failed"); }
+  return confirmedExport(id, repo, number, "created");
+}
