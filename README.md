@@ -866,9 +866,9 @@ and retains those step outcomes.
 The tracker tag is recorded before the Status update. Existing cards are
 checked in bounded waves. After repairing local tags, the push refreshes the
 board and tracker bindings before it decides whether a Status write is needed.
-If the latest tracker read no longer contains
-the exact card tag, the push reports a failed Status step and retains the tag
-write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
+The check requires the exact card tag even if Status already matches or has no
+mapped option. A missing tag produces a failed Status step and preserves the
+earlier tag write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
 authority for its cards across push revalidation. The push can still repair
 their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
@@ -901,6 +901,7 @@ with the suffix `.json`.
 
 The Projects tag encodes the case-sensitive card node ID as lowercase UTF-8
 hex, in the form `gh-project:<owner>/<number>#<hex node ID>`.
+Projects push accepts IDs that round-trip exactly through that encoding.
 
 ## Search (pm search → GitHub)
 

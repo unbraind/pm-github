@@ -605,23 +605,27 @@ test("incomplete live board pages cannot authorize a Projects attachment", async
   const plan = buildProjectPushPlan([local], REF, [], undefined).entries[0]!;
   /** Construct one provider page, including deliberately incomplete fields. */
   const inventory = (nodes: unknown[], pageInfo: unknown) => ({ data: { node: { items: { nodes, pageInfo } } } });
+  const repeatedCursor = inventory([], { hasNextPage: true, endCursor: "repeated" });
   for (const response of [
     { data: { node: null } },
     inventory([], undefined),
     inventory([null], { hasNextPage: false }),
     inventory([{}], { hasNextPage: false }),
     inventory([{ id: 123, content: { __typename: "DraftIssue" } }], { hasNextPage: false }),
+    inventory([draft("card-\ud800")], { hasNextPage: false }),
     inventory([{ id: "issue", content: { __typename: "Issue", number: 7 } }], { hasNextPage: false }),
     inventory([{ id: "pull", content: { __typename: "PullRequest", number: "7", repository: { nameWithOwner: "Acme/Widgets" } } }], { hasNextPage: false }),
     inventory([{ id: "pull", content: { __typename: "PullRequest", number: 0, repository: { nameWithOwner: "Acme/Widgets" } } }], { hasNextPage: false }),
     inventory([{ id: "issue", content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets/other" } } }], { hasNextPage: false }),
     inventory([], { hasNextPage: true }),
-    inventory([], { hasNextPage: true, endCursor: "repeated" }),
+    inventory([], { hasNextPage: true, endCursor: "\udfff" }),
+    repeatedCursor,
     { ...inventory([], { hasNextPage: false }), errors: [{ message: "partial visibility" }] },
   ]) {
     await withMockGithub((_req, res) => jsonResponse(res, 200, response), async server => {
       const result = await applyPushEntry(plan, meta, REF, root, "fixture");
       assert.match(result.error!, /incomplete Projects board inventory/);
+      assert.equal(server.requests.length, response === repeatedCursor ? 2 : 1);
       assert.ok(server.requests.every(request => !request.body.includes("mutation")));
     });
   }
@@ -674,10 +678,14 @@ test("an opaque card introduced during issue lookup fences attachment and preser
 test("malformed mutation IDs cannot confirm drafts, issue attachment, or Status delivery", async t => {
   const root = tracker(t);
   const statusCard = "status-card";
-  for (const [operation, value] of [["draft", 123], ["draft", "  "], ["issue", { id: "mis-shaped" }], ["status", "other-card"]] as const) {
-    const item = (await sdkCreate({ type: "Task", title: `Malformed ${operation} ${String(value)}`,
+  const acknowledgements = [
+    ["draft", 123], ["draft", "  "], ["draft", "draft-\ud800"], ["issue", { id: "mis-shaped" }],
+    ["issue", "issue-\udfff"], ["status", "other-card"],
+  ] as const;
+  for (const [index, [operation, value]] of acknowledgements.entries()) {
+    const item = (await sdkCreate({ type: "Task", title: `Malformed ${operation} acknowledgement ${index + 1}`,
       tags: operation === "status" ? projectItemTag(REF, statusCard) : undefined }, { pmRoot: root })).item;
-    if (operation === "issue") await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    if (operation === "issue") await own(root, item.id, `https://github.com/acme/widgets/issues/${7 + index}`);
     const cards = operation === "status" ? [draft(statusCard)] : [];
     await withMockGithub(board(cards, (_req, res, body) => {
       if (body.includes("issueOrPullRequest")) {
@@ -706,6 +714,54 @@ test("malformed mutation IDs cannot confirm drafts, issue attachment, or Status 
     });
     assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags ?? [], operation === "status" ? [projectItemTag(REF, statusCard)] : []);
   }
+});
+
+test("a lossy draft acknowledgement keeps recovery while a lossless Unicode card is reusable", async t => {
+  const root = tracker(t);
+  const id = create(root, "Lossless tracker binding");
+  const journal = projectDraftJournal(root, id);
+  const good = "card-\u{1f680}-\ufffd";
+  const invalid = "card-\ud800";
+  const cards: BoardNode[] = [];
+  await withMockGithub(board(cards, (_req, res) => {
+    jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: invalid } } } });
+  }, false), async server => {
+    const args = { push: true, apply: true, ids: id };
+    await assert.rejects(sync(root, args), (error: unknown) => {
+      assert.equal(readFailedProjectsPush(error).pushReceipts[0]!.attachment.outcome, "unknown");
+      return true;
+    });
+    assert.deepEqual(JSON.parse(fs.readFileSync(journal, "utf8")), { boardId: "board" });
+    assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags ?? [], []);
+    fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId: invalid }));
+    await assert.rejects(sync(root, args), (error: unknown) => {
+      assert.match(readFailedProjectsPush(error).pushReceipts[0]!.attachment.error ?? "", /earlier draft attachment has no confirmed card ID/);
+      return true;
+    });
+    cards.push(draft(good));
+    fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId: good }));
+    const { result } = await sync(root, args);
+    assert.deepEqual((result as { pushReceipts: unknown[] }).pushReceipts, [{ pmId: id, cardId: good, outcome: "applied",
+      attachment: { outcome: "reused" }, status: { outcome: "skipped" }, trackerTag: { outcome: "written" } }]);
+    assert.equal(parseProjectItemTag((await sdkGet(id, {}, { pmRoot: root })).item.tags![0]!)?.itemId, good);
+    assert.equal(fs.existsSync(journal), false);
+    await sync(root, args);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+  });
+});
+
+test("an issue lookup with a lossy node ID cannot authorize an attachment", async t => {
+  const root = tracker(t);
+  const id = create(root, "Issue identity round trip");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  await withMockGithub(board([], (_req, res) => {
+    jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-\ud800" } } } });
+  }), async server => {
+    const refusal = await captureStderr(() => assert.rejects(sync(root, { push: true, apply: true, ids: id }), /Sync wrote nothing/));
+    assert.match(refusal.stderr.join("\n"), /could not resolve node id/);
+    assert.equal(server.requests.filter(request => request.body.includes("issueOrPullRequest")).length, 1);
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
 });
 
 /** Read the CLI's structured refusal and require honest unknown-delivery wording. */
@@ -1217,7 +1273,8 @@ for (const scenario of ["blocked", "open", "push-only"]) test(`GitHub preference
   assert.equal(items(root)[0]?.status, applyPull ? "closed" : "open");
 });
 
-for (const batched of [true, false]) test(`Status requires the tracker tag after repair (${batched ? "wave" : "standalone"})`, async t => {
+for (const phase of ["changed", "already matching", "unmapped"] as const) for (const batched of [true, false])
+  test(`Status requires the tracker tag after repair (${batched ? "wave" : "standalone"}, ${phase})`, async t => {
   const root = tracker(t);
   const id = create(root, "Tag changed after repair");
   await own(root, id, "https://github.com/acme/widgets/issues/7");
@@ -1237,7 +1294,8 @@ for (const batched of [true, false]) test(`Status requires the tracker tag after
   /** Make a native edit after proving the tag write completed. */
   async function removeTrackerTag() {
     assert.deepEqual((await sdkGet(id, {}, { pmRoot })).item.tags, [tag]);
-    await sdkUpdate(id, { removeTags: [tag] }, { pmRoot });
+    await sdkUpdate(id, { removeTags: [tag], ...(phase === "unmapped" ? { status: "blocked" } : {}) }, { pmRoot });
+    if (phase === "already matching") cards[0]!.fieldValueByName = { name: "Todo", optionId: "todo" };
   }
   let inventoryReads = 0;
   await withMockGithub(async (req, res, body, base) => {

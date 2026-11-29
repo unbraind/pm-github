@@ -115,6 +115,8 @@ import { assertProjectPushTag, assertProjectWriteBinding, getProjectWriteBinding
   buildProjectImportPlan,
   buildProjectPullPlan,
   buildProjectPushPlan,
+  decodeItemId,
+  encodeItemId,
   parseProjectItemTag,
   parseProjectRef,
   parseStatusMap,
@@ -6458,7 +6460,8 @@ function normalizeProjectItemNode(n: GraphqlProjectItemNode): ProjectItem {
 
 /** Accept opaque provider IDs only when their bytes can round-trip into a tracker tag. */
 function isProjectNodeId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && !/\s/.test(value);
+  return typeof value === "string" && value.length > 0 && !/\s/.test(value) &&
+    decodeItemId(encodeItemId(value)) === value;
 }
 
 /** An inventory cannot prove absence if a visible issue or PR has an unusable identity. */
@@ -7094,20 +7097,20 @@ function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId
   }
 }
 
-/** Send Status only for a push-owned card whose latest certified tracker item carries its tag. */
+/** Decide and send push-owned Status only while the latest certified tracker item has its exact tag. */
 async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, binding: ProjectStatusBinding, token: string | undefined,
   preference: ProjectStatusPreference, recheck?: () => Promise<ProjectStatusBinding>,
 ): Promise<ProjectPushReceipt["status"]> {
   const cardId = binding.fresh.itemId!;
-  if (preference.pull.has(cardId)) return { outcome: "skipped" };
+  if (!meta.statusField || preference.pull.has(cardId)) return { outcome: "skipped" };
   try {
     const { fresh, current } = recheck ? await recheck() : binding;
     rememberProjectStatusChoice(preference, cardId, fresh);
-    if (!fresh.targetOptionId) return { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
     if (nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
       throw new CommandError("The tracker tag for the Projects card is missing.");
     }
-    const result = await gqlSetStatus(meta.id, cardId, meta.statusField!.id, fresh.targetOptionId, token);
+    if (!fresh.targetOptionId) return { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
+    const result = await gqlSetStatus(meta.id, cardId, meta.statusField.id, fresh.targetOptionId, token);
     return result.outcome === "confirmed" ? { outcome: "updated" } : result;
   } catch (error) {
     // A failed refresh leaves the current winner unknown. Withhold the old pull plan.

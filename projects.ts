@@ -425,10 +425,12 @@ export function indexProjectItemsByIssue(
  *   existing issue link.
  * - `add-issue` — attach an already-linked GitHub issue to the board instead of
  *   duplicating it as a draft.
- * - `set-status` — change the Status single-select of an item already on the
- *   board.
- * - `link-card` — record the association to a card that already has the intended Status.
- * - `blocked` — a board tag points to a card the inventory has not confirmed.
+ * - `set-status` — set a mapped Status on an existing card whose option differs,
+ *   with tracker tag repair when needed.
+ * - `link-card` — add the missing tracker tag to a known card when its Status already matches,
+ *   the board has no Status field, or the tracker status has no mapped option.
+ * - `blocked` — a tracker tag points to a card missing from the live inventory, or an
+ *   opaque card prevents proving that an owned issue is absent.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
 export type PushAction = "add-draft" | "add-issue" | "set-status" | "link-card" | "blocked" | "noop";
@@ -445,7 +447,7 @@ export interface PushPlanEntry {
   action: PushAction;
   pmId: string;
   title: string;
-  /** Existing project-item id (present for set-status / already-linked). */
+  /** The project-item ID for a known card or a missing card named by a tracker tag. */
   itemId?: string;
   /** The Status option we intend to set (absent when unmapped). */
   targetOptionId?: string;
@@ -455,7 +457,7 @@ export interface PushPlanEntry {
   /** Verified native issue ownership, when present, as owner/repo#number. */
   issueRepo?: string;
   issueNumber?: number;
-  /** Why an entry is a noop / skipped-status (human readable). */
+  /** A human-readable explanation for a blocked or no-op entry. */
   reason?: string;
 }
 

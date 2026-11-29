@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { captureStderr } from "./helpers/mock-github-server.ts";
 
@@ -237,6 +238,22 @@ test("DEFAULT_STATUS_CANDIDATES covers the core pm statuses", () => {
 });
 
 // --- push plan -------------------------------------------------------------
+
+test("push action documentation covers tag repair and both attachment fences", () => {
+  const source = readFileSync(new URL("../projects.ts", import.meta.url), "utf8");
+  const declaration = source.match(/\/\*\*\s*\* The write operation one push-plan entry asks the executor to perform\.[\s\S]*?\*\/\s*export type PushAction/)?.[0];
+  assert.ok(declaration);
+  const actions = new Map([...declaration.matchAll(/^ \* - `([\w-]+)` — ([\s\S]*?)(?=^ \* - |^ \*\/)/gm)]
+    .map(([, action, description]) => [action, description.replace(/\s*\n \*\s+/g, " ")]));
+  const link = actions.get("link-card") ?? "";
+  const blocked = actions.get("blocked") ?? "";
+  assert.match(link, /missing tracker tag to a known card/);
+  assert.match(link, /Status already matches/);
+  assert.match(link, /no Status field/);
+  assert.match(link, /no mapped option/);
+  assert.match(blocked, /tag points to a card missing from the live inventory/);
+  assert.match(blocked, /opaque card prevents proving that an owned issue is absent/);
+});
 
 test("buildProjectPushPlan: add-draft for unlinked item, set-status for linked", () => {
   const linkedItemId = "PVTI_linked";
