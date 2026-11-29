@@ -6,7 +6,7 @@ import { GithubIdentityConflictError, normalizeImportValue } from "./import-fide
 import { buildGithubOwnershipIndex, type GithubOwnershipIndex, withGithubOwnershipLock, assertGithubOwnershipConsistency, ownershipStateOf, GithubImportOwnershipError, GithubMutationGuardError, preserveGithubMutationGuardFailure } from "./import-ownership.ts";
 /** Close delivered tracker items using merged pull requests and head-check evidence. */
 import { close, hashDocument, locateItem, readLocatedItem, runWithActiveExtensions, setActiveExtensionHooks, listAllComplete, certifyCompleteListResult, getHistoryPath, readHistoryEntries, verifyHistoryEntries, PmCliError, EXIT_CODE, type ItemDocument } from "@unbrained/pm-cli/sdk";
-
+import { isGithubHttpRefusal } from "./github-http-error.ts";
 /** Existing GitHub REST transport, supplied by the extension entry point. */
 export interface CloseoutApi {
   base: string;
@@ -126,13 +126,13 @@ function requiredContexts(value: unknown): string[] {
 
 /** A safe read diagnostic contains a known endpoint and no response or exception prose. */
 class CloseoutReadError extends Error {}
-
 /** Identify a failed read without copying tokens, API bodies or transport errors. */
 async function evidenceRead(api: CloseoutApi, url: string): Promise<{ body: string; linkHeader?: string }> {
   try { return await api.get(url); }
   catch (error: unknown) {
     const status = error instanceof Error ? /HTTP (\d{3})\b/.exec(error.message)?.[1] : undefined;
-    throw new CloseoutReadError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`);
+    throw new CloseoutReadError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`,
+      isGithubHttpRefusal(error) ? { cause: error } : undefined);
   }
 }
 

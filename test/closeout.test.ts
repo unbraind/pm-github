@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { create, close, update, get, config, acquireLock, listAllComplete, PmCliError } from "@unbrained/pm-cli/sdk";
+import { create, close, update, get, config, acquireLock, listAllComplete, isPmCliExpectedError, PmCliError } from "@unbrained/pm-cli/sdk";
 import extension, { fetchJSON, githubApiBase, parseNextLink, parseImportOptions, runImport, type GhIssue } from "../index.ts";
 import { CloseoutUsageError, closeoutFailureReason, compactCloseoutReport, checkCloseoutHead, declaresDelivery, extractCloseoutItems, runCloseout, type CloseoutApi } from "../closeout.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
@@ -555,6 +555,29 @@ test("public command registration reuses repo resolution and shared transport", 
       (error: unknown) => (error as { exitCode?: number }).exitCode === 1 && /Invalid GitHub evidence object/.test((error as Error).message));
     assert.equal(server.requests.filter(request => /\/pulls\/\d+$/.test(request.url)).length, 1);
   }));
+}));
+
+test("registered closeout preserves the typed GitHub refusal and its workflow diagnostic", async () => tracker(async root => {
+  const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
+  const path = `/repos/${repo}/pulls`;
+  const before = snapshot(root);
+  await withEnv({ GITHUB_TOKEN: "fixture" }, () => withMockGithub((_, response) => {
+    jsonResponse(response, 403, { message: "Provider-only detail" });
+  }, async server => {
+    await assert.rejects(harness.runCommand({
+      command: "github closeout", pmRoot: root, options: { repo, since: "2099-10-13", apply: true },
+    }), error => {
+      assert.ok(isPmCliExpectedError(error));
+      assert.equal(error.code, "github_api_http_403");
+      assert.equal(error.exitCode, 1);
+      assert.deepEqual(error.context.details, { status: 403, method: "GET", path });
+      assert.match(error.context.required ?? "", /token permissions/);
+      assert.equal(error.message, `GitHub GET ${path} failed; verify token read access and retry: HTTP 403 (github_api_http_403)`);
+      return true;
+    });
+    assert.deepEqual(server.requests.map(request => [request.method, new URL(request.url, server.baseUrl).pathname]), [["GET", path]]);
+  }));
+  assert.equal(snapshot(root), before);
 }));
 
 test("since stops paging once a row was last updated before the cutoff", async () => tracker(async (root, ids) => {

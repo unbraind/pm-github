@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import test from "node:test";
-import { comments as readComments, create, getHistoryPath, getItemPath } from "@unbrained/pm-cli/sdk";
+import { comments as readComments, create, getHistoryPath, getItemPath, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import {
   CommandError, EXIT_CODE, fetchAllIssues, parseImportOptions, parseIssueNumbers,
   readPmItems, runImport, type GhIssue, type GhComment,
@@ -148,8 +148,14 @@ test("explicit selection imports closed issues without a state filter", async ()
 for (const atomic of [false, true]) {
   test(`missing selection aborts the whole ${atomic ? "atomic" : "plain"} import before writes`, async () => tracker(async (_root, pmRoot) => {
     await withMockGithub(recorded, async () => {
-      await assert.rejects(() => importing(pmRoot, { issue: "189,999999", atomic }),
-        (error: unknown) => error instanceof CommandError && error.exitCode === EXIT_CODE.NOT_FOUND && /999999.*not found.*no issues were imported/i.test(error.message));
+      await assert.rejects(() => importing(pmRoot, { issue: "189,999999", atomic }), error => {
+        assert.ok(isPmCliExpectedError(error));
+        assert.equal(error.code, "github_api_http_404");
+        assert.equal(error.exitCode, EXIT_CODE.NOT_FOUND);
+        assert.match(error.message, /999999.*not found.*no issues were imported/i);
+        assert.deepEqual(error.context.details, { status: 404, method: "GET", path: "/repos/unbraind/pm-web/issues/999999" });
+        return true;
+      });
       assert.deepEqual(readPmItems(pmRoot), []);
     });
   }));

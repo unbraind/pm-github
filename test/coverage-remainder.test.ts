@@ -667,6 +667,7 @@ test("sync reports a non-retryable PATCH failure and the after-command hook name
         global: { json: false },
       })));
       assert.match(patched.stderr.join("\n"), /PATCH failed/);
+      assert.match(patched.stderr.join("\n"), /github_api_http_422/);
     });
 
     await withFakePm(`

@@ -31,7 +31,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { normalizeItemId } from "@unbrained/pm-cli/sdk";
+import { isPmCliExpectedError, normalizeItemId } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import type { SearchProviderQueryContext } from "@unbrained/pm-cli/sdk/authoring";
 
@@ -220,6 +220,16 @@ test("runValidate warns when the rate-limit budget is low", async () => {
   });
 });
 
+test("runValidate keeps transport failures separate from provider HTTP refusals", async () => {
+  const ext = await harnessPromise;
+  await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, () => withMockGithub(req => req.socket.destroy(), async () => {
+    await assert.rejects(
+      ext.runCommand({ command: "github validate", args: ["a/b"], global: { json: true } }),
+      error => error instanceof Error && !isPmCliExpectedError(error) && /check failed.*socket hang up/.test(error.message),
+    );
+  }));
+});
+
 test("runValidate with no --repo skips the accessibility check (ok)", async () => {
   const ext = await harnessPromise;
   await withEnv({ GITHUB_TOKEN: undefined, GH_TOKEN: undefined }, async () => {
@@ -329,15 +339,16 @@ test("runSync tolerates a 404 reading upstream state (skipped, not aborted)", as
         // The linked issue was deleted upstream.
         jsonResponse(res, 404, { message: "Not Found" });
       }, async (server) => {
-        const { result } = await ext.runCommand({
+        const { result: { result }, stderr } = await captureStderr(() => ext.runCommand({
           command: "github sync",
           options: { repo: "a/b", "allow-reference-tags": true },
           pmRoot: root,
           global: { json: true },
-        });
+        }));
         const r = result as Record<string, unknown>;
         assert.strictEqual(r.synced, 0);
         assert.strictEqual(r.skipped, 1, "a deleted upstream issue is skipped, not a crash");
+        assert.match(stderr.join("\n"), /HTTP 404 for GET \/repos\/a\/b\/issues\/8 \(github_api_http_404\)/);
         assert.equal(server.requests.every((q) => q.method !== "PATCH"), true);
       });
     });
@@ -401,6 +412,8 @@ test("runExport --apply continues past a mid-batch 422 (partial success, exit 0)
         assert.strictEqual(r.applied, true);
         assert.strictEqual(r.created, 1, "one create landed");
         assert.strictEqual(r.failed, 1, "the 422 was counted, not thrown");
+        const failures = r.failures as Array<{ error: string }>;
+        assert.match(failures[0]!.error, /HTTP 422 for POST \/repos\/a\/b\/issues \(github_api_http_422\)/);
         assert.strictEqual(posts, 2, "every item was attempted");
       });
     });
