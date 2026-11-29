@@ -79,6 +79,22 @@ for (const fault of ["drop", "503", "redirect", "malformed"] as const) test(`amb
   });
 }));
 
+test("anonymous corpus rows do not reserve issues and the pre-write callback can stop delivery", async () => tracker(async (root, id) => {
+  const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root, corpus: [{}, { id }] });
+  assert.equal(plan[0]?.action, "create");
+  const seen: string[] = [];
+  const send = async () => { seen.push("post"); return { number: 63 }; };
+  await assert.rejects(() => applyExportPlan(plan, repo, undefined, send, entry => {
+    assert.equal(entry.id, id);
+    seen.push("refused");
+    throw new Error("caller refused");
+  }), /caller refused/);
+  assert.equal(readExportBinding(root, repo, id), undefined);
+  const applied = await applyExportPlan(plan, repo, undefined, send, () => { seen.push("allowed"); });
+  assert.deepEqual(seen, ["refused", "allowed", "post"]);
+  assert.equal(applied.creates?.[0]?.number, 63);
+}));
+
 test("a stale binding is still public when the other item is refused", async () => tracker(async (root, firstId) => {
   const second = await create({ title: "Second item", type: "Task" }, { pmRoot: root, noExtensions: true });
   let bound = "";
