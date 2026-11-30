@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { init, create, createPmCliExpectedError, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, init, create, createPmCliExpectedError, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
@@ -75,10 +75,15 @@ test("the binding scan skips foreign, pending and unreadable records and refuses
   writeFileSync(join(root, "github-exports", "notes.txt"), "not a binding");
   symlinkSync(join(root, "nowhere"), join(root, "github-exports", "gone.json"));
   assert.deepEqual(readExportBindings(root, repo), []);
-  // A malformed record for this repository fails closed.
-  writeFileSync(exportBindingFile(root, repo, "forged"), JSON.stringify({ repo, id: "forged", number: "eighty-one" }));
-  assert.throws(() => readExportBindings(root, repo), /Invalid GitHub export binding record/);
-  rmSync(exportBindingFile(root, repo, "forged"));
+  // Every JSON record must identify a valid repository and belong at its canonical path.
+  const forged = exportBindingFile(root, repo, "forged");
+  for (const invalid of [null, {}, { repo: 1 }, { repo: "" }, { repo: "no-slash" }, { repo: "fixture/.." },
+    { repo: "Fixture/Repo", id: "forged", number: 5 }, { repo, id: "forged", number: "eighty-one" },
+    { repo: "other/repo", id: "forged", number: 5 }]) {
+    writeFileSync(forged, JSON.stringify(invalid));
+    assert.throws(() => readExportBindings(root, repo), /Invalid GitHub export binding record/);
+  }
+  rmSync(forged);
   // A record path that cannot be read fails closed too.
   mkdirSync(join(root, "github-exports", "trap.json"));
   assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export binding record/);
@@ -107,6 +112,56 @@ test("pending reservations and stale records never link an import", async () => 
   const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
   assert.equal(corpus.length, 2);
   assert.equal(corpus.find(item => item.id === id)!.github_url, undefined);
+}));
+
+/** Model an issues endpoint with no native identity or citation besides its canonical URL. */
+function remoteIssue(number: number): GhIssue {
+  return { number, title: "Remote issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
+    created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/${number}` };
+}
+
+for (const atomic of [false, true]) test(`an export confirmed after the import scan fences the stale create (atomic=${atomic})`, async () => tracker(async (root, id) => {
+  const started = signal(), finish = signal();
+  const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  const exporting = applyExportPlan(plan, repo, undefined, async () => {
+    started.resolve();
+    await finish.promise;
+    return { number: 83 };
+  });
+  const issue = remoteIssue(83);
+  const importing = (onTimeline: () => Promise<void>) => runImport(repo, root, parseImportOptions({ atomic }), {
+    resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueTimeline: async () => { await onTimeline(); return []; },
+  });
+  try {
+    await waitForSend(started.promise, exporting);
+    assert.equal(readExportBinding(root, repo, id)?.number, null);
+    await assert.rejects(() => importing(async () => {
+      finish.resolve();
+      assert.equal((await exporting).created, 1);
+    }), { code: "github_import_owner_conflict" });
+  } finally { finish.resolve(); await exporting; }
+  const corpus = await listAllComplete({}, { pmRoot: root, noExtensions: true });
+  assert.deepEqual(corpus.items.map(item => item.id), [id]);
+  const retry = await importing(async () => {});
+  assert.ok("updated" in retry);
+  assert.equal(retry.updated, 1);
+  assert.equal((await get(id, {}, { pmRoot: root })).item.github_url, issue.html_url);
+}));
+
+test("the documented pending recovery links the verified URL before import", async () => tracker(async (root, id) => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  const pending = readme.split("\n\n").find(paragraph => paragraph.startsWith("A pending record"))!;
+  assert.match(pending, /set `github_url` on the original pm item[\s\S]*before importing/i);
+  assert.match(pending, /can create a second pm item/i);
+  assert.match(readme, /With a confirmed issue number,[^\n]+links[^\n]+automatically/);
+  const issue = remoteIssue(84);
+  const receipt = await createExportIssue(root, repo, id, async () => { throw new Error("reply lost"); });
+  assert.equal(receipt.outcome, "ambiguous");
+  await relink(root, id, issue.number);
+  await runImport(repo, root, parseImportOptions({}), { resolveToken: () => undefined, fetchIssues: async () => [issue] });
+  const corpus = await listAllComplete({}, { pmRoot: root, noExtensions: true });
+  assert.deepEqual(corpus.items.map(item => item.id), [id]);
+  assert.equal(corpus.items[0]!.github_url, issue.html_url);
 }));
 
 test("two items bound to one issue number refuse the import before any write", async () => tracker(async (root, id) => {
@@ -253,7 +308,58 @@ test("native identity stays fenced through REST create, export PATCH and status 
   });
 }));
 
-for (const cause of ["ownership", "callback", "typed callback"] as const) test(`a later ${cause} refusal carries the confirmed create receipt for the earlier item`, async () => tracker(async (root, firstId) => {
+test("status sync skips a contended item and patches its free peer", async () => tracker(async (root, id) => {
+  const peer = (await create({ title: "Free peer", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
+  await relink(root, id, 85);
+  await relink(root, peer.id, 86);
+  const paths = [`/repos/${repo}/issues/85`, `/repos/${repo}/issues/86`];
+  await withEnv({ PM_LOCK_WAIT_MS: "0" }, async () => {
+    let held: ReturnType<typeof acquireLockLease> | undefined;
+    try {
+      await withMockGithub(async (req, res) => {
+        held ??= acquireLockLease(root, req.url === paths[0] ? id : peer.id, 60, "fixture", false, false, 0);
+        await held;
+        jsonResponse(res, 200, { state: "closed" });
+      }, async server => {
+        const result = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
+        assert.deepEqual(result.result, { planned: 2, skipped: 1, synced: 1 });
+        const [first, second, patch] = server.requests;
+        assert.deepEqual(server.requests.map(req => req.method), ["GET", "GET", "PATCH"]);
+        assert.deepEqual([first!.url, second!.url].sort(), paths);
+        assert.equal(patch!.url, second!.url);
+      });
+    } finally { await held?.then(lease => lease.release()); }
+  });
+}));
+
+for (const upstream of ["open", "closed"] as const) test(`status sync rechecks local status after the GET (upstream=${upstream})`, async () => tracker(async (root, id) => {
+  await relink(root, id, 87);
+  await withMockGithub(async (req, res) => {
+    if (req.method === "GET") await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
+      mutate(document) { document.metadata.status = "closed"; return { changedFields: ["status"] }; } });
+    jsonResponse(res, 200, { state: upstream });
+  }, async server => {
+    await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
+    assert.deepEqual(server.requests.filter(req => req.method === "PATCH").map(req => JSON.parse(req.body)),
+      upstream === "closed" ? [] : [{ state: "closed" }]);
+  });
+  await withMockGithub((_req, res) => jsonResponse(res, 200, { state: upstream }), async server => {
+    const preview = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo, "dry-run": true }, global: { json: true } });
+    assert.deepEqual(preview.result, { dryRun: true, planned: 1, wouldSync: upstream === "open" ? 1 : 0, skipped: upstream === "closed" ? 1 : 0 });
+    assert.deepEqual(server.requests.map(req => req.method), ["GET"]);
+  });
+}));
+
+test("status sync still propagates an ownership conflict after the GET", async () => tracker(async (root, id) => {
+  await relink(root, id, 87);
+  await withMockGithub(async (_req, res) => { await relink(root, id, 88); jsonResponse(res, 200, { state: "closed" }); }, async server => {
+    await assert.rejects(() => harness.then(h => h.runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } })),
+      { code: "github_import_owner_conflict" });
+    assert.deepEqual(server.requests.map(req => req.method), ["GET"]);
+  });
+}));
+
+for (const cause of ["ownership", "callback", "typed callback", "typed callback with details"] as const) test(`a later ${cause} refusal carries the confirmed create receipt for the earlier item`, async () => tracker(async (root, firstId) => {
   const second = (await create({ title: "Second", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
   const third = (await create({ title: "Third", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
   const plan = buildExportPlan([{ id: firstId }, second, third], repo, undefined, undefined, { pmRoot: root });
@@ -270,11 +376,13 @@ for (const cause of ["ownership", "callback", "typed callback"] as const) test(`
     writeFileSync(file, JSON.stringify({ repo, id: firstId, number: null }));
     if (cause === "callback") throw new Error("callback refused");
     if (cause === "typed callback") throw createPmCliExpectedError("callback refused", { exitCode: 2, context: { code: "fixture_refused" } });
+    if (cause === "typed callback with details") throw createPmCliExpectedError("callback refused", { exitCode: 2,
+      context: { code: "fixture_refused", details: { id: second.id, required: ["title"] } } });
     await relink(root, second.id, 82);
   }), (error: Error & { code?: string; exitCode?: number; context?: { details?: unknown } }) => {
     assert.equal(error.code, cause === "ownership" ? "github_import_owner_conflict" : cause === "callback" ? "github_export_interrupted" : "fixture_refused");
     assert.equal(error.exitCode, cause === "callback" ? 1 : 2);
-    assert.deepEqual(error.context?.details, { repo, creates: [
+    assert.deepEqual(error.context?.details, { repo, ...(cause === "typed callback with details" ? { original_details: { id: second.id, required: ["title"] } } : {}), creates: [
       { id: firstId, outcome: "binding_failed", number: 81, url: `https://github.com/${repo}/issues/81` },
     ] });
     return true;
@@ -284,20 +392,41 @@ for (const cause of ["ownership", "callback", "typed callback"] as const) test(`
   assert.equal(readExportBinding(root, repo, third.id), undefined);
 }));
 
+/** Expose a transport checkpoint that the test can release explicitly. */
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** Observe transport startup or report the owner's earlier failure or completion. */
+async function waitForSend(started: Promise<void>, owner: Promise<unknown>): Promise<void> {
+  await Promise.race([started, owner.then(() => { throw new Error("reservation owner completed before send"); })]);
+}
+
+test("the reservation start barrier reports early failure and early completion", async () => tracker(async (root, id) => {
+  await createExportIssue(root, repo, id, async () => ({ number: 31 }));
+  for (const [record, refusal] of [[{ repo, id, number: 31 }, /owner completed before send/], [{}, /Invalid GitHub export binding/]] as const) {
+    writeFileSync(exportBindingFile(root, repo, id), JSON.stringify(record));
+    const owner = createExportIssue(root, repo, id, async () => assert.fail());
+    // Release the test checkpoint one event-loop turn after settlement, so a broken barrier fails promptly.
+    const nextTurn = () => new Promise<void>(resolve => { setImmediate(resolve); });
+    await assert.rejects(() => waitForSend(owner.then(nextTurn, nextTurn), owner), refusal);
+  }
+}));
+
 test("exclusive reservation is visible before the first transport completes", async () => tracker(async (root, id) => {
-  let markStarted!: () => void, release!: () => void;
-  const started = new Promise<void>(resolve => { markStarted = resolve; });
-  const resume = new Promise<void>(resolve => { release = resolve; });
+  const started = signal(), resume = signal();
   let posts = 0;
-  const send = async () => { posts++; markStarted(); await resume; return { number: 31 }; };
+  const send = async () => { posts++; started.resolve(); await resume.promise; return { number: 31 }; };
   const owner = createExportIssue(root, repo, id, send);
   try {
-    await started;
+    await waitForSend(started.promise, owner);
     assert.equal(readExportBinding(root, repo, id)?.number, null);
     const concurrent = await createExportIssue(root, repo, id, async () => { posts++; return { number: 32 }; });
     assert.equal(concurrent.outcome, "ambiguous");
     assert.equal(posts, 1);
-  } finally { release(); await owner; }
+  } finally { resume.resolve(); await owner; }
   assert.equal(readExportBinding(root, repo, id)?.number, 31);
 }));
 
@@ -312,7 +441,9 @@ test("only a definitive refusal releases a create reservation", async () => trac
   await assert.rejects(() => refuse(422), { code: "github_api_http_422" });
   assert.equal(readExportBinding(root, repo, id), undefined);
   assert.equal((await refuse(408)).outcome, "ambiguous");
-  assert.equal((await createExportIssue(root, repo, id, async () => assert.fail())).outcome, "ambiguous");
+  let retrySends = 0;
+  assert.equal((await createExportIssue(root, repo, id, async () => { retrySends++; })).outcome, "ambiguous");
+  assert.equal(retrySends, 0, "a pending reservation must hold the transport");
   for (const invalid of [null, { repo: "other/repo", id, number: 1 }, { repo, id: "other", number: 1 }, { repo, id, number: -1 }]) {
     writeFileSync(file, JSON.stringify(invalid));
     assert.throws(() => readExportBinding(root, repo, id), /Invalid GitHub export binding/);
@@ -385,7 +516,8 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
     symlinkSync(join(pkg, "node_modules/@unbrained/pm-cli"), join(root, "node_modules/@unbrained/pm-cli"));
     const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root], pkg, environment);
     assert.equal(packed.code, 0, packed.stderr);
-    const [{ filename }] = JSON.parse(packed.stdout) as [{ filename: string }];
+    const [{ filename, files }] = JSON.parse(packed.stdout) as [{ filename: string; files: Array<{ path: string }> }];
+    assert.ok(files.some(file => file.path === "dist/index.js"), "build the extension before packing its main entrypoint");
     const install = await boundedCli(cli, ["--path", pmRoot, "package", "install", join(root, filename), "--project"], root, environment);
     assert.equal(install.code, 0, install.stderr);
     let number = 40;

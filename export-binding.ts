@@ -2,10 +2,18 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { unlink } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
 import { ownValue } from "./own-record.ts";
 import { githubHttpRefusal, isGithubHttpRefusal } from "./github-http-error.ts";
+
+/** Repository slug accepted by GitHub REST exports and reference lookups. */
+export const GITHUB_REPO_SHAPE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
+
+/** Validate a repository before using it as a REST target or a binding key. */
+export function validExportRepository(repo: unknown): repo is string {
+  return typeof repo === "string" && GITHUB_REPO_SHAPE.test(repo) && ![".", ".."].includes(repo.split("/")[1]!);
+}
 
 /** A null issue number reserves the item until delivery is reconciled. */
 export type ExportBinding = { repo: string; id: string; number: number | null };
@@ -52,15 +60,14 @@ export function readExportBindings(root: string, repo: string): Array<ExportBind
       throw new Error("Could not read the GitHub export binding record " + file + ".");
     }
     const value = JSON.parse(bytes) as Partial<ExportBinding> | null;
-    // A record naming another repository, or none at all, never affects this import.
-    if (value?.repo !== lc) continue;
-    const id = value.id, number = value.number;
-    if (typeof id !== "string" || !id || id.includes("/") || id.includes("\\") || id.includes("\0") ||
-        number === undefined || !(number === null || validNumber(number))) {
+    const { repo: storedRepo, id, number } = value ?? {};
+    if (!validExportRepository(storedRepo) || storedRepo !== storedRepo.toLowerCase() ||
+        typeof id !== "string" || !id || id.includes("/") || id.includes("\\") || id.includes("\0") ||
+        !(number === null || validNumber(number)) || file !== basename(exportBindingFile(root, storedRepo, id))) {
       throw new Error("Invalid GitHub export binding record " + file + ". Restore the verified export record before retrying.");
     }
     // Only a confirmed number links: a pending reservation requires reconciliation first.
-    if (number !== null) result.push({ repo: lc, id, number });
+    if (storedRepo === lc && number !== null) result.push({ repo: lc, id, number });
   }
   return result;
 }

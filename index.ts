@@ -1,4 +1,4 @@
-import { confirmedExport, createExportIssue, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
+import { GITHUB_REPO_SHAPE, validExportRepository, confirmedExport, createExportIssue, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubOwnershipLock, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
@@ -1983,11 +1983,31 @@ async function commitGithubImportTransactionUnchecked(config: {
   }
 }
 
+/** Refuse stale create plans before their writes, under the same ownership lease that publishes export bindings. */
+async function withCurrentCreateBindings<T>(root: string, repo: string, targets: readonly GithubOwnedTarget[], write: () => Promise<T>): Promise<T> {
+  const creates = new Map(targets.filter(target => target.allowCreate).map(target => [target.number, target.id]));
+  if (!creates.size) return write();
+  return withGithubOwnershipLock(root, async () => {
+    const competing = readExportBindings(root, repo).filter(binding => creates.has(binding.number) && creates.get(binding.number) !== binding.id);
+    if (competing.length) {
+      const peers = await readGithubOwnershipSnapshot(root, [repo]);
+      for (const binding of competing) {
+        if (peers.byId.has(binding.id)) {
+          const key = `${binding.repo}#${binding.number}`;
+          throw new GithubImportOwnershipError(creates.get(binding.number)!, key, [`${key} claimed by ${binding.id}`]);
+        }
+      }
+    }
+    return write();
+  });
+}
+
 /** Bind every recorded target to its source owner before replay and during each locked SDK write. */
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
   const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id, config.pmRoot));
   try { return await commitGithubImportTransactionUnchecked({ ...config,
-    commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input))),
+    commit: input => withReservedIdRepair(targets, () => withCurrentCreateBindings(config.pmRoot, config.repo, targets,
+      () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input)))),
   }); }
   catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) {
@@ -4247,7 +4267,8 @@ export async function runImport(
       const target = githubImportTarget(repo, prepared, id, action === "create", pmRoot);
       const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
       try {
-        const result = await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
+        const result = await withReservedIdRepair([target], () => withCurrentCreateBindings(pmRoot, repo, [target],
+          () => mutateGithubOwnedItem(pmRoot, target, action, options, hash)));
         return { ok: true, stdout: JSON.stringify(result), stderr: "" };
       } catch (error: unknown) {
         if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) throw error;
@@ -4537,7 +4558,7 @@ function upstreamTargets(items: readonly PmItem[], repo: string, ownership: Gith
 }
 
 /** Re-resolve current ownership immediately before sending an upstream write. */
-export function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): void {
+export function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): PmItem {
   const corpus = readPmItems(pmRoot);
   const item = corpus.find(item => item.id === entry.id);
   if (!item) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", `${repo.toLowerCase()}#${entry.number ?? "new"}`, ["missing tracker item"]);
@@ -4545,6 +4566,7 @@ export function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry:
   const keys = githubOwnedIdentityKeys(item, ownership);
   const current = keys.filter(key => key.startsWith(`${repo.toLowerCase()}#`)).map(key => Number(key.split("#")[1]))[0];
   if (current !== entry.number) throw new GithubImportOwnershipError(item.id!, `${repo.toLowerCase()}#${entry.number ?? "new"}`, githubOwnershipClaims(item).claims);
+  return item;
 }
 
 /** Fence REST writes with the item-ID lease shared by ordinary pm mutations. */
@@ -4643,27 +4665,31 @@ async function runSync(ctx: CommandHandlerContext) {
       skipped++;
       continue;
     }
-    if (current.state === entry.to) {
-      skipped++;
-      continue;
-    }
     if (dryRun) {
+      if (current.state === entry.to) { skipped++; continue; }
       console.error(`  [dry-run] #${entry.number} "${entry.title}": ${current.state} → ${entry.to}`);
       synced++;
       continue;
     }
-    await withNativeRestIssueTarget(workspace.pmRoot, repo, entry, async () => {
-      assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
-      try {
-        await request("PATCH", `${githubApiBase()}/repos/${repo}/issues/${entry.number}`, token, JSON.stringify({ state: entry.to }));
-        console.error(`#${entry.number} "${entry.title}": ${current.state} → ${entry.to}`);
-        synced++;
-      } catch (err: unknown) {
-        const msg = errorMessage(err);
-        console.error(`#${entry.number}: PATCH failed — ${msg}`);
-        skipped++;
-      }
-    });
+    try {
+      await withNativeRestIssueTarget(workspace.pmRoot, repo, entry, async () => {
+        const item = assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
+        const desired = pmStatusToGithubState(item.status, workspace.statuses);
+        if (current.state === desired) { skipped++; return; }
+        try {
+          await request("PATCH", `${githubApiBase()}/repos/${repo}/issues/${entry.number}`, token, JSON.stringify({ state: desired }));
+          console.error(`#${entry.number} "${entry.title}": ${current.state} → ${desired}`);
+          synced++;
+        } catch (err: unknown) {
+          console.error(`#${entry.number}: PATCH failed — ${errorMessage(err)}`);
+          skipped++;
+        }
+      });
+    } catch (err: unknown) {
+      if (!isPmCliExpectedError(err) || err.code !== "lock_conflict") throw err;
+      console.error(`#${entry.number}: skipped — item lease is held by another writer.`);
+      skipped++;
+    }
   }
 
   if (dryRun) {
@@ -4848,12 +4874,13 @@ async function applyTrackedExportEntry(root: string, repo: string, entry: Export
 /** Keep completed creates on every terminal batch error, while preserving typed refusal metadata. */
 function abortExport(error: unknown, repo: string, creates: CreateReceipt[]): never {
   if (creates.length === 0) throw error;
-  const details = { repo, creates };
+  const expected = isPmCliExpectedError(error) ? error : undefined;
+  const prior = expected?.context.details;
+  const details = { repo, creates, ...(prior === undefined ? {} : { original_details: prior }) };
   if (error instanceof GithubImportOwnershipError) {
     Object.assign(error.context, { details });
     throw error;
   }
-  const expected = isPmCliExpectedError(error) ? error : undefined;
   const context = { code: "github_export_interrupted", ...expected?.context, details };
   throw createPmCliExpectedError(`GitHub export interrupted. ${errorMessage(error)}`, {
     exitCode: expected?.exitCode ?? EXIT_CODE.GENERIC_FAILURE, context, cause: error,
@@ -4882,7 +4909,7 @@ export async function applyExportPlan(
   const failures: ExportApplyFailure[] = [];
   const creates: CreateReceipt[] = [];
   const context = exportOwnershipContexts.get(plan);
-  if (!BLOCKER_REPO_SHAPE.test(repo) || [".", ".."].includes(repo.split("/")[1]!) || context?.repo && context.repo !== repo.toLowerCase()) {
+  if (!validExportRepository(repo) || context?.repo && context.repo !== repo.toLowerCase()) {
     throw new CommandError("Export requires the planned owner/repo target.", EXIT_CODE.USAGE);
   }
   if (plan.some(entry => entry.target_repo && entry.target_repo !== repo.toLowerCase())) {
@@ -5157,9 +5184,6 @@ export const BLOCKER_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["closed",
 /** How many blocker references are resolved per GraphQL request. */
 export const BLOCKER_STATES_BATCH_SIZE = 25;
 
-/** Shape an `owner/repo` (or `--repo`) hint must have before it resolves bare references. */
-const BLOCKER_REPO_SHAPE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
-
 /** The syntactic form a parsed GitHub reference was recognized in. */
 export type BlockerReferenceForm =
   | "repo_hash"      // `owner/repo#N`
@@ -5312,7 +5336,7 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
   let previous = 0;
   for (const token of tokens) {
     const target = parseGithubIssueUrl(token.raw);
-    if (target && !target.api && target.number <= 999999999 && BLOCKER_REPO_SHAPE.test(target.repo)) out.push({ repo: target.repo, number: target.number, form: "url", raw: token.raw });
+    if (target && !target.api && target.number <= 999999999 && GITHUB_REPO_SHAPE.test(target.repo)) out.push({ repo: target.repo, number: target.number, form: "url", raw: token.raw });
     else out.push({ form: "unparsed_url", raw: token.raw });
     pieces.push(masked.slice(previous, token.index), " ".repeat(token.end - token.index));
     previous = token.end;
@@ -5365,7 +5389,7 @@ export function resolveBlockerReferences(
     let repo = ref.repo;
     if (repo === undefined) {
       for (const hint of [itemRepo, fallbackRepo]) {
-        if (hint === undefined || !BLOCKER_REPO_SHAPE.test(hint)) continue;
+        if (hint === undefined || !GITHUB_REPO_SHAPE.test(hint)) continue;
         if (ref.form === "short_repo_hash" && hint.split("/")[1]!.toLowerCase() !== ref.raw.split("#")[0]!.toLowerCase()) continue;
         repo = hint.toLowerCase();
         break;
@@ -5407,7 +5431,7 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   const itemRepo = (() => {
     for (const tag of item.tags ?? []) {
       const provenance = parseProvenanceTag(tag);
-      if (provenance && BLOCKER_REPO_SHAPE.test(provenance.repo)) return provenance.repo;
+      if (provenance && GITHUB_REPO_SHAPE.test(provenance.repo)) return provenance.repo;
     }
     return undefined;
   })();
@@ -5990,7 +6014,7 @@ export async function appendBlockerComments(
 async function runBlockers(ctx: CommandHandlerContext) {
   const options = ctx.options;
   const fallbackRepo = optionString(options, "repo");
-  if (fallbackRepo !== undefined && !BLOCKER_REPO_SHAPE.test(fallbackRepo)) {
+  if (fallbackRepo !== undefined && !GITHUB_REPO_SHAPE.test(fallbackRepo)) {
     throw new CommandError(
       "Usage: pm github blockers [--repo owner/repo] [--ids pm-1,pm-2] [--comment] [--dry-run]  " +
         "(--repo must be owner/repo)",
