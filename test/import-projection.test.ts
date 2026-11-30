@@ -176,7 +176,7 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
     await run(cli, ["--path", pmRoot, "package", "install", join(base, packed[0].filename), "--project"]);
     await run(cli, ["--path", pmRoot, "create", "--title", "Native", "--id", deriveAtomicItemId("fixture/project", 2, "fixture-", normalizeItemId), "--type", "issue", "--tags", "gh:fixture/project#2",
       "--author", "pm-github", "--description", "GH issue #2: https://github.com/fixture/project/issues/2"]);
-    let payload = [issue(1, labelSets.flat()), issue(2, labelSets.flat())];
+    let payload = [issue(1, labelSets.flat()), { ...issue(2, labelSets.flat()), closed_at: "2026-10-02T00:00:02Z" }];
     /** Switch source snapshots after the preceding real CLI calls have completed. */
     const selectPayload = (next: GhIssue[]) => { payload = next; };
     await withMockGithub((request, response) => jsonResponse(response, 200, request.url === "/graphql"
@@ -204,6 +204,17 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
           assert.deepEqual(item.tags.filter(tag => !tag.startsWith("gh:fixture/project#")), toImportTags(labelSets.flat().join(",")));
           assert.equal(item.tags.filter(tag => tag.startsWith("gh:fixture/project#")).length, 1);
         }
+      }
+      const invalid = { ...issue(9, []), closed_at: "2026-10-02T00:00:05.001Z" };
+      selectPayload([issue(8, []), invalid]);
+      for (const [bin, argv] of [["npm", ["exec", "--offline", "--", "pm", ...args, "--json"]], ["bun", ["--bun", cli, ...args]]] as const) {
+        const failure = await boundedCli(bin, [...argv], root, environment);
+        assert.equal(failure.code, 1, failure.stderr);
+        const diagnostic = bin === "npm" ? JSON.parse(failure.stderr.slice(failure.stderr.search(/^\{$/m))).detail : failure.stderr;
+        for (const detail of ["GitHub issue #9", invalid.created_at, invalid.updated_at, invalid.closed_at, "retry"]) {
+          assert.ok(diagnostic.includes(detail), diagnostic);
+        }
+        assert.equal(durable(pmRoot), before);
       }
       await run(cli, ["--path", pmRoot, "create", "--title", "Plain native", "--id", deriveAtomicItemId("fixture/project", 4, "fixture-", normalizeItemId), "--type", "issue", "--tags", "gh:fixture/project#4",
         "--author", "pm-github", "--description", "GH issue #4: https://github.com/fixture/project/issues/4"], root, environment);

@@ -619,6 +619,24 @@ test("every recovery plan is validated before any journal writes", async () => t
   assert.throws(() => validateGithubImportPlan({ ...record, entries: "invalid" } as unknown as GithubImportPlanRecord), /persisted plan is invalid/);
 }));
 
+test("source lifetime skew in GraphQL refresh previews, applies and repeats without extra history", async () => tracker(async (_directory, pmRoot) => {
+  const mirror = await createImportMirror({ title: "Imported mirror", tags: "gh:fixture/repo#1" }, { pmRoot });
+  const source = { ...node(1, "CLOSED", "COMPLETED"), updatedAt: "2026-11-24T20:10:57Z", closedAt: "2026-11-24T20:10:59Z" };
+  await withMockGithub(transport({ i1: source }), async () => {
+    const before = snapshot(pmRoot);
+    const preview = await runRefresh("fixture/repo", pmRoot, { atomic: true, "dry-run": true });
+    assert.equal(preview.updated, 1);
+    assert.deepEqual(snapshot(pmRoot), before);
+    const applied = await runRefresh("fixture/repo", pmRoot, { atomic: true });
+    assert.deepEqual(applied.plan, preview.plan);
+    const item = (await get(mirror.item.id, {}, { pmRoot })).item;
+    assert.deepEqual([item.github_created_at, item.github_updated_at, item.github_closed_at], [source.createdAt, source.updatedAt, source.closedAt]);
+    const after = snapshot(pmRoot);
+    assert.equal((await runRefresh("fixture/repo", pmRoot, { atomic: true })).unchanged, 1);
+    assert.deepEqual(snapshot(pmRoot), after);
+  });
+}));
+
 test("persisted fidelity in every recovery plan is validated before any journal writes", async () => tracker(async (_directory, pmRoot) => {
   interruptedPlan(pmRoot);
   interruptedPlan(pmRoot, 2);
@@ -628,6 +646,12 @@ test("persisted fidelity in every recovery plan is validated before any journal 
   const record = JSON.parse(readFileSync(file, "utf8")) as GithubImportPlanRecord;
   const entry = record.entries[0]!;
   const fidelity = entry.fidelity!;
+  const late = { ...fidelity, github_closed_at: "2027-01-01T00:00:00Z" };
+  assert.throws(() => validateGithubImportPlan({ ...record, entries: [{ ...entry, fidelity: late }] }), (error: Error) => {
+    for (const detail of [last.transactionId, `GitHub issue #${entry.issueNumber}`, late.github_created_at, late.github_updated_at,
+      late.github_closed_at, "restore the verified original plan"]) assert.ok(error.message.includes(detail), error.message);
+    return true;
+  });
   const corruptions: unknown[] = [
     { ...fidelity, github_closed_at: "invalid-date" },
     null, [], "invalid",

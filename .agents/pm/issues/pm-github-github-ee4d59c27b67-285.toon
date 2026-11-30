@@ -1,0 +1,38 @@
+id: pm-github-github-ee4d59c27b67-285
+title: Importer refuses the whole sync when GitHub reports closed_at a few seconds after updated_at
+description: "GH issue #285: https://github.com/unbraind/pm-github/issues/285 · author @unbraind · created 2026-11-26T09:58:53Z · updated 2026-11-26T09:59:16Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#285","github_author:unbraind"
+created_at: "2026-11-26T09:58:53Z"
+updated_at: "2026-11-30T04:22:33.576Z"
+author: pm-github
+comments[5]{created_at,author,text}:
+  "2026-11-29T19:53:53.729Z",codex-agent,"Reproduced on d3ef365. The recorded issue 140 and 44 timestamp pairs both raised invalid source lifetime at two seconds of positive skew. The linked preview job failed before apply. Issue 284 exercises the same guard. Test a five-second inclusive limit, strict creation ordering, exact source fidelity and write-free repeats."
+  "2026-11-29T19:59:08.661Z",codex-agent,"Behavioral revert in a disposable source copy at d3ef365 with the new tests and rebuilt dist: 6 failed, 0 passed. The boundary, actionable refusal, mixed gated batch, GraphQL refresh, persisted plan and packed CLI cases each failed for the original lifetime rule or erased diagnostic. Separate mutations removed the upper bound, close-before-creation, update-before-creation and malformed-closure checks one at a time. Each produced Missing expected exception. Restored focused tests passed 5/5 through the linked pm command."
+  "2026-11-29T20:06:18.359Z",codex-agent,"Identity audit: the shared object store contains two pre-existing commits with unapproved identities. Neither is reachable from origin/main or a release tag. The identical privacy script passed all 4,814 objects in an independent public main clone. Run the same scan on the exact branch commit before pushing. Isolated pinned-host health with required merge drivers passes."
+  "2026-11-30T03:43:44.390Z",pi-glm,"Continuation by pi-glm after the codex session ended. Verified the uncommitted fix on the branch: focused skew tests 5/5; full touched files import-fidelity 57/57, refresh 48/48, import-projection 6/6 (packed npm and native Bun consumers included). Typecheck, lint, docstring and duplication gates pass; the identity ownership inventory was regenerated (line anchors only) and privacy audit found no new violations; the two flagged local commits are unreachable from main and this branch. Other fleet importer components were audited for the same closed/updated ordering refusal; none carries it, so no follow-up issue is required."
+  "2026-11-30T04:22:22.243Z",pi-glm,"Exact-head CI green at 5754cd4 on PR #311 (https://github.com/unbraind/pm-github/pull/311): test (22) full node suite passed, test (26) release gate incl. coverage passed, CodeQL, semgrep and Greptile passed; no pending run. Local gates: typecheck, lint, docstring, duplication, privacy, identity inventory, changelog:check, pinned-host pm health strict, import-fidelity 57/57, refresh 48/48, import-projection 6/6, 20 direct-reference suites 535/535, focused skew command 5/5 recorded via pm test."
+files[6]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  import-fidelity.ts,project
+  index.ts,project
+  test/import-fidelity.test.ts,project
+  test/import-projection.test.ts,project
+  test/refresh.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  "node --test --test-concurrency=1 --test-name-pattern=\"source lifetime skew|persisted fidelity in every recovery plan\" test/import-fidelity.test.ts test/refresh.test.ts",project,240,codex-agent,"2026-11-29T19:57:34.884Z",local_mutation,fix/tolerate-close-after-update-skew
+docs[1]{path,scope,note}:
+  README.md,project,Source lifetime policy and retry instructions
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-26T09:58:53Z"
+github_link_only: false
+github_number: 285
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-26T09:59:16Z"
+github_url: "https://github.com/unbraind/pm-github/issues/285"
+body: "## What happens\n\n`validateImportLifetime` (`import-fidelity.ts`) refuses an issue whose `closed_at` is later than its `updated_at`, and the gated import then stops for the whole repository:\n\n> GitHub issue #140 has an invalid source lifetime; nothing may be imported.\n\nGitHub itself returns such data. Two issues closed through the REST API on 2026-11-24 report:\n\n| Issue | `closed_at` | `updated_at` |\n| --- | --- | --- |\n| unbraind/pm-rl#140 | 2026-11-24T20:10:59Z | 2026-11-24T20:10:57Z |\n| unbraind/pm-memory#44 | 2026-11-24T20:10:51Z | 2026-11-24T20:10:49Z |\n\nThe scheduled sync of pm-rl failed on this from 2026-11-25 until a comment on the issue moved `updated_at` forward (workaround applied 2026-11-26).\n\n## Expected\n\n- A closure a few seconds after the last update is accepted (GitHub writes the two timestamps independently). Suggested rule: `closed_at <= updated_at + tolerance` with a small documented tolerance, or use `max(updated_at, closed_at)` as the effective update time.\n- A real inconsistency (closed before created, update before creation) still refuses.\n- One issue with odd timestamps should not stop the import of every other issue: report it, skip or import it conservatively, and exit non-zero only according to a documented policy.\n- The refusal names the remedy.\n\n## Acceptance\n\n- Tests with the two timestamp pairs above pass the lifetime validation; closed-before-created still refuses.\n- The message for a remaining refusal names the issue, both timestamps and what to do."
