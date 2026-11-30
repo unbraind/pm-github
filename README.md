@@ -1256,11 +1256,13 @@ and any check findings the closeout command reported. Held or refused closes
 also retain a separate review report and disable automatic landing.
 
 The workflow uses `closeout-summary.json` and `closeout-review.json` for new
-reports when those paths are available. When a path already contains different
-bytes, the workflow uses a filename with the report's SHA-256 digest and
-preserves the existing file. A conflict at the alternate path stops publication.
-The workflow stages both reports before the caller generator runs and checks
-that the tracker index still matches the generator's prepared inputs.
+reports when those paths are available. If an ignore rule excludes an untracked
+path or an existing file has different bytes, the workflow tries a filename
+with the report's SHA-256 digest. If that path is also unavailable, publication
+stops. The workflow preserves existing files, stages any required reports,
+and scans the proposed changes before running the caller generator. It scans
+the result and verifies the generator's tracker inputs before running the
+caller policy.
 
 The workflow privacy-scans the plan and final body, verifies the final size
 before pushing, and reuses the owned PR on retry. It gives rate-limit and
@@ -1276,7 +1278,7 @@ publish. See the [shared post-script and migration rules](#automated-sync-workfl
 | --- | --- |
 | Entry and install | Caller default-branch guard, contained npm project, exact package version, SHA-pinned Actions, no persisted checkout credentials |
 | Proposed publication | SDK-resolved tracker, declared generated files and, for legacy callers, root changelog. The workflow excludes setup, extension, lock and checkpoint files and checks every changed path. |
-| Privacy | Same fail-closed full-context staged-diff scan after the caller script and immediately before commit; unreadable input refuses publication |
+| Privacy | Both workflows scan the full-context staged diff after the caller script and before commit. Closeout also runs that full staged-diff scan before its caller script. Unreadable input refuses publication. |
 | Validation | Strict PM health; explicit item/history scope committed together |
 | Branch and PR | Explicit force-with-lease against the observed bot ref; push only bot branch; owned PR lookup excludes forks |
 | No-op | Publication requires a tracker diff and at least one close or held decision. The workflow discards caller-only changelog drift and closes stale owned PRs. |

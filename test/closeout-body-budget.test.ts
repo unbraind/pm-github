@@ -274,6 +274,42 @@ test("closeout preserves caller-owned report paths when publishing overflow and 
 }));
 
 
+for (const [path, key] of [[reportPath, "plan"], [reviewPath, "needs_review"]] as const) {
+  const stem = path.slice(0, -5);
+  test(`closeout skips ignored destinations for ${path}`, async () => fixture(async f => {
+    const ignore = join(f.root, ".gitignore");
+    const original = readFileSync(ignore, "utf8");
+    writeFileSync(ignore, original + `\n/${path}\n`);
+    f.git("add", "--", ".gitignore");
+    f.git("commit", "-qm", "Ignore a default closeout report path");
+    f.git("push", "origin", "trunk");
+    const row = held(f.id, escapedReason, [...boundaryCandidates, ...boundaryCandidates]);
+    replay(f, [row]);
+
+    const published = await f.run([...setup, ...finish]);
+    assert.equal(published.code, 0, published.out);
+    assert.equal(existsSync(join(f.root, path)), false);
+    const revision = f.git("rev-parse", "HEAD");
+    const body = readFileSync(f.env.PR_BODY!, "utf8");
+    const digest = body.split(`/blob/${revision}/${stem}-`)[1]?.split(")")[0];
+    assert.match(digest ?? "", /^[0-9a-f]{64}\.json$/);
+    const alternate = `${stem}-${digest}`;
+    const report = JSON.parse(f.git("show", `${revision}:${alternate}`)) as Record<string, { candidates: number[] }[]>;
+    assert.deepEqual(report[key]?.[0]?.candidates, row.candidates);
+
+    f.git("switch", "trunk");
+    writeFileSync(ignore, original + `\n/${path}\n/${alternate}\n`);
+    f.git("add", "--", ".gitignore");
+    f.git("commit", "-qm", "Ignore both closeout report destinations");
+    f.git("push", "origin", "trunk");
+    const refused = await f.run([rebuild, ...finish]);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /Cannot reserve the closeout report path/);
+    for (const blocked of [path, alternate]) assert.equal(existsSync(join(f.root, blocked)), false);
+    assert.equal(f.git("ls-remote", "origin", "refs/heads/" + branch).split(/\s/)[0], revision);
+  }));
+}
+
 test("close-only overflow preserves caller-owned summary with automatic landing enabled", async () => fixture(async f => {
   const callerData = '{"owner":"caller","kind":"summary"}';
   writeFileSync(join(f.root, reportPath), callerData + "\n");

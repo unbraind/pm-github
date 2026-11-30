@@ -340,6 +340,53 @@ publicationTest("malicious tracker acceptance criteria fails the final privacy g
   assert.equal(existsSync(f.env.PR_STATE!), false);
 }));
 
+for (const mode of ["automatic", "explicit", "generated"] as const) {
+  test(`closeout scans staged tracker evidence before the ${mode} npm hook can log it`, async () => fixture(async f => {
+    const secret = "ghp_" + "A".repeat(36);
+    const script = mode === "automatic" ? "changelog:full" : "closeout:dump";
+    const dump = 'cd ../.. && touch "$RUNNER_TEMP/caller-hook-ran" && git diff --cached';
+    installChangelogCheck(f, {
+      [script]: mode === "generated" ? dump + " && printf generated > selfhost.bundle" : dump,
+    });
+    Object.assign(f.env, {
+      POST_CLOSEOUT_SCRIPT: mode === "automatic" ? "@auto" : script,
+      GENERATED_PATHS: mode === "generated" ? "selfhost.bundle" : "",
+      PROTECTION_DENIED: "true",
+      REQUIRED_CHECKS: "CI\n" + secret,
+      HEAD_NAMES: JSON.stringify(["CI", secret]),
+    });
+
+    const result = await f.run([...setup, ...finish]);
+    assert.ok(f.git("diff", "--cached").includes(secret), "the required check name is in the staged tracker");
+    assert.equal(result.out.includes(secret), false, "the required check name reached the workflow log");
+    assert.equal(existsSync(join(f.base, "caller-hook-ran")), false);
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, /github-token-classic/);
+    unpublished(f.git);
+    assert.equal(existsSync(f.env.PR_STATE!), false);
+  }));
+}
+
+test("closeout scans newly generated content before the caller policy can log it", async () => fixture(async f => {
+  const secret = "ghp_" + "A".repeat(36);
+  installChangelogCheck(f, {
+    "closeout:generate": 'printf "%s\\n" "$FIXTURE_PRIVATE_CHECK" > ../../selfhost.bundle',
+    "changelog:check": 'cd ../.. && touch "$RUNNER_TEMP/caller-policy-ran" && git diff --cached',
+  });
+  Object.assign(f.env, {
+    FIXTURE_PRIVATE_CHECK: secret, POST_CLOSEOUT_SCRIPT: "closeout:generate", GENERATED_PATHS: "selfhost.bundle",
+  });
+
+  const result = await f.run([...setup, ...finish]);
+  assert.ok(f.git("diff", "--cached", "--", "selfhost.bundle").includes(secret), "the staged bundle contains the fixture value");
+  assert.equal(result.out.includes(secret), false, "the generated value reached the workflow log");
+  assert.equal(existsSync(join(f.base, "caller-policy-ran")), false);
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.out, /github-token-classic/);
+  unpublished(f.git);
+  assert.equal(existsSync(f.env.PR_STATE!), false);
+}));
+
 publicationTest("a no-op closeout skips a failing caller check, discards changelog drift and closes a stale review", async () => fixture(async f => {
   installChangelogCheck(f, { "changelog:check": "node -e 'process.exit(23)'" });
   const changelog = join(f.root, "CHANGELOG.md");

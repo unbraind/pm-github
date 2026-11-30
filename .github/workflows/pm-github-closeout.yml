@@ -438,11 +438,17 @@ jobs:
             } > "${patch}"
             pm github gate --diff "${patch}" --json
           }
-          # Reuse identical bytes or create a new regular file without clobbering
-          # a worktree, index, or base entry. The final comparison also covers a
-          # destination created between the absence check and the copy.
+          # Reuse identical bytes or create a new regular file at a stageable
+          # path without clobbering a worktree, index, or base entry.
           place_closeout_report() {
             local input="$1" target="$2"
+            # Git exempts tracked paths from ignore rules. Accept only status 1
+            # (not ignored), and let reservation try the alternate otherwise.
+            if git check-ignore --quiet -- "./${target}"; then
+              return 1
+            else
+              [[ $? == 1 ]] || return 1
+            fi
             if [[ ! -e "${target}" && ! -L "${target}" ]] &&
                ! git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1 &&
                ! git cat-file -e "HEAD:${target}" 2>/dev/null; then
@@ -456,7 +462,7 @@ jobs:
               fingerprint="$(sha256sum < "${input}")" || return 1
               target="${target%.json}-${fingerprint%% *}.json"
               if ! place_closeout_report "${input}" "${target}"; then
-                echo "::error::Cannot reserve the closeout report path. An existing file or index entry conflicts with the generated evidence." >&2
+                echo "::error::Cannot reserve the closeout report path. Both destinations are ignored, occupied by different content, or unavailable." >&2
                 return 1
               fi
             fi
@@ -917,6 +923,14 @@ jobs:
           # Caller generators can read the index. Freeze their tracker inputs
           # only after every workflow-owned report has been staged.
           git write-tree > "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+
+      # The npm script and its lifecycle hooks can read and log the index.
+      - name: Gate prepared closeout changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          gate_sync_change
 
       - name: Run caller post-closeout script
         shell: bash

@@ -301,7 +301,7 @@ export const setup = ["Disarm previous closeout auto-merge", "Require caller def
   "Install dependencies", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension", "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available"];
 export const preparePublication = "Prepare bounded closeout publication";
 export const verifyPreparedTracker = "Verify prepared closeout tracker";
-const finishNames = new Set(["Close delivered tracker items", preparePublication, "Run caller post-closeout script", "Gate proposed commit", verifyPreparedTracker,
+const finishNames = new Set(["Close delivered tracker items", preparePublication, "Gate prepared closeout changes", "Run caller post-closeout script", "Gate proposed commit", verifyPreparedTracker,
   "Check caller changelog policy", "Verify strict pm health", "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"]);
 /** Run the selected steps in workflow order so ordering regressions reach the caller fixtures. */
 export const finish = workflow.split("      - name: ").map(part => part.split("\n", 1)[0]!).filter(name => finishNames.has(name));

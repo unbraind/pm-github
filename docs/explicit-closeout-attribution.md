@@ -23,9 +23,11 @@ Passing checks do not resolve attribution. Competing claims, equal merge times a
 All candidates appear in `needs_review` plan rows and the item stays open. The
 closeout PR presents those rows inline when they fit. An oversized plan is
 available through the PR’s link to the complete privacy-gated report at the
-proposed commit. The workflow preserves existing files and uses a filename
+proposed commit. The workflow preserves existing files and tries a filename
 with the report's SHA-256 digest when the standard path contains different
-bytes. When one PR wins attribution, the publication keeps superseded PRs
+bytes or Git ignores the untracked path. It scans the staged tracker before
+the caller generator runs and scans generated changes before the caller
+policy runs. When one PR wins attribution, the publication keeps superseded PRs
 and their reported check evidence alongside the routine skip counts. For an
 all-held run, the separate review report provides a reviewable
 diff without changing any item or item history.
