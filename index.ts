@@ -4875,7 +4875,7 @@ async function applyTrackedExportEntry(root: string, repo: string, entry: Export
 function abortExport(error: unknown, repo: string, creates: CreateReceipt[]): never {
   if (creates.length === 0) throw error;
   const expected = isPmCliExpectedError(error) ? error : undefined;
-  const prior = expected?.context.details;
+  const prior = expected && "details" in expected.context ? expected.context.details : undefined;
   const details = { repo, creates, ...(prior === undefined ? {} : { original_details: prior }) };
   if (error instanceof GithubImportOwnershipError) {
     Object.assign(error.context, { details });
