@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-11-30T19:26:25.049Z"
+updated_at: "2026-11-30T19:27:41.177Z"
 author: pm-github
-comments[60]{created_at,author,text}:
+comments[61]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -69,6 +69,7 @@ comments[60]{created_at,author,text}:
   "2026-11-30T18:57:44.701Z",codex-agent,"Additional PRRT_kwDOTbN4pM69nGUO revert controls: a native Status edit away from and back to the planned value also supersedes the earlier decision. The bidirectional plan captures the append position of each candidate's native history. Under the item lock, the writer checks the persisted starting Status and any later Status edits. Removing only the history check failed the status-cycle and lost-history cases; the unrelated title edit still passed. Removing only the pre-write Status comparison let an edited document with unchanged history overwrite a native Status. No additional board or tracker scans are needed for these checks."
   "2026-11-30T19:01:48.435Z",codex-agent,"Round nine local gates passed. The complete named Projects sync file passed 112/112 in Node. The named Projects and board cases in round-twelve, round-seventeen and round-eighteen passed 19/19. The linked tracker command passed all 11 regressions. Bun passed 16/16 selected cases, including packed npx and bunx JSON and TOON consumers. Typecheck, production and test builds, lint, docstrings, duplication, ownership inventory, and strict tracker health passed. Standalone pull has its own confirmed follow-up in #320."
   "2026-11-30T19:26:25.049Z",codex-agent,"Round nine exact-head CI for 2f98f1193340f3d2e1ef57f940c8c9333d9ca662 observed at 19:26:13Z. test (22) success https://github.com/unbraind/pm-github/actions/runs/46490963104/job/142103114891 codeql success https://github.com/unbraind/pm-github/actions/runs/46490963624/job/142103116275 test (26) success https://github.com/unbraind/pm-github/actions/runs/46490963104/job/142103115681 cubic · AI code reviewer neutral. CodeRabbit skipped. Greptile Review success. semgrep-cloud-platform/scan success. Node 22 counts: tests 2415, pass 2415, fail 0.\ncoverage-gate: 1 authored modules, exact 100/100/100/100 coverage.\nNode 26 counts: tests 2415, pass 2415, fail 0.\ncoverage-gate: 38 authored modules, exact 100/100/100/100 coverage. Delivery-clone privacy passed all 5,145 objects. All three original review threads are marked outdated by GitHub. The item is open and the claim is released."
+  "2026-11-30T19:27:41.174Z",codex-agent,"CI log clarification: Node 22 passed the 2,415 floor tests. Its one-module coverage line came from a test fixture. Node 26 ran the repository coverage gate across all 38 authored modules at exactly 100 percent for lines, statements, functions and branches. The packed Bun gate passed 11 tests."
 files[7]:
   - path: index.ts
     scope: project
