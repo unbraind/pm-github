@@ -4806,7 +4806,8 @@ async function applyTrackedExportEntry(root: string, repo: string, entry: Export
   return withGithubOwnershipLock(root, () => withNativeRestIssueTarget(root, repo, entry, async () => {
     const corpus = decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: root })));
     const item = corpus.find(candidate => candidate.id === entry.id);
-    if (!item?.id) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", repo, ["missing tracker item"]);
+    // The native fence above already refused a missing or malformed entry id.
+    if (!item?.id) throw new GithubImportOwnershipError(entry.id!, repo, ["missing tracker item"]);
     const live = buildExportPlan([item], repo, undefined, undefined, { corpus, pmRoot: root })[0]!;
     if (live.number !== entry.number) {
       if (entry.action !== "update" && live.number !== undefined && readExportBinding(root, repo, item.id)?.number === live.number) {
