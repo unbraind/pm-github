@@ -98,8 +98,11 @@ test("pending reservations and stale records never link an import", async () => 
     number: 92, title: "Native issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
     created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/92`,
   };
+  const preimport = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
   const held = await captureStderr(() => runImport(repo, root, parseImportOptions({ state: "all", atomic: true }),
-    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [] }));
+    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [],
+      // An anonymous corpus row must survive the binding index without authority.
+      readItems: () => [{}, ...preimport] }));
   assert.equal((held.result as Record<string, unknown>).imported, 1);
   const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
   assert.equal(corpus.length, 2);
