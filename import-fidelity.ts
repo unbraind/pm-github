@@ -508,14 +508,26 @@ export function importCloseReason(issue: GhIssue, events: readonly unknown[]): s
   return connected ? `${base}; linked PR ${connected.url}` : base;
 }
 
-/** Validate that every source date is a real calendar moment in a sane order, and return the parsed closure. */
+/** GitHub can record closure a few seconds after the issue's last update. */
+const MAX_CLOSE_AFTER_UPDATE_MS = 5_000;
+
+/** Show timestamp evidence without copying arbitrary provider text into diagnostics. */
+function diagnosticTimestamp(value: unknown): string {
+  if (value === null || value === undefined) return "absent";
+  return typeof value === "string" && /^[0-9TtZz:.+-]{1,35}$/.test(value) ? value : "<invalid timestamp>";
+}
+
+/** Check source instants without rewriting them, and return the parsed closure for release placement. */
 export function validateImportLifetime(issue: Pick<GhIssue, "number" | "created_at" | "updated_at" | "closed_at">): number | undefined {
   const created = parseSourceTimestamp(issue.created_at);
   const updated = parseSourceTimestamp(issue.updated_at);
-  const closed = issue.closed_at ? parseSourceTimestamp(issue.closed_at) : undefined;
+  const closed = issue.closed_at === null || issue.closed_at === undefined ? undefined : parseSourceTimestamp(issue.closed_at);
   if (!Number.isFinite(created) || !Number.isFinite(updated) || updated < created ||
-    (closed !== undefined && (!Number.isFinite(closed) || closed < created || closed > updated))) {
-    throw new CommandError(`GitHub issue #${issue.number} has an invalid source lifetime; nothing may be imported.`);
+    (closed !== undefined && (!Number.isFinite(closed) || closed < created || closed - updated > MAX_CLOSE_AFTER_UPDATE_MS))) {
+    throw new CommandError(`GitHub issue #${issue.number} has an invalid source lifetime (created_at=${diagnosticTimestamp(issue.created_at)}, ` +
+      `updated_at=${diagnosticTimestamp(issue.updated_at)}, closed_at=${diagnosticTimestamp(issue.closed_at)}). ` +
+      `Check the GitHub issue and retry with valid timestamps. Update and closure must be at or after creation, ` +
+      `and closure may follow update by at most ${MAX_CLOSE_AFTER_UPDATE_MS / 1000} seconds. The selected batch was refused.`);
   }
   return closed;
 }

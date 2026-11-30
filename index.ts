@@ -2105,10 +2105,11 @@ export function validateGithubImportFidelity(entry: PreparedGithubImport, repo: 
       throw new CommandError(`${context}: its persisted fidelity is invalid.`);
     }
     try {
+      // Older plans use an empty string for an absent closure.
       validateImportLifetime({ number: entry.issueNumber, created_at: fidelity.github_created_at,
-        updated_at: fidelity.github_updated_at, closed_at: fidelity.github_closed_at });
-    } catch {
-      throw new CommandError(`${context}: its persisted fidelity has an invalid source lifetime.`);
+        updated_at: fidelity.github_updated_at, closed_at: fidelity.github_closed_at || null });
+    } catch (error) {
+      throw new CommandError(`${context}: ${errorMessage(error)} For recovery, restore the verified original plan before replay.`);
     }
     // Missing source closure dates preserve native completion metadata.
     // Check the effective lifecycle from the current read-only snapshot too.
