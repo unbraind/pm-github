@@ -6,11 +6,12 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { create, close, update, get, config, acquireLock, listAllComplete, isPmCliExpectedError, PmCliError } from "@unbrained/pm-cli/sdk";
+import { create, claim, close, update, get, config, acquireLock, listAllComplete, isPmCliExpectedError, PmCliError } from "@unbrained/pm-cli/sdk";
 import extension, { fetchJSON, githubApiBase, parseNextLink, parseImportOptions, runImport, type GhIssue } from "../index.ts";
 import { CloseoutUsageError, closeoutFailureReason, compactCloseoutReport, checkCloseoutHead, declaresDelivery, extractCloseoutItems, runCloseout, type CloseoutApi } from "../closeout.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { decode } from "@toon-format/toon";
+import { withPackedFixture } from "./helpers/packed-fixture.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { withMockGithub, withEnv, jsonResponse, nextLinkHeader, type MockGithubHandler } from "./helpers/mock-github-server.ts";
 
@@ -213,6 +214,26 @@ for (const mode of ["default", "strict"]) {
     });
   }));
 }
+
+test("closeout retries an SDK conflict without a typed code once and leaves history intact", async () => tracker(async (root, ids) => {
+  const sdk = { pmRoot: root, noExtensions: true };
+  await close(ids[1]!, "Peer delivery", { resolution: "Delivered", expectedResult: "Delivery", actualResult: "Delivery" }, sdk);
+  const before = snapshot(root);
+  let attempts = 0;
+  await withMockGithub(fixture(link(ids[0]!)), async () => {
+    const report = await runCloseout(root, repo, { pr: "42", apply: true }, api(), async point => {
+      if (point !== "before_close") return;
+      attempts++;
+      // A claim on a terminal item produces the SDK's legacy, untyped conflict.
+      await claim(ids[1]!, { author: "peer" }, sdk);
+    });
+    assert.equal(attempts, 2);
+    assert.equal(report.closed, 0);
+    assert.equal(report.failed, 0);
+    assert.equal(report.plan[0]!.missing_evidence?.[0]!.code, "item_revision_conflict");
+    assert.equal(snapshot(root), before);
+  });
+}));
 
 test("apply continues after lock and policy refusals and counts only successful writes", async () => tracker(async (root, ids) => {
   const sdk = { pmRoot: root, noExtensions: true };
@@ -636,6 +657,57 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
     assert.equal(snapshot(root), after);
   }));
 }));
+
+for (const sdkVersion of ["2026.10.23", "2026.11.27"]) test(`packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK ${sdkVersion}`, { timeout: 600_000 }, async t => {
+  const base = mkdtempSync(join(tmpdir(), "packed-closeout-revision-"));
+  await withPackedFixture(base, async ({ root, env }) => {
+    const pmRoot = join(root, ".agents/pm");
+    const environment: NodeJS.ProcessEnv = { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" };
+    /** Run the packed host with the isolated consumer's SDK and tracker. */
+    async function execute(bin: string, args: string[], cwd = root, extra = environment): Promise<string> {
+      const result = await boundedCli(bin, args, cwd, extra, 180_000);
+      assert.equal(result.code, 0, result.stderr + result.stdout);
+      return result.stdout;
+    }
+    const packageRoot = join(import.meta.dirname, "..");
+    const [packed] = JSON.parse(await execute("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", base], packageRoot)) as [{ filename: string }];
+    await execute("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--prefix", root, `@unbrained/pm-cli@${sdkVersion}`]);
+    const host = join(root, "node_modules/@unbrained/pm-cli/dist/cli.js");
+    await execute("node", [host, "--path", pmRoot, "init", "fixture", "--defaults"]);
+    await execute("node", [host, "--path", pmRoot, "package", "install", join(base, packed.filename), "--project"]);
+    let pr = 41;
+    for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) await t.test(`${runner}/${format}`, async () => {
+      pr++;
+      const id = `fixture-${runner}-${format}`;
+      await execute("node", [host, "--path", pmRoot, "create", "--type", "Task", "--title", "Packed closeout", "--id", id, "--status", "in_progress",
+        "--tags", `delivery-pr:https://github.com/${repo}/pull/${pr}`]);
+      let reads = 0;
+      const history = () => readFileSync(join(pmRoot, "history", `${id}.jsonl`), "utf8");
+      const before = history();
+      await withMockGithub(fixture(link(id), (request, response) => {
+        if (request.url?.includes("/pulls?")) jsonResponse(response, 200, [{ number: pr, merged_at: mergedAt, updated_at: mergedAt }]);
+        if (!request.url?.endsWith(`/pulls/${pr}`)) return;
+        const edit = spawnSync("node", [host, "--path", pmRoot, "update", id, "--acceptance-criteria", `Peer criteria ${++reads}`],
+          { cwd: root, env: environment, encoding: "utf8" });
+        assert.equal(edit.status, 0, edit.stderr);
+      }), async server => {
+        const selector = format === "json" ? ["--pr", String(pr)] : ["--since", "2099-01-01"];
+        const args = ["--path", pmRoot, "--output-format", format, "github", "closeout", "--repo", repo, ...selector, "--apply"];
+        const output = await execute(runner, runner === "npm" ? ["exec", "--offline", "--", "pm", ...args] : ["--bun", host, ...args],
+          root, { ...environment, PM_GITHUB_API_BASE: server.baseUrl });
+        const report = (format === "json" ? JSON.parse(output) : decode(output)) as Awaited<ReturnType<typeof runCloseout>>;
+        assert.equal(report.closed, 0, `${runner}/${format} ${output}`);
+        assert.equal(report.failed, 0);
+        assert.equal(report.plan[0]!.action, "needs_review");
+        assert.equal(report.plan[0]!.missing_evidence?.[0]!.code, "item_revision_conflict", `${runner}/${format} ${output}`);
+      });
+      assert.equal(reads, 2);
+      assert.ok(history().startsWith(before));
+      const added = history().slice(before.length).trim().split("\n").map(line => JSON.parse(line) as { op: string });
+      assert.deepEqual(added.map(entry => entry.op), ["update", "update"]);
+    });
+  });
+});
 
 test("effective ruleset checks supplement classic required contexts", async () => tracker(async (root, ids) => {
   for (const app of [undefined, null, 7]) {
