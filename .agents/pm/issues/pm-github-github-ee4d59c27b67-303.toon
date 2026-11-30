@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-11-29T10:39:43.973Z"
+updated_at: "2026-11-30T15:14:55.148Z"
 author: pm-github
-comments[48]{created_at,author,text}:
+comments[52]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -57,6 +57,10 @@ comments[48]{created_at,author,text}:
   "2026-11-29T09:21:38.075Z",codex-agent,"The extended malformed-ID matrix now gives invalid provider inputs ordinary tracker titles and gives each issue row distinct ownership. The corrected matrix passed and the isolated codec revert produced a missing rejection. The production changes stayed the same. Older unresolved threads were verified on the current merge: PRRT_kwDOTbN4pM69BWFP pending no-op reconciliation came from cf04ccb; PRRT_kwDOTbN4pM69EvIS lease-release receipt preservation came from c41ec9b; PRRT_kwDOTbN4pM69GSfg post-Status draft settlement came from 450b5b7. Their existing controlled reverts and restored passes are recorded in the earlier round comments. Inbound Projects ID handling and shared lease teardown callers are outside the push scope."
   "2026-11-29T10:09:07.859Z",codex-agent,"Round 7 local gates passed 2,064 distinct Node cases across 69 related files, in four batches of 451, 55, 370, and 1,188. The Projects batch initially had 369 passes and one fixture setup failure. The corrected matrix passed and failed on its isolated codec revert. The seven-case pinned linked retry passed after the wider linked command timed out under host load. Bun passed eight focused cases including both packed JSON and TOON launchers. Typecheck, builds, lint, ownership inventory, and targeted HTTP refusal tests passed. Both telemetry opt-outs remained enabled."
   "2026-11-29T10:39:43.971Z",codex-agent,"Round 7 pushed exact head cacd24f1d14adb6d4e3740715756421e02c2cf51 at 10:11:12 UTC after checking the shared-runner hold. Node 22 passed 2,393 tests with zero failures or skips. CodeQL, Semgrep, and Greptile passed. CodeRabbit skipped and cubic reached its review quota. At the final in-window observation at 10:39:21 UTC, Node 26 was still running the npm release gate. Exact-head coverage, release, and Bun smoke evidence remain pending at https://github.com/unbraind/pm-github/actions/runs/46251065102/job/141309178608. Node 22 passed at https://github.com/unbraind/pm-github/actions/runs/46251065102/job/141309178336. The fresh-clone delivery privacy gate passed 5,035 Git objects. The tracker item remains open and released."
+  "2026-11-30T15:09:46.415Z",codex-agent,"Round eight. Merged current main in 0d97020 and fetched all eight open threads. The previous Node 26 job exceeded its 30 minute timeout during coverage reporting after all 2,393 tests passed. Projects integration fixtures launch fresh CLI processes to initialize, create and list items. Replace repeated fixture setup launches with the pinned SDK on real trackers and keep packed launcher checks. Run the Projects tests by name and retain the existing revert proofs."
+  "2026-11-30T15:14:19.795Z",codex-agent,"Round eight verified all eight unresolved threads against merged main. Existing behavioral revert receipts remain applicable. PRRT_kwDOTbN4pM69BWFP (cf04ccb): filtering pending no-ops strands the journal. PRRT_kwDOTbN4pM69EvIS (c41ec9b): remapping a release error erases confirmed writes in both paths. PRRT_kwDOTbN4pM69GSfa (450b5b7): removing the rate-limit types blocks both request-level HTTP 200 retries; data or execution-path errors still stay uncertain. PRRT_kwDOTbN4pM69GSfg (450b5b7): early settlement loses the confirmed recovery ID in three Status cases. PRRT_kwDOTbN4pM69GSfi (450b5b7): removing the opaque-card guard makes the preview promise an unsafe attachment. PRRT_kwDOTbN4pM69G6wp (cacd24f): relaxing the ID round trip fails four identity controls. PRRT_kwDOTbN4pM69G6wt (cacd24f): the early Status return fails four post-repair cases. PRRT_kwDOTbN4pM69G6wv (cacd24f): reverting the planner documentation fails its action contract. All fixed regressions passed again in the two named Projects test files (146 passed, zero skipped)."
+  "2026-11-30T15:14:23.790Z",codex-agent,"Round eight timeout reproduction and revert proof. Node 26 completed all 2,393 assertions with zero failures, then Actions canceled the coverage step at its 30 minute deadline before the report completed. A control ran the same draft-and-issue integration case on both fixture implementations: the previous helpers launched pm nine times (8.26 s); the SDK helpers launched it once for the command itself (2.51 s). With an empty executable search path, individually reverting tracker initialization, item creation, or full reads failed the new same-title persistence test three out of three times. Restoring the helpers passed. The fixtures still persist ordinary items in independent non-git workspaces; the packed launchers exercise the actual JSON and TOON public commands."
+  "2026-11-30T15:14:53.040Z",codex-agent,"Round eight gates passed: the two named Projects files passed 146 Node cases with zero skips; the native Bun fixture and both packed format launchers passed 3 cases; the pinned pm linked regression passed in an isolated tracker. Typecheck, production and test builds, lint, docstrings (359 declarations across 37 files), ownership anchors, and strict tracker health passed. The exact-head CI run will certify coverage and release gates."
 files[7]:
   - path: index.ts
     scope: project
@@ -68,7 +72,7 @@ files[7]:
     scope: project
   - path: test/project-sync.test.ts
     scope: project
-    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure.; Round 6 Projects mutation classification, durable Status settlement, and preview/apply absence checks.; Round 7 validates round-trippable provider IDs and the exact tag behind Status receipts."
+    note: "Round 2 batch tag repair fencing, journal identity, typed failure receipts and current-source packed regression.; Round 3 guards for live tracker tags and pull-owned Status, with late-edit fixtures.; Round 4 native item lease for draft journal unlink and revalidated PM Status arbitration.; Round 5 post-tag Status and released pull freshness with receipt preservation on workspace lease failure.; Round 6 Projects mutation classification, durable Status settlement, and preview/apply absence checks.; Round 7 validates round-trippable provider IDs and the exact tag behind Status receipts.; Round eight uses native SDK fixture setup, preserves same-title identities and checks packed npm and Bun launchers."
   - path: test/projects.test.ts
     scope: project
     note: Round 7 validates round-trippable provider IDs and the exact tag behind Status receipts.
@@ -77,7 +81,7 @@ files[7]:
     note: Round 5 ownership fixtures assert the exact request sequence including the post-tag board checkpoint.
   - path: test/round-seventeen.test.ts
     scope: project
-tests[14]:
+tests[15]:
   - command: "npm run build && PATH=node_modules/.bin:$PATH node --test --test-concurrency=2 test/project-sync.test.ts test/round-eighteen.test.ts test/round-seventeen.test.ts"
     scope: project
     provenance:
@@ -184,8 +188,15 @@ tests[14]:
       created_at: "2026-11-29T08:26:40.860Z"
       source_kind: local_mutation
       source_ref: fix/projects-push-fence-and-partial-receipts
+  - command: node --test --test-concurrency=1 --test-name-pattern=Projects.fixtures.persist test/project-sync.test.ts
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-30T15:11:53.618Z"
+      source_kind: local_mutation
+      source_ref: fix/projects-push-fence-and-partial-receipts
 docs[2]{path,scope,note}:
-  docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks."
+  docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Round eight regenerated ownership anchors after merging current main."
   README.md,project,"Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks."
 github_close_reason: ""
 github_closed_at: ""
