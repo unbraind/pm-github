@@ -88,9 +88,10 @@ Unreadable commits on an otherwise qualifying mention also hold selection: they 
 
 Unresolved attribution produces `needs_review` rows listing every linked candidate
 PR number, leaving the item and its history unchanged. Multiple or unmatched explicit
-tags also require review. The reusable workflow includes these rows and candidates
-in the closeout PR body. An all-held run proposes only the privacy-gated
-`closeout-review.json` report in the tracker, so it can still open a review PR.
+tags also require review. The reusable workflow makes the rows and candidates
+available inline or in the report linked from the closeout PR. An all-held run
+proposes a privacy-gated `closeout-review.json` and, for an oversized body, the
+complete actionable plan. It leaves tracker items and their history intact.
 All completion fields and the appended close event use the selected PR's merge
 time, merge SHA, head SHA and check evidence.
 
@@ -1200,12 +1201,12 @@ identifies the item and required fields without exposing raw exception prose.
 is a reusable `workflow_call` that opens or updates **one** PR titled
 `chore(pm): close items delivered by merged pull requests` from `pm-github/closeout`
 when the plan closed at least one item. A plan that closes nothing but holds at
-least one `needs_review` candidate opens the same PR with the review-only title
-`chore(pm): record merged-PR closeout review candidates`, and its summary states
-that no items were closed. Both forms report the per-action counts (close, skip,
-refuse, needs_review) derived from the plan JSON the run wrote. A plan with only
-routine skips or refusals (no close and no `needs_review` action) publishes no PR,
-and the run closes any stale closeout PR it owns.
+least one `needs_review` candidate or policy-refused close opens the same PR
+with the review-only title `chore(pm): record merged-PR closeout review candidates`,
+and its summary states that no items were closed. Both forms report the
+per-action counts (close, skip, refuse, needs_review) derived from the plan JSON
+the run wrote. When there are no closes, held candidates or policy-refused
+closes, the run closes any stale closeout PR it owns.
 Copy [the caller template](docs/closeout-workflow-caller.yml) into the caller's
 workflows directory and replace `RELEASE_COMMIT_SHA` with a reviewed release
 commit and `vRELEASE_VERSION` with its matching release tag containing
@@ -1244,10 +1245,16 @@ Each run rebuilds the bot branch from the current default branch and invokes
 `pm github closeout --since 1970-01-01 --apply --json`. Scanning all merge history
 avoids losing deliveries during schedule outages; it costs more API reads for
 large repositories. Terminal items are skipped and the command retains its
-normal eligibility, child/epic, required-check and strict-close rules. Full
-closeout reports stay in runner scratch storage. The PR body lists
-actionable rows with item, PR number, action and code, plus skip counts by reason.
-This compact summary passes its own privacy scan before publication. The
+normal eligibility, child/epic, required-check and strict-close rules. The raw
+closeout receipt stays in runner scratch storage. The PR body includes action
+totals and routine skip counts. When the full rendered body is under 65,536
+UTF-8 bytes, it also lists the actionable plan and changed tracker links inline.
+Otherwise the body explains the omission and links to the complete actionable
+plan in `closeout-summary.json` and the tracker diff at the proposed commit SHA.
+The report includes every candidate and evidence gap from the actionable plan.
+Held or refused closes retain their separate `closeout-review.json` report and
+disable automatic landing. The workflow privacy-scans the plan and final body,
+verifies the final size before pushing, and reuses the owned PR on retry. The
 `post-closeout-script` input uses the same automatic policy as
 `post-import-script`. With pm-changelog 2026.11.28 or later, closeout normally
 publishes the tracker and any declared artifacts. Older callers can also
@@ -1262,7 +1269,7 @@ publish. See the [shared post-script and migration rules](#automated-sync-workfl
 | Privacy | Same fail-closed full-context staged-diff scan after the caller script and immediately before commit; unreadable input refuses publication |
 | Validation | Strict PM health; explicit item/history scope committed together |
 | Branch and PR | Explicit force-with-lease against the observed bot ref; push only bot branch; owned PR lookup excludes forks |
-| No-op | Zero closes or no tracker diff creates no remote branch or PR; caller-only drift unpublished; stale owned PR closed |
+| No-op | Publication requires a tracker diff and at least one close or held decision. The workflow discards caller-only changelog drift and closes stale owned PRs. |
 | CI and landing | Dispatch caller checks after publication; request protected squash auto-merge in both token modes; report parked approval-required runs; exit without waiting for caller CI |
 
 `ci-workflows` defaults to `ci.yml codeql.yml`, covering the fleet's CI and

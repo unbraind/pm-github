@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { get } from "@unbrained/pm-cli/sdk";
 import type { runCloseout } from "../closeout.ts";
-import { branch, claimKinds, fixture, setup } from "./helpers/closeout-workflow.ts";
+import { branch, claimKinds, fixture, preparePublication, setup } from "./helpers/closeout-workflow.ts";
 import type { DecisionCase, WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 /** Reuse immutable input baselines; the workflow resets Git and tracker state before every cell. */
@@ -162,7 +162,7 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
   test(`item decision end to end: ${selection} / ${competitor} / ${peer} / primary=${primaryClaim} / competitor=${competitorClaim}`, async () => {
     const f = await decisionFixture(cell);
     const result = await f.run(["Prepare sync branch from default branch", "Close delivered tracker items", "Gate proposed commit",
-      "Check caller changelog policy", "Commit gated closeout changes and open review PR"]);
+      preparePublication, "Check caller changelog policy", "Commit gated closeout changes and open review PR"]);
     const report = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as Awaited<ReturnType<typeof runCloseout>>;
     const item = (await get(f.id, {}, { pmRoot: f.pmRoot, noExtensions: true })).item;
     assert.equal(f.env.PEER_RETAG_APPLIED === "true", peer === "retag mid-run");

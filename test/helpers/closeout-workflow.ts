@@ -122,6 +122,7 @@ export async function fixture(fn: (f: WorkflowFixture) => Promise<void>, cell?: 
   // PM_TELEMETRY_INLINE_FLUSH keeps the pm CLI's telemetry flush inside each command, so no detached
   // worker can still be writing under the disposable global root when teardown removes it.
   const env: NodeJS.ProcessEnv = { ...process.env, PM_AUTHOR: "fixture", PM_GLOBAL_PATH: join(base, "global"), PM_TELEMETRY_INLINE_FLUSH: "1",
+    PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@users.noreply.github.com",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@users.noreply.github.com" };
   const git = (...args: string[]) => command(root, "git", args, env);
@@ -173,6 +174,13 @@ if [[ "$1 $2" == 'package install' ]]; then
   [[ "$3" == "npm:pm-github@$PM_GITHUB_VERSION" && "$4" == --project ]] || exit 95
   exec "$REAL_PM" package install "$ARCHIVE" --project
 fi
+if [[ "$1 $2" == 'github workflow-diagnostic' && "\${DIAGNOSTIC_UNAVAILABLE:-false}" == true ]]; then
+  exit 1
+fi
+if [[ "$1 $2" == 'github closeout' && -n "\${CLOSEOUT_RECEIPT:-}" ]]; then
+  cat -- "$CLOSEOUT_RECEIPT"
+  exit 0
+fi
 exec "$REAL_PM" "$@"
 `, { mode: 0o755 });
   writeFileSync(join(tools, "gh"), `#!/usr/bin/env bash
@@ -191,13 +199,20 @@ case "$1 $2" in
       printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"isCrossRepository":false,"autoMergeRequest":%s}]' "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
     else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
   "pr create"|"pr edit")
-    [[ "\${PR_DENIED:-false}" != true ]] || exit 1
+    if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
+    if [[ "\${PR_DENIED:-false}" == true ]]; then
+      printf '%s\\n' 'HTTP 403: Resource not accessible by integration' >&2
+      exit 1
+    fi
+    while [[ $# -gt 0 && "$1" != --body-file ]]; do shift; done
+    body_bytes="$(wc -c < "$2")"
+    if [[ "$body_bytes" -gt 65536 || "\${PR_SIZE_DENIED:-false}" == true ]]; then
+      printf '%s\\n' 'GraphQL: Body is too long (maximum is 65536 characters)' "\${PR_ERROR_DETAIL:-}" >&2
+      exit 1
+    fi
+    cp -- "$2" "$PR_BODY"
     touch "$PR_STATE"
-    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi
-    while [[ $# -gt 0 ]]; do
-      if [[ "$1" == --body-file ]]; then cp "$2" "$PR_BODY"; break; fi
-      shift
-    done ;;
+    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi ;;
   "pr merge")
     if [[ "$*" == *--disable-auto* ]]; then
       [[ "\${DISABLE_DENIED:-false}" != true ]] || exit 1
@@ -280,7 +295,8 @@ ${shell(name, source)}
 
 export const setup = ["Disarm previous closeout auto-merge", "Require caller default branch", "Validate closeout inputs", "Validate npm project directory", "Prepare sync branch from default branch",
   "Install dependencies", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension", "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available"];
-export const finish = ["Close delivered tracker items", "Run caller post-closeout script", "Gate proposed commit", "Check caller changelog policy", "Verify strict pm health",
+export const preparePublication = "Prepare bounded closeout publication";
+export const finish = ["Close delivered tracker items", "Run caller post-closeout script", "Gate proposed commit", preparePublication, "Check caller changelog policy", "Verify strict pm health",
   "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"];
 
 /** No remote bot ref is the publication invariant for every refused or no-op run. */

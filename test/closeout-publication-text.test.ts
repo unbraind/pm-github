@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { create, get } from "@unbrained/pm-cli/sdk";
-import { branch, fixture, finish, reviewTitle, setup, shell, title } from "./helpers/closeout-workflow.ts";
+import { branch, fixture, finish, preparePublication, reviewTitle, setup, shell, title } from "./helpers/closeout-workflow.ts";
 
 /** The published summary block embedded in the PR body between json fences. */
 interface PublishedSummary {
@@ -84,7 +84,7 @@ test("a plan with at least one close action keeps the closure title, summary and
   assert.ok(receipts.includes(`--title ${title}`), "a closing plan keeps the closure PR title");
   assert.ok(!receipts.includes(`--title ${reviewTitle}`));
   const body = readFileSync(f.env.PR_BODY!, "utf8");
-  assert.match(body, /The closeout command verified delivery and head checks for closed items; needs_review items remain open with every candidate listed below\./);
+  assert.match(body, /The closeout command verified delivery and head checks for closed items\. Items held for review remain open\./);
   assert.doesNotMatch(body, /No items were closed by this closeout run/);
   const summary = publishedSummary(body);
   assert.deepEqual(summary.counts, { close: 1, refuse: 0, skip: 0, needs_review: 0 });
@@ -99,7 +99,7 @@ function seeded(seed: number): () => number {
 }
 
 test("for random action mixes the workflow's real title, summary and counts always agree with the plan", () => {
-  const publication = shell("Commit gated closeout changes and open review PR");
+  const publication = shell(preparePublication);
   const filter = /jq '(\.plan as \$all[\s\S]*?)' "\$\{RUNNER_TEMP\}\/pm-github-closeout\.json" > "\$\{summary_file\}"/.exec(publication);
   assert.ok(filter, "the publication step derives the summary from the run's plan JSON");
   const derivation = /^closeout_publication_text\(\) \{[\s\S]*?^\}/m.exec(publication);
@@ -144,7 +144,7 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       const [derivedTitle, derivedSummary] = text.stdout.split("\n");
       if (counts.close > 0) {
         assert.equal(derivedTitle, title, JSON.stringify(rows));
-        assert.match(derivedSummary!, /^The closeout command verified delivery and head checks for closed items;/, JSON.stringify(rows));
+        assert.match(derivedSummary!, /^The closeout command verified delivery and head checks for closed items\./, JSON.stringify(rows));
         assert.ok(!derivedSummary!.includes("No items were closed"), JSON.stringify(rows));
       } else {
         assert.equal(derivedTitle, reviewTitle, JSON.stringify(rows));
