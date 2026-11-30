@@ -1,4 +1,4 @@
-import { confirmedExport, createExportIssue, readExportBinding, type CreateReceipt } from "./export-binding.ts";
+import { confirmedExport, createExportIssue, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubOwnershipLock, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
@@ -1881,7 +1881,7 @@ async function commitGithubImportTransactionUnchecked(config: {
       const id = itemIds.get(entry.issueNumber)!;
       if (entry.fidelity) {
         await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, undefined, entry.preserveContent,
-          githubImportTarget(config.repo, entry, id));
+          githubImportTarget(config.repo, entry, id, false, config.pmRoot));
       }
     }
   };
@@ -1906,14 +1906,14 @@ async function commitGithubImportTransactionUnchecked(config: {
     committed = true;
     if (ownsFinalization) {
       for (const entry of entries) if (entry.fidelity) {
-        await readGithubImportOwner(pmRoot, githubImportTarget(config.repo, entry, itemIds.get(entry.issueNumber)!));
+        await readGithubImportOwner(pmRoot, githubImportTarget(config.repo, entry, itemIds.get(entry.issueNumber)!, false, config.pmRoot));
       }
     } else await finalizeLegacy();
     let commentFailures = 0;
     let addedComments = 0;
     for (const entry of entries) if (entry.syncAnnotations) {
       const id = itemIds.get(entry.issueNumber)!;
-      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(config.repo, entry, id));
+      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(config.repo, entry, id, false, config.pmRoot));
       commentFailures += synced.failed;
       addedComments += synced.added;
     }
@@ -1985,7 +1985,7 @@ async function commitGithubImportTransactionUnchecked(config: {
 
 /** Bind every recorded target to its source owner before replay and during each locked SDK write. */
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
-  const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id));
+  const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id, config.pmRoot));
   try { return await commitGithubImportTransactionUnchecked({ ...config,
     commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input))),
   }); }
@@ -2000,13 +2000,17 @@ async function commitGithubImportTransaction(config: Parameters<typeof commitGit
 }
 
 /** Carry a verified first-link decision without letting it override an existing GitHub owner. */
-export function githubImportTarget(repo: string, entry: PreparedGithubImport, id: string, allowCreate = false): GithubOwnedTarget {
+export function githubImportTarget(repo: string, entry: PreparedGithubImport, id: string, allowCreate = false, pmRoot?: string): GithubOwnedTarget {
   return { id, repo, number: entry.issueNumber, allowCreate, mirrorContent: !entry.linkOnly && !entry.preserveContent, preserveContent: entry.preserveContent,
     ...(entry.localReferences?.length ? { verifyPeers: guardLocalIssueReferences(repo, entry.localReferences) } : {}),
     ...(entry.match?.id === id && entry.identity?.via && entry.identity.via !== "new" && githubOwnedIdentityKeys(entry.match).length === 0 ? {
-      initialLink: (item: PmItem) => matchImportedIssue([item], {
-        number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
-      } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id,
+      initialLink: entry.identity.via === "export-binding"
+        // Re-read the durable binding inside the write's fenced item lock: the
+        // exported issue must still be recorded for exactly this item right now.
+        ? (item: PmItem) => item.id === id && pmRoot !== undefined && readExportBinding(pmRoot, repo, id)?.number === entry.issueNumber
+        : (item: PmItem) => matchImportedIssue([item], {
+          number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
+        } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id,
     } : {}),
   };
 }
@@ -2060,7 +2064,7 @@ export async function importGithubAtomic(
   mutations.push(...importReferenceMutations(entries));
   for (const entry of entries) {
     const id = itemIds.get(entry.issueNumber)!;
-    const target = githubImportTarget(repo, entry, id, !opts.updateOnly && !entry.match?.id);
+    const target = githubImportTarget(repo, entry, id, !opts.updateOnly && !entry.match?.id, pmRoot);
     if (!entry.linkOnly && !entry.preserveContent) {
       try { assertGithubImportOwner({ ...entry.match, id, author: entry.match?.author ?? "pm-github", description: entry.description, tags: importTagValues(entry) }, target); }
       catch (error: unknown) {
@@ -3469,12 +3473,19 @@ export async function prepareGithubImport(
   token: string | undefined,
   match: PmItem | undefined,
   fetchIssueComments: ImportRunDependencies["fetchIssueComments"] = fetchComments,
-  fidelityContext: { items: PmItem[]; ownership?: GithubOwnershipIndex; releases: ReturnType<typeof readImportReleases>; timeline: typeof fetchImportTimeline; statuses?: GithubStatusRegistry },
+  fidelityContext: { items: PmItem[]; ownership?: GithubOwnershipIndex; releases: ReturnType<typeof readImportReleases>; timeline: typeof fetchImportTimeline; statuses?: GithubStatusRegistry; exportBindings?: ReadonlyMap<number, PmItem> },
 ): Promise<PreparedGithubImport | undefined> {
   const title = issue.title.trim();
   if (!title) return undefined;
 
-  const identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
+  let identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
+  // A confirmed export binding is durable identity for the item the export delivered:
+  // the imported issue links back to its exported owner instead of creating a duplicate.
+  // The write path re-reads that binding under the item lock, so a concurrent change refuses.
+  if (!identity.item && !issue.pull_request) {
+    const bound = fidelityContext.exportBindings?.get(issue.number);
+    if (bound?.id) identity = { item: bound, linkOnly: false, via: "export-binding" };
+  }
   match = identity.item;
   const preserveContent = Boolean(match && !importerCreatedItem(match, repo, issue.number));
   const timeline = await fidelityContext.timeline(issue, repo, token);
@@ -3933,7 +3944,19 @@ export async function runImport(
   const importTargets = new Set(filtered.map(issue => `${repo.toLowerCase()}#${issue.number}`));
   warnGithubOwnershipScope(ownership, existingItems.filter(item => ownershipStateOf(ownership, item).claims.some(key => importTargets.has(key))));
   const existing = indexByImportIdentity(existingItems, ownership, importTargets);
-  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, releases: readImportReleases(pmRoot),
+  /** Confirmed export bindings are durable identity for the exported issue; index them once per snapshot. */
+  const exportBindings = new Map<number, PmItem>();
+  const itemsById = new Map(existingItems.flatMap(item => item.id ? [[item.id, item] as const] : []));
+  for (const binding of readExportBindings(pmRoot, repo)) {
+    const bound = itemsById.get(binding.id);
+    if (!bound) continue;
+    const prior = exportBindings.get(binding.number);
+    if (prior && prior.id !== bound.id) {
+      throw new GithubImportOwnershipError(bound.id!, `${repo.toLowerCase()}#${binding.number}`, [`${repo.toLowerCase()}#${binding.number} claimed by ${prior.id}`]);
+    }
+    exportBindings.set(binding.number, bound);
+  }
+  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, releases: readImportReleases(pmRoot), exportBindings,
     timeline: dependencies.fetchIssueTimeline ?? (dependencies.fetchIssues ? async () => [] : fetchImportTimeline) };
 
   let imported = 0;
@@ -3948,7 +3971,7 @@ export async function runImport(
 
   /** Count native comment mutations separately from item content updates. */
   const mirrorAnnotations = async (entry: PreparedGithubImport, id: string) => {
-    const receipt = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(repo, entry, id));
+    const receipt = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(repo, entry, id, false, pmRoot));
     commentWriteFailures += receipt.failed;
     addedComments += receipt.added;
   };
@@ -4006,7 +4029,7 @@ export async function runImport(
     const ownership = planned.length ? await readGithubOwnershipSnapshot(pmRoot, [repo]) : buildGithubOwnershipIndex([], [repo]);
     for (const entry of planned) {
       const target = githubImportTarget(repo, entry,
-        entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId), !entry.match?.id);
+        entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId), !entry.match?.id, pmRoot);
       await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target, ownership));
       if (!entry.match?.id) assertGithubImportOwner({ id: target.id, author: "pm-github", description: entry.description, tags: importTagValues(entry) }, target);
     }
@@ -4222,7 +4245,7 @@ export async function runImport(
 
     /** Native SDK writes retain expected revisions and validate the live corpus inside their item lock. */
     const ownedPmRun = async (id: string, action: "create" | "update" | "close", options: Record<string, unknown>) => {
-      const target = githubImportTarget(repo, prepared, id, action === "create");
+      const target = githubImportTarget(repo, prepared, id, action === "create", pmRoot);
       const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
       try {
         const result = await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
@@ -4262,7 +4285,7 @@ export async function runImport(
       if (syncAnnotations) {
         await mirrorAnnotations(prepared, ownerId);
       }
-      await persistImportFidelity(pmRoot, ownerId, prepared.fidelity!, Boolean(prepared.linkOnly), false, undefined, prepared.preserveContent, githubImportTarget(repo, prepared, ownerId));
+      await persistImportFidelity(pmRoot, ownerId, prepared.fidelity!, Boolean(prepared.linkOnly), false, undefined, prepared.preserveContent, githubImportTarget(repo, prepared, ownerId, false, pmRoot));
       if (prepared.identity?.via === "citation") adopted++;
       else updated++;
       continue;

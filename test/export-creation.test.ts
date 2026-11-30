@@ -1,13 +1,13 @@
 /** Exercise native REST export with real trackers and a synthetic repository. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { init, create, createPmCliExpectedError, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { init, create, createPmCliExpectedError, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { applyExportPlan, buildExportPlan, type ExportApplyResult } from "../index.ts";
+import extension, { applyExportPlan, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
 import { createExportIssue, exportBindingFile, readExportBinding } from "../export-binding.ts";
 import { githubHttpRefusal } from "../github-http-error.ts";
 import { captureStderr, jsonResponse, withMockGithub, withEnv } from "./helpers/mock-github-server.ts";
@@ -27,6 +27,59 @@ async function tracker(run: (root: string, id: string) => Promise<void>) {
     await withEnv({ GITHUB_TOKEN: "fixture", PM_PATH: root, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" }, () => run(root, item.id));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
+
+/** Snapshot both durable streams, retaining byte equality rather than comparing projections. */
+async function itemBytes(root: string, id: string) {
+  const item = (await get(id, {}, { pmRoot: root })).item;
+  return { item: readFileSync(getItemPath(root, item.type!, id), "utf8"), history: readFileSync(getHistoryPath(root, id), "utf8") };
+}
+
+test("a confirmed export binding links the imported issue to its exported item", async () => tracker(async (root, id) => {
+  // Export the unlinked native item; the synthetic transport returns issue 81.
+  await withMockGithub(async (_request, response) => jsonResponse(response, 201, { number: 81 }), async () => {
+    const h = await harness;
+    const applied = (await h.runExporter({ exporter: "github", pmRoot: root, global: { json: true }, options: { repo, ids: id, apply: true } })).result as ExportApplyResult;
+    assert.equal(applied.created, 1);
+  });
+  assert.deepEqual(readExportBinding(root, repo, id), { repo, id, number: 81 });
+  const issue: GhIssue = {
+    number: 81, title: "Native issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
+    created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/81`,
+  };
+  const importing = () => captureStderr(() => runImport(repo, root, parseImportOptions({ state: "all", atomic: true }),
+    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [] })).then(held => held.result as Record<string, unknown>);
+  // The exported issue imports back onto exactly its exported owner, not a duplicate.
+  const first = await importing();
+  assert.equal(first.imported, 0);
+  assert.equal(first.updated, 1);
+  const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
+  assert.equal(corpus.length, 1);
+  assert.equal(corpus[0]!.id, id);
+  assert.equal(corpus[0]!.github_url, `https://github.com/${repo}/issues/81`);
+  // A repeat import is an entirely read-only no-op, byte for byte.
+  const before = await itemBytes(root, id);
+  const second = await importing();
+  assert.equal(second.unchanged, true);
+  assert.deepEqual(await itemBytes(root, id), before);
+  // The export/import cycle leaves the next export an update, not a refusal.
+  assert.equal(buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root })[0]!.action, "update");
+}));
+
+test("two items bound to one issue number refuse the import before any write", async () => tracker(async (root, id) => {
+  const second = await create({ title: "Second item", type: "Task" }, { pmRoot: root, noExtensions: true });
+  await createExportIssue(root, repo, id, async () => ({ number: 91 }));
+  await createExportIssue(root, repo, second.item.id, async () => ({ number: 91 }));
+  const issue: GhIssue = {
+    number: 91, title: "Native issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
+    created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/91`,
+  };
+  await assert.rejects(() => runImport(repo, root, parseImportOptions({ state: "all", atomic: true }),
+    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [] }),
+    (error: Error & { code?: string }) => error.code === "github_import_owner_conflict");
+  const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
+  assert.equal(corpus.length, 2);
+  assert.ok(corpus.every(item => item.github_url === undefined));
+}));
 
 test("two prebuilt native plans fence one POST and bind its returned issue across retries", async () => tracker(async (root, id) => {
   const plan = () => buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
