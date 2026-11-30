@@ -200,6 +200,10 @@ case "$1 $2" in
     else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
   "pr create"|"pr edit")
     if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
+    if [[ -n "\${PR_REFUSAL:-}" ]]; then
+      printf '%s\\n' "$PR_REFUSAL" >&2
+      exit 1
+    fi
     if [[ "\${PR_DENIED:-false}" == true ]]; then
       printf '%s\\n' 'HTTP 403: Resource not accessible by integration' >&2
       exit 1
@@ -296,8 +300,12 @@ ${shell(name, source)}
 export const setup = ["Disarm previous closeout auto-merge", "Require caller default branch", "Validate closeout inputs", "Validate npm project directory", "Prepare sync branch from default branch",
   "Install dependencies", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension", "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available"];
 export const preparePublication = "Prepare bounded closeout publication";
-export const finish = ["Close delivered tracker items", "Run caller post-closeout script", "Gate proposed commit", preparePublication, "Check caller changelog policy", "Verify strict pm health",
-  "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"];
+export const verifyPreparedTracker = "Verify prepared closeout tracker";
+const finishNames = new Set(["Close delivered tracker items", preparePublication, "Run caller post-closeout script", "Gate proposed commit", verifyPreparedTracker,
+  "Check caller changelog policy", "Verify strict pm health", "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"]);
+/** Run the selected steps in workflow order so ordering regressions reach the caller fixtures. */
+export const finish = workflow.split("      - name: ").map(part => part.split("\n", 1)[0]!).filter(name => finishNames.has(name));
+assert.equal(finish.length, finishNames.size);
 
 /** No remote bot ref is the publication invariant for every refused or no-op run. */
 export function unpublished(git: (...args: string[]) => string): void {

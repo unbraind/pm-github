@@ -90,7 +90,7 @@ Unresolved attribution produces `needs_review` rows listing every linked candida
 PR number, leaving the item and its history unchanged. Multiple or unmatched explicit
 tags also require review. The reusable workflow makes the rows and candidates
 available inline or in the report linked from the closeout PR. An all-held run
-proposes a privacy-gated `closeout-review.json` and, for an oversized body, the
+proposes a privacy-gated review report and, for an oversized body, the
 complete actionable plan. It leaves tracker items and their history intact.
 All completion fields and the appended close event use the selected PR's merge
 time, merge SHA, head SHA and check evidence.
@@ -1250,11 +1250,20 @@ closeout receipt stays in runner scratch storage. The PR body includes action
 totals and routine skip counts. When the full rendered body is under 65,536
 UTF-8 bytes, it also lists the actionable plan and changed tracker links inline.
 Otherwise the body explains the omission and links to the complete actionable
-plan in `closeout-summary.json` and the tracker diff at the proposed commit SHA.
-The report includes every candidate and evidence gap from the actionable plan.
-Held or refused closes retain their separate `closeout-review.json` report and
-disable automatic landing. The workflow privacy-scans the plan and final body,
-verifies the final size before pushing, and reuses the owned PR on retry. The
+plan and tracker diff at the proposed commit SHA. The report includes every
+candidate and evidence gap from the actionable plan. Held or refused closes
+also retain a separate review report and disable automatic landing.
+
+The workflow uses `closeout-summary.json` and `closeout-review.json` for new
+reports when those paths are available. When a path already contains different
+bytes, the workflow uses a filename with the report's SHA-256 digest and
+preserves the existing file. A conflict at the alternate path stops publication.
+The workflow stages both reports before the caller generator runs and checks
+that the tracker index still matches the generator's prepared inputs.
+
+The workflow privacy-scans the plan and final body, verifies the final size
+before pushing, and reuses the owned PR on retry. It gives rate-limit and
+authorization advice only when the GitHub response identifies that cause. The
 `post-closeout-script` input uses the same automatic policy as
 `post-import-script`. With pm-changelog 2026.11.28 or later, closeout normally
 publishes the tracker and any declared artifacts. Older callers can also

@@ -438,6 +438,30 @@ jobs:
             } > "${patch}"
             pm github gate --diff "${patch}" --json
           }
+          # Reuse identical bytes or create a new regular file without clobbering
+          # a worktree, index, or base entry. The final comparison also covers a
+          # destination created between the absence check and the copy.
+          place_closeout_report() {
+            local input="$1" target="$2"
+            if [[ ! -e "${target}" && ! -L "${target}" ]] &&
+               ! git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1 &&
+               ! git cat-file -e "HEAD:${target}" 2>/dev/null; then
+              cp --no-clobber --no-target-directory -- "${input}" "${target}" || return 1
+            fi
+            [[ -f "${target}" && ! -L "${target}" ]] && cmp -s -- "${input}" "${target}"
+          }
+          reserve_closeout_report() {
+            local input="$1" target="$2" fingerprint
+            if ! place_closeout_report "${input}" "${target}"; then
+              fingerprint="$(sha256sum < "${input}")" || return 1
+              target="${target%.json}-${fingerprint%% *}.json"
+              if ! place_closeout_report "${input}" "${target}"; then
+                echo "::error::Cannot reserve the closeout report path. An existing file or index entry conflicts with the generated evidence." >&2
+                return 1
+              fi
+            fi
+            printf '%s\n' "${target}"
+          }
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
           legacy_changelog="${legacy_changelog:-true}"
@@ -759,13 +783,9 @@ jobs:
           # Persist only safe attribution facts so an all-held run can still open a review PR.
           # A close-policy refusal is per-item actionable data, so it joins the same review
           # artifact: the item stays open and the refusal must stay visible after publication.
-          review_file="${PM_SYNC_TRACKER}/closeout-review.json"
+          review_file=""
           review_count="$(jq '([.plan[] | select(.action == "needs_review")] | length) + ([.plan[] | select(.action == "refuse")] | length)' "${RUNNER_TEMP}/pm-github-closeout.json")"
           if [[ "${review_count}" != 0 ]]; then
-            if [[ -L "${review_file}" || ( -e "${review_file}" && ! -f "${review_file}" ) ]]; then
-              echo "::error::The closeout review report must be a regular file."
-              exit 1
-            fi
             jq '
               ([.plan[] | select(.action == "refuse")
                 | {item, action, pr: (first(.missing_evidence[]? | select(.code == "close_refused") | .pr) // .pr), reason}
@@ -775,39 +795,22 @@ jobs:
                   | {item, action, candidates} + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item))}
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
             ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
-            cp --remove-destination -- "${RUNNER_TEMP}/pm-github-closeout-review.json" "${review_file}"
-          elif [[ -f "${review_file}" ]]; then
-            rm -- "${review_file}"
+            review_file="$(reserve_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" "${PM_SYNC_TRACKER}/closeout-review.json")"
           fi
           printf 'CLOSEOUT_REVIEW=%s\n' "${review_count}" >> "${GITHUB_ENV}"
+          printf 'CLOSEOUT_REVIEW_FILE=%s\n' "${review_file}" >> "${GITHUB_ENV}"
           printf 'CLOSEOUT_CLOSED=%s\n' "$(jq -r '.closed' "${RUNNER_TEMP}/pm-github-closeout.json")" >> "${GITHUB_ENV}"
-
-      - name: Run caller post-closeout script
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-          have_candidate=true
-          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
-          run_caller_post_script "${POST_CLOSEOUT_SCRIPT:-}" "${have_candidate}"
-
-      # Check every changed path immediately after the caller script. Extension
-      # setup files stay outside the patch and are restored before publication.
-      - name: Gate proposed commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-          gate_sync_change
 
       - name: Prepare bounded closeout publication
         shell: bash
         run: |
           set -euo pipefail
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-          rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow"
+          rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow" "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          check_sync_scope
+          stage_sync_paths "${tracker_scope[@]}"
           if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
-             ! git show ":${PM_SYNC_TRACKER}/closeout-review.json" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-review.json" -; then
+             ! git show ":${CLOSEOUT_REVIEW_FILE}" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-review.json" -; then
             echo "::error::The staged closeout review report differs from the generated evidence."
             exit 1
           fi
@@ -826,7 +829,8 @@ jobs:
             fi
           done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
           if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s/closeout-review.json)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${PM_SYNC_TRACKER}" >> "${links_file}"
+            review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${review_url_path}" >> "${links_file}"
           fi
           if [[ ! -s "${links_file}" ]]; then
             echo "::error::Closeout changed tracker state but no item link could be generated."
@@ -884,13 +888,12 @@ jobs:
           # UTF-8 bytes conservatively bound GitHub's character count. Compare
           # the complete rendered body, including its Markdown and trailing newline.
           if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
-            report_path="${PM_SYNC_TRACKER}/closeout-summary.json"
-            if [[ -L "${report_path}" || ( -e "${report_path}" && ! -f "${report_path}" ) ]]; then
-              echo "::error::The closeout summary report must be a regular file."
+            report_path="$(reserve_closeout_report "${summary_file}" "${PM_SYNC_TRACKER}/closeout-summary.json")"
+            stage_sync_paths "${tracker_scope[@]}"
+            if ! git show ":${report_path}" 2>/dev/null | cmp -s -- "${summary_file}" -; then
+              echo "::error::The staged closeout summary differs from the generated evidence."
               exit 1
             fi
-            cp --remove-destination -- "${summary_file}" "${report_path}"
-            gate_sync_change
             {
               closeout_body_intro
               printf '%s\n\n' "The inline decisions and tracker links exceeded the PR body budget. All actionable decisions, candidates and evidence gaps are in the complete report linked below."
@@ -898,7 +901,42 @@ jobs:
               jq 'del(.plan)' "${summary_file}"
               printf '%s\n\n' '```'
             } > "${body_file}"
-            touch "${RUNNER_TEMP}/pm-github-closeout-overflow"
+            printf '%s\n' "${report_path}" > "${RUNNER_TEMP}/pm-github-closeout-overflow"
+          fi
+          # Caller generators can read the index. Freeze their tracker inputs
+          # only after every workflow-owned report has been staged.
+          git write-tree > "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+
+      - name: Run caller post-closeout script
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          have_candidate=true
+          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
+          run_caller_post_script "${POST_CLOSEOUT_SCRIPT:-}" "${have_candidate}"
+
+      # Check every changed path immediately after the caller script. Extension
+      # setup files stay outside the patch and are restored before publication.
+      - name: Gate proposed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          gate_sync_change
+
+      - name: Verify prepared closeout tracker
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          snapshot="${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          if [[ -f "${snapshot}" ]]; then
+            IFS= read -r prepared_tree < "${snapshot}"
+            if ! git diff --cached --quiet "${prepared_tree}" -- "${tracker_scope[@]}"; then
+              echo "::error::The caller post-script changed the prepared tracker. Generate artifacts from the staged tracker without changing its inputs."
+              exit 1
+            fi
           fi
 
       # The caller check can log a diff. Run it after the privacy scan and only
@@ -1035,16 +1073,18 @@ jobs:
             exit 1
           fi
           if [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]; then
-            if ! git show "HEAD:${PM_SYNC_TRACKER}/closeout-summary.json" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-summary.json" -; then
+            IFS= read -r report_path < "${RUNNER_TEMP}/pm-github-closeout-overflow"
+            if ! git show "HEAD:${report_path}" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-summary.json" -; then
               echo "::error::The committed closeout summary differs from the generated evidence."
               exit 1
             fi
             revision="$(git rev-parse HEAD)"
             base_revision="$(git rev-parse HEAD^)"
-            tracker_url_path="$(jq -nr --arg path "${PM_SYNC_TRACKER}" '$path | split("/") | map(@uri) | join("/")')"
-            printf -- '- [Complete closeout report](https://github.com/%s/blob/%s/%s/closeout-summary.json)\n' "${REPOSITORY}" "${revision}" "${tracker_url_path}" >> "${body_file}"
+            report_url_path="$(jq -nr --arg path "${report_path}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Complete closeout report](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${report_url_path}" >> "${body_file}"
             if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-              printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s/closeout-review.json)\n' "${REPOSITORY}" "${revision}" "${tracker_url_path}" >> "${body_file}"
+              review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+              printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${review_url_path}" >> "${body_file}"
             fi
             printf -- '- [Tracker changes at the proposed revision](https://github.com/%s/compare/%s...%s)\n' "${REPOSITORY}" "${base_revision}" "${revision}" >> "${body_file}"
           fi
@@ -1055,7 +1095,7 @@ jobs:
           gate_closeout_text "${body_file}" closeout-pr.md
           gh auth setup-git
           if ! git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"; then
-            echo "::error::Closeout branch push failed. Check the branch lease. The token requires contents:write access."
+            echo "::error::Closeout branch push failed. Check the branch lease. If the remote denies write access, the token requires contents:write access."
             exit 1
           fi
           pr_number="$(own_open_pr)"
@@ -1067,18 +1107,18 @@ jobs:
           pr_error="${RUNNER_TEMP}/pm-github-closeout-pr.err"
           if ! gh pr "${pr_command[@]}" -R "${REPOSITORY}" --title "${closeout_title}" --body-file "${body_file}" > /dev/null 2> "${pr_error}"; then
             # Recognize known GitHub errors without disclosing arbitrary response text.
-            size_reason=""
             if grep -qiF 'Body is too long' "${pr_error}"; then
-              size_reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)."
-              printf 'error: %s\n' "${size_reason}" > "${pr_error}"
-            elif grep -qiE 'resource not accessible by integration|not permitted to create or approve pull requests|HTTP 403' "${pr_error}"; then
-              printf '%s\n' 'error: Closeout PR publication refused. The token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs.' > "${pr_error}"
+              refusal_reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)."
+            elif grep -qiE 'rate[- ]limit (exceeded|reached)|secondary rate limit|too many requests|HTTP 429' "${pr_error}"; then
+              refusal_reason="GitHub rate-limited the closeout PR operation. Wait for the rate limit to reset before retrying."
+            elif grep -qiE 'resource not accessible by integration|not permitted to create or approve pull requests' "${pr_error}"; then
+              refusal_reason="Closeout PR publication refused. The token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs."
             else
-              printf '%s\n' 'error: GitHub refused to create or update the closeout PR. Review the GitHub PR operation and retry.' > "${pr_error}"
+              refusal_reason="GitHub refused to create or update the closeout PR. Review the GitHub PR operation and retry."
             fi
-            # A compatible legacy extension may lack the diagnostic command. The only
-            # fallback passed here is the fixed size message, never raw stderr.
-            report_workflow_failure /dev/null "${pr_error}" /dev/null "The closeout branch was pushed. Rerun closeout to retry publication." "${size_reason}"
+            # The fixed message is safe even if a legacy extension cannot render it.
+            printf 'error: %s\n' "${refusal_reason}" > "${pr_error}"
+            report_workflow_failure /dev/null "${pr_error}" /dev/null "The closeout branch was pushed. Rerun closeout to retry publication." "${refusal_reason}"
             exit 1
           fi
           pr_number="$(own_open_pr)"
