@@ -203,6 +203,12 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
       assert.deepEqual(report.plan.filter(row => row.code !== "not_delivery").sort((a, b) => a.pr - b.pr).map(row => [row.pr, row.action, row.code]),
         expected.candidates.map(pr => [pr, pr === chosen ? "close" : "skip", pr === chosen ? "head_checks_passed" : "duplicate_selection"]));
       assert.match(body, new RegExp(`"pr": ${chosen},\\s*"action": "close"`));
+      const summary = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { skipped_evidence?: unknown[] };
+      assert.deepEqual(summary.skipped_evidence ?? [], report.plan.filter(row => row.code === "duplicate_selection").map(row => {
+        const check = report.checks.find(entry => entry.pr === row.pr);
+        return { item: row.item, pr: row.pr, action: row.action, code: row.code,
+          ...(check ? { check_evidence: { code: check.code, rule: check.rule, reason: check.reason } } : {}) };
+      }));
       assert.doesNotMatch(body, /"action": "needs_review"|"action": "refuse"/);
       assert.equal(f.git("ls-tree", "--name-only", published, ".agents/pm/closeout-review.json"), "");
     } else if (expected.held) {

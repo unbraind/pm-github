@@ -758,6 +758,8 @@ jobs:
             def number_id: type == "number" and . >= 1 and floor == .;
             length == 1 and (.[0] | .command == "github closeout" and .dry_run == false and .failed == 0
               and (.closed | type == "number" and . >= 0 and floor == .)
+              and (if has("checks") then (.checks | type == "array" and all(.[];
+                (.pr | number_id) and (.code | type == "string") and (.rule | type == "string") and (.reason | type == "string"))) else true end)
               and (.plan | type == "array" and all(.[];
                 (.item | type == "string") and (.pr | number_id) and (.code | type == "string")
                 and (.reason | type == "string")
@@ -839,13 +841,22 @@ jobs:
           # Publish only actionable decisions and counts, with no API prose.
           summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
           jq '.plan as $all
-            | [$all[] | select(.code != "already_terminal" and .code != "other_repository" and .code != "duplicate_selection" and .code != "explicit_skip" and .code != "not_merged") | {item, pr, action: (if .action == "skip" and .code != "not_delivery" then "refuse" else .action end), code} + (if .candidates then {candidates} else {} end) + (if .missing_evidence then {missing_evidence} else {} end)] as $plan
+            | def routine: .code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged";
+              def decision_fields: {item, pr, action, code} + (if has("candidates") then {candidates} else {} end)
+                + (if has("missing_evidence") then {missing_evidence} else {} end);
+              INDEX(.checks[]?; .pr | tostring) as $checks
+            | [$all[] | select(routine | not) | decision_fields
+                | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end] as $plan
             | {plan: $plan,
                counts: {close: ([$plan[] | select(.action == "close")] | length),
                         refuse: ([$plan[] | select(.action == "refuse")] | length),
                         skip: ([$plan[] | select(.action == "skip")] | length),
                         needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
-               skipped: ([$all[] | select(.code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged")] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
+               skipped: ([$all[] | select(routine)] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}
+              + ([$all[] | select(routine and (.code == "duplicate_selection" or has("candidates") or has("missing_evidence")))
+                  | decision_fields | $checks[.pr | tostring] as $check
+                  | if .code == "duplicate_selection" and $check != null then . + {check_evidence: ($check | {code, rule, reason})} else . end]
+                 | if length == 0 then {} else {skipped_evidence: .} end)' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
           # The PR title, summary sentence and commit message all come from the
           # per-action counts the projection above derived from the same plan
           # JSON the run wrote, never from a second computation. A plan without
@@ -896,9 +907,9 @@ jobs:
             fi
             {
               closeout_body_intro
-              printf '%s\n\n' "The inline decisions and tracker links exceeded the PR body budget. All actionable decisions, candidates and evidence gaps are in the complete report linked below."
+              printf '%s\n\n' "The inline decisions and tracker links exceeded the PR body budget. The complete report linked below contains all actionable decisions and the reported candidate evidence."
               printf '%s\n\n%s\n' 'Routine skip counts and action totals:' '```json'
-              jq 'del(.plan)' "${summary_file}"
+              jq 'del(.plan, .skipped_evidence)' "${summary_file}"
               printf '%s\n\n' '```'
             } > "${body_file}"
             printf '%s\n' "${report_path}" > "${RUNNER_TEMP}/pm-github-closeout-overflow"

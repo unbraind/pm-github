@@ -13,10 +13,18 @@ interface PublishedSummary {
   plan: { item: string; pr: number; action: string; code: string }[];
   counts: { close: number; refuse: number; skip: number; needs_review: number };
   skipped: Record<string, number>;
+  skipped_evidence?: (PlanRow & { check_evidence?: { code: string; rule: string; reason: string } })[];
 }
 
 /** Every plan row as the closeout command's JSON receipt writes it. */
-interface PlanRow { item: string; pr: number; action: string; code: string }
+interface PlanRow {
+  item: string;
+  pr: number;
+  action: string;
+  code: string;
+  candidates?: number[];
+  missing_evidence?: { pr: number; code: string; reason: string }[];
+}
 
 /** Codes the workflow projection folds into per-reason skip counts. */
 const routineCodes = ["already_terminal", "other_repository", "duplicate_selection", "explicit_skip", "not_merged"] as const;
@@ -110,8 +118,14 @@ test("for random action mixes the workflow's real title, summary and counts alwa
     "github_import_owner_conflict", "github_identity_conflict"] as const;
   const actions = ["close", "skip", "needs_review"] as const;
   const random = seeded(20261122);
+  const check = { pr: 42, code: "incomplete_merge", rule: "unavailable", reason: "Missing merge commit SHA." };
+  const { pr: _pr, ...checkEvidence } = check;
   const explicit: PlanRow[][] = [
     [],
+    [{ item: "a", pr: 42, action: "skip", code: "duplicate_selection", candidates: [42, 43],
+      missing_evidence: [{ pr: 42, code: "head_evidence_unavailable", reason: "Commit evidence unavailable." }] },
+    { item: "b", pr: 43, action: "skip", code: "already_terminal", candidates: [43] },
+    { item: "c", pr: 44, action: "skip", code: "explicit_skip" }],
     [{ item: "a", pr: 42, action: "skip", code: "not_delivery" }, { item: "b", pr: 42, action: "skip", code: "unknown_item" }, { item: "c", pr: 42, action: "needs_review", code: "needs_review" }],
     [{ item: "a", pr: 42, action: "close", code: "head_checks_passed" }, { item: "b", pr: 42, action: "skip", code: "not_delivery" }],
     [{ item: "a", pr: 42, action: "skip", code: "already_terminal" }, { item: "b", pr: 43, action: "skip", code: "not_merged" }],
@@ -125,7 +139,7 @@ test("for random action mixes the workflow's real title, summary and counts alwa
     try {
       const closeoutFile = join(root, "pm-github-closeout.json");
       const summaryFile = join(root, "pm-github-closeout-summary.json");
-      writeFileSync(closeoutFile, JSON.stringify({ command: "github closeout", repo: "acme/widgets", dry_run: false, plan: rows, checks: [], closed: 0, failed: 0 }));
+      writeFileSync(closeoutFile, JSON.stringify({ command: "github closeout", repo: "acme/widgets", dry_run: false, plan: rows, checks: [check], closed: 0, failed: 0 }));
       const projection: SpawnSyncReturns<string> = spawnSync("jq", [filter[1]!, closeoutFile], { encoding: "utf8" });
       assert.equal(projection.status, 0, projection.stderr);
       writeFileSync(summaryFile, projection.stdout);
@@ -137,6 +151,10 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       const expectedSkipped: Record<string, number> = {};
       for (const row of rows) if (routineCodes.some(code => code === row.code)) expectedSkipped[row.code] = (expectedSkipped[row.code] ?? 0) + 1;
       assert.deepEqual(summary.skipped, expectedSkipped);
+      const expectedEvidence = rows.filter(row => routineCodes.some(code => code === row.code) &&
+        (row.code === "duplicate_selection" || row.candidates || row.missing_evidence))
+        .map(row => row.code === "duplicate_selection" && row.pr === check.pr ? { ...row, check_evidence: checkEvidence } : row);
+      assert.deepEqual(summary.skipped_evidence ?? [], expectedEvidence, JSON.stringify(rows));
       // The real workflow function picks title and summary wording from those counts.
       const text: SpawnSyncReturns<string> = spawnSync("bash", ["-c", `${derivation[0]}\ncloseout_publication_text`],
         { encoding: "utf8", env: { ...process.env, summary_file: summaryFile, DEFAULT_BRANCH: "trunk" } });

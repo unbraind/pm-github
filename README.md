@@ -1250,8 +1250,9 @@ closeout receipt stays in runner scratch storage. The PR body includes action
 totals and routine skip counts. When the full rendered body is under 65,536
 UTF-8 bytes, it also lists the actionable plan and changed tracker links inline.
 Otherwise the body explains the omission and links to the complete actionable
-plan and tracker diff at the proposed commit SHA. The report includes every
-candidate and evidence gap from the actionable plan. Held or refused closes
+plan, any skipped rows carrying candidate evidence, and the tracker diff at the
+proposed commit SHA. Superseded candidates retain their item and PR numbers
+and any check findings the closeout command reported. Held or refused closes
 also retain a separate review report and disable automatic landing.
 
 The workflow uses `closeout-summary.json` and `closeout-review.json` for new

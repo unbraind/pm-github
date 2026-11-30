@@ -15,10 +15,11 @@ const beforePrepare = finish.slice(0, finish.indexOf(preparePublication));
 const beforePublication = finish.slice(0, finish.indexOf(publicationStep));
 
 /** Supply a CLI receipt without replacing the gates, tracker, Git or workflow shell. */
-function replay(f: WorkflowFixture, plan: CloseoutRow[], closed = 0): void {
+function replay(f: WorkflowFixture, plan: CloseoutRow[], closed = 0,
+  checks: { pr: number; code: string; rule: string; reason: string }[] = []): void {
   f.env.POST_CLOSEOUT_SCRIPT = "";
   f.env.CLOSEOUT_RECEIPT = join(f.base, "replay.json");
-  writeFileSync(f.env.CLOSEOUT_RECEIPT, JSON.stringify({ command: "github closeout", dry_run: false, failed: 0, closed, plan }));
+  writeFileSync(f.env.CLOSEOUT_RECEIPT, JSON.stringify({ command: "github closeout", dry_run: false, failed: 0, closed, plan, checks }));
 }
 
 /** Include escaped and multibyte evidence in the same shape that the CLI emits. */
@@ -28,7 +29,7 @@ function held(item: string, reason: string, candidates = [42, 43]): CloseoutRow 
 }
 
 /** Require an immutable link to the actual published report and recover its JSON. */
-function linkedReport(f: WorkflowFixture, body: string): { plan: Omit<CloseoutRow, "reason">[]; counts: Record<string, number>; skipped: Record<string, number> } {
+function linkedReport(f: WorkflowFixture, body: string): { plan: Omit<CloseoutRow, "reason">[]; counts: Record<string, number>; skipped: Record<string, number>; skipped_evidence?: unknown[] } {
   const revision = f.git("rev-parse", "refs/remotes/origin/" + branch);
   assert.ok(body.includes("https://github.com/acme/widgets/blob/" + revision + "/" + reportPath));
   assert.ok(body.includes("https://github.com/acme/widgets/blob/" + revision + "/" + reviewPath));
@@ -83,8 +84,11 @@ test("closeout body budget keeps all 84 review items and retries create and edit
   f.git("push", "origin", "trunk");
   const candidates = Array.from({ length: 60 }, (_, i) => 42 + i);
   const rows = ids.map(id => held(id, escapedReason + " " + id, candidates));
-  const routine: CloseoutRow = { item: f.id, pr: 17, action: "skip", code: "duplicate_selection", reason: "Already selected" };
-  replay(f, [...rows, routine]);
+  const gap = { pr: 17, code: "head_evidence_unavailable", reason: "Commit evidence unavailable." } as const;
+  const routine: CloseoutRow = { item: f.id, pr: 17, action: "skip", code: "duplicate_selection", reason: "Already selected",
+    candidates: [17, 42], missing_evidence: [gap] };
+  const checkEvidence = { code: "incomplete_merge", rule: "unavailable", reason: "Missing merge commit SHA." };
+  replay(f, [...rows, routine], 0, [{ pr: 17, ...checkEvidence }]);
 
   f.env.PR_SIZE_DENIED = "true";
   const privateDetail = "internal " + "ghp_" + "A".repeat(36);
@@ -113,6 +117,9 @@ test("closeout body budget keeps all 84 review items and retries create and edit
     ({ item, pr, action, code, candidates, missing_evidence })));
   assert.deepEqual(report.counts, { close: 0, refuse: 0, skip: 0, needs_review: 84 });
   assert.deepEqual(report.skipped, { duplicate_selection: 1 });
+  assert.deepEqual(report.skipped_evidence, [{ item: f.id, pr: 17, action: "skip", code: "duplicate_selection",
+    candidates: routine.candidates, missing_evidence: [gap], check_evidence: checkEvidence }]);
+  assert.doesNotMatch(body, /"skipped_evidence"/);
   const review = JSON.parse(f.git("show", "HEAD:" + reviewPath)) as { needs_review: unknown[] };
   assert.deepEqual(review.needs_review, [...rows].sort((a, b) => a.item < b.item ? -1 : Number(a.item > b.item))
     .map(({ item, action, candidates, missing_evidence }) => ({ item, action, candidates, missing_evidence })));
@@ -126,12 +133,16 @@ test("closeout body budget keeps all 84 review items and retries create and edit
 test("closeout body budget refuses malformed receipts and a changed staged review report", async () => fixture(async f => {
   replay(f, [held(f.id, escapedReason)]);
   assert.equal((await f.run(setup)).code, 0);
-  writeFileSync(f.env.CLOSEOUT_RECEIPT!, JSON.stringify({ command: "github closeout", dry_run: false, failed: 0, closed: 0,
-    plan: [{ ...held(f.id, escapedReason), candidates: { first: 42 } }] }));
-  const malformed = await f.run(["Close delivered tracker items"]);
-  assert.equal(malformed.code, 1, malformed.out);
-  assert.match(malformed.out, /Malformed closeout receipt/);
-  unpublished(f.git);
+  const good = held(f.id, escapedReason);
+  for (const invalid of [{ plan: [{ ...good, candidates: { first: 42 } }] }, {
+    plan: [good], checks: [{ pr: 43, code: "incomplete_merge", rule: "unavailable", reason: null }],
+  }]) {
+    writeFileSync(f.env.CLOSEOUT_RECEIPT!, JSON.stringify({ command: "github closeout", dry_run: false, failed: 0, closed: 0, ...invalid }));
+    const malformed = await f.run(["Close delivered tracker items"]);
+    assert.equal(malformed.code, 1, malformed.out);
+    assert.match(malformed.out, /Malformed closeout receipt/);
+    unpublished(f.git);
+  }
 
   replay(f, [held(f.id, escapedReason)]);
   const generated = await f.run(["Close delivered tracker items"]);
@@ -148,13 +159,20 @@ test("closeout body budget refuses private evidence that only appears in the ove
   const rows = [held(f.id, escapedReason, [...boundaryCandidates, ...boundaryCandidates])];
   const privateDetail = "ghp_" + "A".repeat(36);
   const summaryOnly: CloseoutRow = { ...held(f.id, privateDetail), action: "skip", code: "head_checks_failed", pr: 123 };
-  replay(f, [...rows, summaryOnly]);
-  const result = await f.run([...setup, ...finish]);
-  assert.equal(result.code, 1, result.out);
-  assert.ok(!result.out.includes(privateDetail));
-  assert.ok(!existsSync(join(f.root, reportPath)));
-  unpublished(f.git);
-  assert.ok(!existsSync(f.env.PR_STATE!));
+  const superseded: CloseoutRow = { item: f.id, action: "skip", code: "duplicate_selection", pr: 123, reason: "Superseded" };
+  const corpus = [
+    { row: summaryOnly, checks: [] },
+    { row: superseded, checks: [{ pr: 123, code: "incomplete_merge", rule: "unavailable", reason: privateDetail }] },
+  ];
+  for (const [index, cell] of corpus.entries()) {
+    replay(f, [...rows, cell.row], 0, cell.checks);
+    const result = await f.run([...(index === 0 ? setup : []), ...finish]);
+    assert.equal(result.code, 1, result.out);
+    assert.ok(!result.out.includes(privateDetail));
+    assert.ok(!existsSync(join(f.root, reportPath)));
+    unpublished(f.git);
+    assert.ok(!existsSync(f.env.PR_STATE!));
+  }
 }));
 
 test("closeout body budget checks the final body again before the leased push", async () => fixture(async f => {
@@ -269,7 +287,8 @@ test("close-only overflow preserves caller-owned summary with automatic landing 
   const row = receipt.plan.find(candidate => candidate.action === "close");
   assert.ok(row);
   const candidates = [...boundaryCandidates, ...boundaryCandidates];
-  replay(f, [{ ...row, candidates }], receipt.closed);
+  const superseded: CloseoutRow = { item: f.id, action: "skip", code: "duplicate_selection", pr: 43, reason: "Superseded", candidates };
+  replay(f, [row, superseded], receipt.closed);
   const result = await f.run(finish);
   assert.equal(result.code, 0, result.out);
   assert.equal(f.git("show", "HEAD:" + reportPath), callerData);
@@ -278,9 +297,12 @@ test("close-only overflow preserves caller-owned summary with automatic landing 
   const escapedRevision = revision + "/";
   const target = body.split(escapedRevision + ".agents/pm/closeout-summary-")[1]?.split(")")[0];
   assert.match(target ?? "", /^[0-9a-f]{64}\.json$/);
-  const report = JSON.parse(f.git("show", "HEAD:.agents/pm/closeout-summary-" + target)) as { plan: CloseoutRow[] };
-  assert.deepEqual(report.plan[0]?.candidates, candidates);
-  assert.doesNotMatch(body, /Automatic merge is disabled|closeout-review\.json/);
+  const report = JSON.parse(f.git("show", "HEAD:.agents/pm/closeout-summary-" + target)) as {
+    plan: CloseoutRow[]; skipped_evidence: CloseoutRow[];
+  };
+  assert.equal(report.plan[0]?.action, "close");
+  assert.deepEqual(report.skipped_evidence[0]?.candidates, candidates);
+  assert.doesNotMatch(body, /Automatic merge is disabled|closeout-review\.json|"skipped_evidence"/);
   assert.match(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge 7 .*--auto --squash/);
 }));
 

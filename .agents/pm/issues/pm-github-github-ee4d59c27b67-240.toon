@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#240","github_author:unbraind"
 created_at: "2026-11-12T14:34:41Z"
-updated_at: "2026-11-30T21:32:58.413Z"
+updated_at: "2026-11-30T21:48:18.454Z"
 author: pm-github
-comments[10]{created_at,author,text}:
+comments[12]{created_at,author,text}:
   "2026-11-30T18:12:30.702Z",codex-agent,"Claimed. Verified the hosted 84-review-item size rejection and reproduced an 89,181-byte body using the current renderer and a synthetic plan. The closeout workflow will keep inline evidence when it fits and link the complete privacy-gated plan at the proposed commit when it overflows. Gated sync handles a separate import publication surface."
   "2026-11-30T18:20:35.102Z",codex-agent,"Implemented one bounded renderer for closeout create and edit, with a staged and committed overflow report and SHA-pinned evidence links. Raw PR errors stay private and recognized size refusals use the existing scanned workflow diagnostic. The separate gated issue-sync PR renderer has the same uncapped build-after-push pattern, tracked in GitHub issue 319."
   "2026-11-30T18:45:14.331Z",codex-agent,"The linked node test command passed 5/5 under the pinned pm runner with zero failures, skips, cancellations or todos. Coverage includes 65,535 and 65,536 UTF-8 bytes on create/edit, all 84 review items recovered from the proposed commit with exact item/history preservation, refusal and retry, malformed/private evidence and the final pre-push size check. The tracker reports test-result tracking disabled; this comment retains the receipt."
@@ -19,6 +19,8 @@ comments[10]{created_at,author,text}:
   "2026-11-30T20:58:18.727Z",codex-agent,"The initial review replay failed 3/3 on the previous workflow: the real generated bundle verifier reported a stale commit, standard report paths lost caller bytes, and the synthetic secondary-rate-limit 403 returned permissions advice. The fix stages review and overflow evidence before the caller generator, checks the staged tracker snapshot afterwards, preserves occupied paths with a content-derived alternate name and no-clobber copies, and classifies explicit rate-limit and authorization evidence independently."
   "2026-11-30T21:18:54.059Z",codex-agent,"Round one revert proof: six independent controls in disposable copies failed their intended assertions. Moving the real workflow generator ahead of report staging produced a stale bundle. Removing the prepared-index comparison let a valid pinned CLI tracker edit publish after generation. Restoring replacement clobbered both the ordinary held report and the close-only summary. Restoring idle cleanup deleted a caller-owned review file. Treating a bare HTTP 403 as permission evidence misclassified the generic refusal. The isolated fixture tests follow the workflow's actual step order."
   "2026-11-30T21:32:55.807Z",codex-agent,"Round one local gates passed: 10/10 direct budget regressions, 5/5 final linked review cases with zero skips, 198/198 named quick workflow tests, 14/14 supporting contracts, and 1/1 focused Bun generator test. Typecheck, build, build:test, lint, docstrings, workflow Bash syntax and release attestation passed. This comment retains the linked result because the tracker disables automatic recording. The previous PR head passed CI at its final poll. GitHub exposed no inline review thread IDs for the three supplied findings. Candidate follow-ups in the separate sync workflow are a prepared tracker snapshot check and cause-aware PR publication diagnostics alongside the uncapped renderer tracked in issue 319."
+  "2026-11-30T21:35:36.238Z",codex-agent,"GitHub published the inline generator thread after the push, and a fourth in-scope review thread about superseded evidence. The workflow projection folds duplicate_selection into skip counts and drops the emitted item/PR row. Preserving those rows and joining available check evidence is within the original evidence scope. Pre-selection gaps the engine overwrites or omits are a separate follow-up candidate."
+  "2026-11-30T21:48:12.813Z",codex-agent,"Review mapping: PRRT_kwDOTbN4pM69vds7 is the generator ordering finding fixed by 615b361. GitHub did not expose matching inline IDs for the supplied overwrite and 403 findings, also fixed by 615b361. PRRT_kwDOTbN4pM69vdtC is the superseded candidate finding addressed by this projection change. The workflow retains every reported skipped candidate or gap and joins available PR check evidence. The engine can still omit pre-selection attribution gaps from its receipt, which remains a separate follow-up candidate with its compact output. Restoring the previous projection and separately removing only the check join both failed the evidence property assertion in disposable copies. Local checks passed: 11/11 linked budget tests, 3/3 publication tests, 2/2 real explicit-selection cells, and the strengthened close-only overflow case on Bun. Malformed and private check evidence failed closed. Typecheck, test build and lint passed."
 files[6]{path,scope}:
   .github/workflows/pm-github-closeout.yml,project
   test/closeout-body-budget.test.ts,project
@@ -26,9 +28,10 @@ files[6]{path,scope}:
   test/closeout-workflow-decisions.ts,project
   test/closeout-workflow-publication.ts,project
   test/helpers/closeout-workflow.ts,project
-tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   export NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000 && PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 test/closeout-body-budget.test.ts,project,codex-agent,"2026-11-30T18:23:58.956Z",local_mutation,fix/bound-closeout-pr-bodies
   "export NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000 && PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern=\"generator snapshot|prepared tracker|caller-owned report paths|close-only overflow|refusal causes\" test/closeout-body-budget.test.ts",project,codex-agent,"2026-11-30T20:59:54.230Z",local_mutation,fix/bound-closeout-pr-bodies
+  export NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000 && PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 test/closeout-publication-text.test.ts,project,codex-agent,"2026-11-30T21:42:23.595Z",local_mutation,fix/bound-closeout-pr-bodies
 docs[2]{path,scope}:
   docs/explicit-closeout-attribution.md,project
   README.md,project

@@ -25,7 +25,9 @@ closeout PR presents those rows inline when they fit. An oversized plan is
 available through the PR’s link to the complete privacy-gated report at the
 proposed commit. The workflow preserves existing files and uses a filename
 with the report's SHA-256 digest when the standard path contains different
-bytes. For an all-held run, the separate review report provides a reviewable
+bytes. When one PR wins attribution, the publication keeps superseded PRs
+and their reported check evidence alongside the routine skip counts. For an
+all-held run, the separate review report provides a reviewable
 diff without changing any item or item history.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
