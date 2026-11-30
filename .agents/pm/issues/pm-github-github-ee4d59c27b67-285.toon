@@ -2,19 +2,18 @@ id: pm-github-github-ee4d59c27b67-285
 title: Importer refuses the whole sync when GitHub reports closed_at a few seconds after updated_at
 description: "GH issue #285: https://github.com/unbraind/pm-github/issues/285 · author @unbraind · created 2026-11-26T09:58:53Z · updated 2026-11-26T09:59:16Z"
 type: Issue
-status: in_progress
+status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#285","github_author:unbraind"
 created_at: "2026-11-26T09:58:53Z"
-updated_at: "2026-11-30T03:43:55.377Z"
-assignee: pi-glm
-claim_principal: pi-glm
+updated_at: "2026-11-30T04:22:33.576Z"
 author: pm-github
-comments[4]{created_at,author,text}:
+comments[5]{created_at,author,text}:
   "2026-11-29T19:53:53.729Z",codex-agent,"Reproduced on d3ef365. The recorded issue 140 and 44 timestamp pairs both raised invalid source lifetime at two seconds of positive skew. The linked preview job failed before apply. Issue 284 exercises the same guard. Test a five-second inclusive limit, strict creation ordering, exact source fidelity and write-free repeats."
   "2026-11-29T19:59:08.661Z",codex-agent,"Behavioral revert in a disposable source copy at d3ef365 with the new tests and rebuilt dist: 6 failed, 0 passed. The boundary, actionable refusal, mixed gated batch, GraphQL refresh, persisted plan and packed CLI cases each failed for the original lifetime rule or erased diagnostic. Separate mutations removed the upper bound, close-before-creation, update-before-creation and malformed-closure checks one at a time. Each produced Missing expected exception. Restored focused tests passed 5/5 through the linked pm command."
   "2026-11-29T20:06:18.359Z",codex-agent,"Identity audit: the shared object store contains two pre-existing commits with unapproved identities. Neither is reachable from origin/main or a release tag. The identical privacy script passed all 4,814 objects in an independent public main clone. Run the same scan on the exact branch commit before pushing. Isolated pinned-host health with required merge drivers passes."
   "2026-11-30T03:43:44.390Z",pi-glm,"Continuation by pi-glm after the codex session ended. Verified the uncommitted fix on the branch: focused skew tests 5/5; full touched files import-fidelity 57/57, refresh 48/48, import-projection 6/6 (packed npm and native Bun consumers included). Typecheck, lint, docstring and duplication gates pass; the identity ownership inventory was regenerated (line anchors only) and privacy audit found no new violations; the two flagged local commits are unreachable from main and this branch. Other fleet importer components were audited for the same closed/updated ordering refusal; none carries it, so no follow-up issue is required."
+  "2026-11-30T04:22:22.243Z",pi-glm,"Exact-head CI green at 5754cd4 on PR #311 (https://github.com/unbraind/pm-github/pull/311): test (22) full node suite passed, test (26) release gate incl. coverage passed, CodeQL, semgrep and Greptile passed; no pending run. Local gates: typecheck, lint, docstring, duplication, privacy, identity inventory, changelog:check, pinned-host pm health strict, import-fidelity 57/57, refresh 48/48, import-projection 6/6, 20 direct-reference suites 535/535, focused skew command 5/5 recorded via pm test."
 files[6]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project
