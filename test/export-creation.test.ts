@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { init, create, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { init, create, createPmCliExpectedError, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, buildExportPlan, type ExportApplyResult } from "../index.ts";
@@ -114,6 +114,79 @@ test("a stale binding is still public when the other item is refused", async () 
   });
 }));
 
+/** Exercise an ordinary SDK mutation with the exact item lock and no extension guards. */
+async function relink(root: string, id: string, number: number): Promise<void> {
+  await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
+    mutate(document) {
+      document.metadata.github_url = `https://github.com/${repo}/issues/${number}`;
+      return { changedFields: ["github_url"] };
+    },
+  });
+}
+
+test("native identity stays fenced through REST create, export PATCH and status PATCH", async () => tracker(async (root, id) => {
+  await withEnv({ PM_LOCK_WAIT_MS: "0" }, async () => {
+    const attempts: unknown[] = [];
+    const methods: string[] = [];
+    const send = async (method: string) => {
+      methods.push(method);
+      attempts.push(await relink(root, id, 92).then(() => "relinked", error => error.code));
+      return { number: 91 };
+    };
+    const plan = () => buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+    const created = await applyExportPlan(plan(), repo, undefined, send);
+    assert.deepEqual(attempts, ["lock_conflict"], "ordinary SDK relink reached the item during POST");
+    assert.equal(created.creates?.[0]?.number, 91);
+    const updated = await applyExportPlan(plan(), repo, undefined, send);
+    assert.equal(updated.updated, 1);
+    assert.deepEqual(attempts, ["lock_conflict", "lock_conflict"], "ordinary SDK relink reached the item during export PATCH");
+    assert.deepEqual(methods, ["POST", "PATCH"]);
+
+    await relink(root, id, 91);
+    await withMockGithub(async (req, res) => {
+      if (req.method === "PATCH") await send("status PATCH");
+      jsonResponse(res, 200, { number: 91, state: "closed" });
+    }, async server => {
+      const h = await harness;
+      await h.runCommand({ command: "github sync", pmRoot: root, global: { json: true }, options: { repo, ids: id } });
+      assert.deepEqual(server.requests.map(req => req.method), ["GET", "PATCH"]);
+    });
+    assert.deepEqual(attempts, ["lock_conflict", "lock_conflict", "lock_conflict"], "ordinary SDK relink reached the item during status PATCH");
+    await relink(root, id, 91);
+  });
+}));
+
+for (const cause of ["ownership", "callback", "typed callback"] as const) test(`a later ${cause} refusal carries the confirmed create receipt for the earlier item`, async () => tracker(async (root, firstId) => {
+  const second = (await create({ title: "Second", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
+  const third = (await create({ title: "Third", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
+  const plan = buildExportPlan([{ id: firstId }, second, third], repo, undefined, undefined, { pmRoot: root });
+  const file = exportBindingFile(root, repo, firstId);
+  const sends: string[] = [];
+  await assert.rejects(() => applyExportPlan(plan, repo, undefined, async (method, url) => {
+    sends.push(method + " " + url);
+    rmSync(file);
+    mkdirSync(file);
+    return { number: 81 };
+  }, async entry => {
+    if (entry.id !== second.id) return;
+    rmSync(file, { recursive: true });
+    writeFileSync(file, JSON.stringify({ repo, id: firstId, number: null }));
+    if (cause === "callback") throw new Error("callback refused");
+    if (cause === "typed callback") throw createPmCliExpectedError("callback refused", { exitCode: 2, context: { code: "fixture_refused" } });
+    await relink(root, second.id, 82);
+  }), (error: Error & { code?: string; exitCode?: number; context?: { details?: unknown } }) => {
+    assert.equal(error.code, cause === "ownership" ? "github_import_owner_conflict" : cause === "callback" ? "github_export_interrupted" : "fixture_refused");
+    assert.equal(error.exitCode, cause === "callback" ? 1 : 2);
+    assert.deepEqual(error.context?.details, { repo, creates: [
+      { id: firstId, outcome: "binding_failed", number: 81, url: `https://github.com/${repo}/issues/81` },
+    ] });
+    return true;
+  });
+  assert.deepEqual(sends.map(call => call.split(" ")[0]), ["POST"]);
+  assert.equal(readExportBinding(root, repo, second.id), undefined);
+  assert.equal(readExportBinding(root, repo, third.id), undefined);
+}));
+
 test("exclusive reservation is visible before the first transport completes", async () => tracker(async (root, id) => {
   let markStarted!: () => void, release!: () => void;
   const started = new Promise<void>(resolve => { markStarted = resolve; });
@@ -170,8 +243,10 @@ test("detached, unscoped and obsolete plans respect the selected native tracker"
   await assert.rejects(() => applyExportPlan(priorUpdate, repo, undefined, invalid), { code: "github_import_owner_conflict" });
   const raw = [{ ...draft[0]!, action: "update" as const }];
   await assert.rejects(() => applyExportPlan(raw, repo, undefined, invalid), /export action changed/);
-  const missing = [{ ...draft[0]!, id: undefined }];
-  await assert.rejects(() => applyExportPlan(missing, repo, undefined, invalid, undefined, root), { code: "github_import_owner_conflict" });
+  for (const id of [undefined, "fixture-missing", "forged/item", "forged\\item", "forged\0item"]) {
+    const missing = [{ ...draft[0]!, id }];
+    await assert.rejects(() => applyExportPlan(missing, repo, undefined, invalid, undefined, root), { code: "github_import_owner_conflict" });
+  }
   const reconcile = [{ ...draft[0]!, action: "reconcile" as const }];
   assert.equal((await applyExportPlan(reconcile, repo, undefined, invalid)).creates![0]!.outcome, "ambiguous");
   const detached = [{ action: "reconcile" as const, payload: draft[0]!.payload }];
@@ -241,6 +316,35 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
         assert.equal(changed.code, 0, changed.stderr);
         assert.deepEqual(server.requests.slice(start).map(req => req.method), ["POST", "POST", "PATCH"]);
         assert.equal(server.requests.at(-1)!.url, `/repos/${repo}/issues/${number - 1}`);
+        const pair = await Promise.all(["First candidate", "Second candidate"].map(async title => (await create({ type: "Task", title }, { pmRoot, noExtensions: true })).item));
+        const moved = ++number, confirmed = ++number;
+        let createdId: string | undefined;
+        await withMockGithub(async (_req, res, body) => {
+          const title = JSON.parse(body).title;
+          createdId = pair.find(item => item.title === title)?.id;
+          await relink(pmRoot, pair.find(item => item.id !== createdId)!.id, moved);
+          jsonResponse(res, 201, { number: confirmed });
+        }, async refusal => {
+          const aborted = await boundedCli(runner, [...prefix, "--path", pmRoot, "--output-format", format, "github", "export",
+            "--repo", repo, "--ids", pair.map(item => item.id).join(","), "--apply"], root, { ...environment, PM_GITHUB_API_BASE: refusal.baseUrl });
+          assert.equal(aborted.code, 2, aborted.stderr);
+          const expected = { repo, creates: [
+            { id: createdId, outcome: "created", number: confirmed, url: `https://github.com/${repo}/issues/${confirmed}` },
+          ] };
+          if (format === "json") {
+            const start = aborted.stderr.search(/^\{$/m);
+            assert.ok(start >= 0, aborted.stderr);
+            const error = JSON.parse(aborted.stderr.slice(start));
+            assert.equal(error.code, "github_import_owner_conflict");
+            assert.deepEqual(error.details, expected);
+          } else {
+            assert.match(aborted.stderr, /GitHub import target/);
+            const details = aborted.stderr.split("\nDetails:\n")[1]?.split("\n\n")[0];
+            assert.ok(details, aborted.stderr);
+            assert.deepEqual(JSON.parse(details), expected);
+          }
+          assert.equal(refusal.requests.length, 1);
+        });
       });
     });
   });

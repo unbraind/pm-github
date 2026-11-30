@@ -768,6 +768,8 @@ SDK callers can pass `{ pmRoot, corpus }` as the fifth argument to `buildExportP
 
 JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. When all writes are unconfirmed, the command exits nonzero and reports `github_export_ambiguous` with the affected rows.
 
+REST export and status sync hold the selected item’s native pm writer lease from the last identity check through the GitHub request. An ordinary pm write to that item waits or receives the configured lock refusal. If a later validation aborts an export batch, its error details carry the earlier create receipts.
+
 A pending record survives process restarts. Preview shows `reconcile` and subsequent runs hold the POST. Check the destination repository for the issue. If creation succeeded, set the item's explicit `github_url` to its verified issue URL and preview again. If you have independently established that GitHub rejected the request, stop concurrent exports and remove only the pending JSON record matching that repository and item before retrying. Normal definitive client refusals release their reservation automatically.
 
 ## Status sync (pm → GitHub state)
