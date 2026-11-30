@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { create, close, update, get, config, acquireLock, listAllComplete, isPmCliExpectedError, PmCliError } from "@unbrained/pm-cli/sdk";
+import { create, claim, close, update, get, config, acquireLock, listAllComplete, isPmCliExpectedError, PmCliError } from "@unbrained/pm-cli/sdk";
 import extension, { fetchJSON, githubApiBase, parseNextLink, parseImportOptions, runImport, type GhIssue } from "../index.ts";
 import { CloseoutUsageError, closeoutFailureReason, compactCloseoutReport, checkCloseoutHead, declaresDelivery, extractCloseoutItems, runCloseout, type CloseoutApi } from "../closeout.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
@@ -214,6 +214,26 @@ for (const mode of ["default", "strict"]) {
     });
   }));
 }
+
+test("closeout retries an SDK conflict without a typed code once and leaves history intact", async () => tracker(async (root, ids) => {
+  const sdk = { pmRoot: root, noExtensions: true };
+  await close(ids[1]!, "Peer delivery", { resolution: "Delivered", expectedResult: "Delivery", actualResult: "Delivery" }, sdk);
+  const before = snapshot(root);
+  let attempts = 0;
+  await withMockGithub(fixture(link(ids[0]!)), async () => {
+    const report = await runCloseout(root, repo, { pr: "42", apply: true }, api(), async point => {
+      if (point !== "before_close") return;
+      attempts++;
+      // A claim on a terminal item produces the SDK's legacy, untyped conflict.
+      await claim(ids[1]!, { author: "peer" }, sdk);
+    });
+    assert.equal(attempts, 2);
+    assert.equal(report.closed, 0);
+    assert.equal(report.failed, 0);
+    assert.equal(report.plan[0]!.missing_evidence?.[0]!.code, "item_revision_conflict");
+    assert.equal(snapshot(root), before);
+  });
+}));
 
 test("apply continues after lock and policy refusals and counts only successful writes", async () => tracker(async (root, ids) => {
   const sdk = { pmRoot: root, noExtensions: true };
