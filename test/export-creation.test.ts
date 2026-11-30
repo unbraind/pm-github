@@ -8,7 +8,7 @@ import { init, create, createPmCliExpectedError, get, getItemPath, getHistoryPat
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
-import { createExportIssue, exportBindingFile, readExportBinding } from "../export-binding.ts";
+import { createExportIssue, exportBindingFile, readExportBinding, readExportBindings } from "../export-binding.ts";
 import { githubHttpRefusal } from "../github-http-error.ts";
 import { captureStderr, jsonResponse, withMockGithub, withEnv } from "./helpers/mock-github-server.ts";
 import { withPackedFixture } from "./helpers/packed-fixture.ts";
@@ -63,6 +63,47 @@ test("a confirmed export binding links the imported issue to its exported item",
   assert.deepEqual(await itemBytes(root, id), before);
   // The export/import cycle leaves the next export an update, not a refusal.
   assert.equal(buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root })[0]!.action, "update");
+}));
+
+test("the binding scan skips foreign, pending and unreadable records and refuses malformed ones", async () => tracker(async (root, id) => {
+  // A pending reservation (delivery still ambiguous) never links anything.
+  const reservation = await createExportIssue(root, repo, id, async () => { throw new Error("transport lost"); });
+  assert.equal(reservation.outcome, "ambiguous");
+  assert.deepEqual(readExportBindings(root, repo), []);
+  // Foreign repositories, foreign extensions and vanished records never affect this one.
+  writeFileSync(exportBindingFile(root, "other/repo", "peer"), JSON.stringify({ repo: "other/repo", id: "peer", number: 5 }));
+  writeFileSync(join(root, "github-exports", "notes.txt"), "not a binding");
+  symlinkSync(join(root, "nowhere"), join(root, "github-exports", "gone.json"));
+  assert.deepEqual(readExportBindings(root, repo), []);
+  // A malformed record for this repository fails closed.
+  writeFileSync(exportBindingFile(root, repo, "forged"), JSON.stringify({ repo, id: "forged", number: "eighty-one" }));
+  assert.throws(() => readExportBindings(root, repo), /Invalid GitHub export binding record/);
+  rmSync(exportBindingFile(root, repo, "forged"));
+  // A record path that cannot be read fails closed too.
+  mkdirSync(join(root, "github-exports", "trap.json"));
+  assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export binding record/);
+  rmSync(join(root, "github-exports", "trap.json"), { recursive: true });
+  // A bindings location that is not a directory fails closed.
+  rmSync(join(root, "github-exports"), { recursive: true });
+  writeFileSync(join(root, "github-exports"), "not a directory");
+  assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export bindings for/);
+}));
+
+test("pending reservations and stale records never link an import", async () => tracker(async (root, id) => {
+  const reservation = await createExportIssue(root, repo, id, async () => { throw new Error("transport lost"); });
+  assert.equal(reservation.outcome, "ambiguous");
+  // A binding whose item no longer exists is stale, not authority.
+  writeFileSync(exportBindingFile(root, repo, "fixture-gone"), JSON.stringify({ repo, id: "fixture-gone", number: 92 }));
+  const issue: GhIssue = {
+    number: 92, title: "Native issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
+    created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/92`,
+  };
+  const held = await captureStderr(() => runImport(repo, root, parseImportOptions({ state: "all", atomic: true }),
+    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [] }));
+  assert.equal((held.result as Record<string, unknown>).imported, 1);
+  const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
+  assert.equal(corpus.length, 2);
+  assert.equal(corpus.find(item => item.id === id)!.github_url, undefined);
 }));
 
 test("two items bound to one issue number refuse the import before any write", async () => tracker(async (root, id) => {

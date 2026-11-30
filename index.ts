@@ -3950,9 +3950,8 @@ export async function runImport(
   for (const binding of readExportBindings(pmRoot, repo)) {
     const bound = itemsById.get(binding.id);
     if (!bound) continue;
-    const prior = exportBindings.get(binding.number);
-    if (prior && prior.id !== bound.id) {
-      throw new GithubImportOwnershipError(bound.id!, `${repo.toLowerCase()}#${binding.number}`, [`${repo.toLowerCase()}#${binding.number} claimed by ${prior.id}`]);
+    if (exportBindings.has(binding.number)) {
+      throw new GithubImportOwnershipError(bound.id!, `${repo.toLowerCase()}#${binding.number}`, [`${repo.toLowerCase()}#${binding.number} claimed by ${exportBindings.get(binding.number)!.id}`]);
     }
     exportBindings.set(binding.number, bound);
   }
