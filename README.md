@@ -825,7 +825,7 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm): updates each linked pm item's status from the board's Status column (status only — never touches title/body/tags).
+- `--pull` (board → pm) syncs only the status of each linked item. Pull preserves native Status edits made after planning, including edits that restored the starting status, and continues with other rows. For mixed outcomes, JSON and TOON report successful transitions in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
