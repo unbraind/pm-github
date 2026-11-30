@@ -2,12 +2,82 @@ id: pm-github-github-ee4d59c27b67-297
 title: Roll out and verify repeat-import recovery in four gated sync callers
 description: "GH issue #297: https://github.com/unbraind/pm-github/issues/297 · author @unbraind · created 2026-11-27T11:32:22Z · updated 2026-11-27T11:32:53Z"
 type: Issue
+pm_format_version: 2
 status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#297","github_author:unbraind"
 created_at: "2026-11-27T11:32:22Z"
-updated_at: "2026-11-27T11:33:55.232Z"
+updated_at: "2026-11-29T12:36:29.876Z"
 author: pm-github
+comments[17]{created_at,author,text}:
+  "2026-11-29T08:13:50.352Z",codex-agent,"All seven existing caller references select 2026.11.25; pm-hypothesis has only a sync caller. The four linked hosted runs passed apply, failed repeat and skipped branch publication. Verify each caller against the npm release and the immutable 2026.11.28 workflow, preserve the four Dependabot groups and record PR CI separately from scheduled verification."
+  "2026-11-29T08:16:39.606Z",codex-agent,"Before editing any caller pin, the pm-rl locked host 2026.11.24 installed the published 2026.11.25 extension. The old reusable workflow applied one long source comment to a curated item with 17 local notes. Repeating the exact same HTTP evidence appended the source comment a second time, changed both the item and history bytes, and exited at the repeat gate."
+  "2026-11-29T08:25:30.160Z",codex-agent,"All four restored caller checkouts pass the release verification. In disposable copies, restoring each old workflow alone failed (7/7); reverting only its SHA or only its comment, or adding an extension hold, failed (21/21). Removing the scoped Dependabot group failed in each repository (4/4). The package reads the extension version from the pinned reusable workflow commit. The seven caller changes preserve every other workflow byte. The pm-vcs change has zero file overlap with PR 240."
+  "2026-11-29T08:40:42.879Z",codex-agent,The required pm-web changelog generator expanded one earlier pm-ops dependency entry to include its versions and merged PR 371. The caller PR includes that generated line. The release-independent workflow tests require no version edits. In pm-rl and pm-vcs the whole shared object stores refused a pre-existing Git identity. Independently fetched exact caller heads passed the same identity audit with five approved addresses each.
+  "2026-11-29T08:40:55.646Z",codex-agent,"Published caller heads: https://github.com/unbraind/pm-rl/pull/216 at aa1672ea60012a6d7c20f8696f34c914bf4ef385 and https://github.com/unbraind/pm-vcs/pull/246 at 2c627ca5d876ae0b24706fed6377ecb307ced8ec. PR CI is underway at https://github.com/unbraind/pm-rl/actions/runs/46242265215 and https://github.com/unbraind/pm-vcs/actions/runs/46243123462. In the pm-rl checkout, the released workflow also applied the complete frozen public corpus (9 issues); a repeat preserved all 278 compared item and history files. Changing preview evidence separately before apply and before repeat failed closed."
+  "2026-11-29T08:49:12.661Z",codex-agent,All four small caller PRs install the published pm-github 2026.11.28 through the exact reusable SHA e2935041a74e4b31938504a0e57d207aa1a427bb. Node and Bun each verified the seven YAML references and four Dependabot groups. The four locked CLIs passed controlled preview/apply/repeat tests with a 17-note curated item and one long source comment. Changed evidence before either import failed closed; stable repeats retained one mirror and identical item and history bytes. The pm-rl CLI also passed the published-extension replay under Bun.
+  "2026-11-29T08:49:26.383Z",codex-agent,"pm-rl PR 216 at aa1672ea60012a6d7c20f8696f34c914bf4ef385: 43/43 targeted tests. pm-vcs PR 246 at 2c627ca5d876ae0b24706fed6377ecb307ced8ec: 111/111 targeted tests; the committed 20 MB self-host bundle verified without regeneration, and package privacy found zero violations in 365 files. Both repositories passed typecheck, lint, regenerated changelog checks and exact-checkout identity audits. Their prior sync runs were https://github.com/unbraind/pm-rl/actions/runs/46127980523 and https://github.com/unbraind/pm-vcs/actions/runs/45801461445."
+  "2026-11-29T08:49:38.838Z",codex-agent,"pm-web https://github.com/unbraind/pm-web/pull/372 at c9b398e9fc730ad1ad410ed314a5a103e686054a (locked pm CLI 2026.11.19): 54/54 targeted tests including workflow, identity, privacy and published document checks. pm-hypothesis https://github.com/unbraind/pm-hypothesis/pull/63 at 13739a102d996cd46d5c8b9ea5867cbdea9b3712 (locked pm CLI 2026.11.24): 6/6 targeted tests; identity and path-privacy had zero violations. Typecheck, lint and regenerated changelog checks passed for both. Their prior sync runs were https://github.com/unbraind/pm-web/actions/runs/46127896783 and https://github.com/unbraind/pm-hypothesis/actions/runs/46142015765."
+  "2026-11-29T08:49:53.225Z",codex-agent,"Exact-head caller PR runs: https://github.com/unbraind/pm-rl/actions/runs/46242265215 (success), https://github.com/unbraind/pm-vcs/actions/runs/46243123462 (pending), https://github.com/unbraind/pm-web/actions/runs/46244013800 (pending), https://github.com/unbraind/pm-web/actions/runs/46244013744 (CodeQL pending), https://github.com/unbraind/pm-hypothesis/actions/runs/46243908096 (pending). The scheduled gated imports run only on the default branch. Keep this item open for all four hosted apply/repeat receipts after integration."
+  "2026-11-29T08:50:47.541Z",codex-agent,"Pinned pm test runs passed all four remote caller-head checks and the three existing workflow, long-comment and legacy TOON regressions. Run the behavior row with --env-set PM_TEST_TIME_SCALE=3 --env-set PM_TELEMETRY_DISABLED=1 --env-set PM_SENTRY_DISABLED=1. On this loaded host the first attempt reached the item test runner's 120-second deadline; with its 600-second outer budget, the initial retry reached the 45-second subprocess deadline. The repository's existing CI timing scale completed all three without changing assertions or coverage thresholds."
+  "2026-11-29T08:52:33.658Z",codex-agent,"Complete frozen public issue and comment collections, including REST and GraphQL closure evidence, replayed through the released workflow steps. Unchanged repeat passed for pm-rl (9 issues, 278 item and history files), pm-web (16, 409), pm-vcs (17, 391) and pm-hypothesis (4, 35). All 1,113 compared files retained identical bytes. Every caller rejected changed evidence before apply and before repeat, with no changes to those files. The pm-web replay used its committed content-hash privacy allowlist. Early incomplete replay fixtures were corrected; no product policy or exception was added. The original caller alerts require independent post-merge scheduled runs."
+  "2026-11-29T08:52:38.133Z",codex-agent,"All 214 targeted caller tests passed; the four immutable caller-head pin checks and three source-recovery regressions also passed. The shared pm-github object store flagged author and committer identities for two pre-existing objects; neither is reachable in the public main-and-tags checkout. Exact-head pm-vcs CI and CodeQL have now passed. The four rollout PRs contain every stale production pin in scope. No additional importer, JSON, TOON or consumer change was required."
+  "2026-11-29T09:24:19.481Z",codex-agent,"The four caller PRs passed CI and CodeQL at the recorded commits. Tracking PR 308 at 2aa50dc930c98a95c192e73551df803351d89373 passed CodeQL and the Node 22 job. At the 09:24 UTC monitoring checkpoint the Node 26 job was still running. Pending run: https://github.com/unbraind/pm-github/actions/runs/46244915306. Scheduled default-branch sync verification remains open for all four callers."
+  "2026-11-29T12:31:20.575Z",codex-agent,"The four caller PRs merged to main: https://github.com/unbraind/pm-rl/pull/216 at 86137ef061f241ef58e9cc359d87ba40a4aa197c; https://github.com/unbraind/pm-web/pull/372 at 9a7df386b9d2ecbee4b51179ac9241f83a969daa; https://github.com/unbraind/pm-vcs/pull/246 at 77a9e0617ad011561357fda825baf68e1d455781; https://github.com/unbraind/pm-hypothesis/pull/63 at 3051133277e401446b5c802c752bfcefaaa2879b. GitHub confirmed all four merges and the released workflow pins were read at each merge commit. The previous tracking PR CI completed successfully after the earlier cutoff. The review round will bind the remote checker to these four merge commits and verify that no exclusion matches either workflow in each caller."
+  "2026-11-29T12:36:02.106Z",codex-agent,"PRRT_kwDOTbN4pM69MkzG: the rollout checker compares the requested remote revision with the recorded caller merge commit before fetching, and still checks the workflow reference against the verified 2026.11.28 release SHA. In a disposable copy with only the revision assertion removed, the previous pm-rl PR head passed the real remote checker and the offline regression failed on the missing refusal. The isolated revert gave 6 passes and 1 failure."
+  "2026-11-29T12:36:09.444Z",codex-agent,"PRRT_kwDOTbN4pM69MkzK: the checker requires the pm-github inclusion pattern and rejects any exclusion matching a caller workflow dependency. Removing only the exclusion check in a disposable copy gave 3 passes and 4 failures: the exact group wildcard, a broader wildcard and both individual workflow exclusions were incorrectly accepted. Unrelated and literal patterns still passed. Restoring both fixes gave 7/7 on Node and Bun and 4/4 checks at the public caller merge commits, with all five matching pm test rows passing."
+  "2026-11-29T12:36:16.974Z",codex-agent,"Post-merge production evidence: the pm-hypothesis scheduled default-branch run passed gated apply, repeat, publication and the CI handoff at its merge commit: https://github.com/unbraind/pm-hypothesis/actions/runs/46260253630. The latest scheduled runs for pm-rl, pm-web and pm-vcs predate their rollout merges. Typecheck, test compilation, lint and identity inventory passed for this review round."
+files[2]{path,scope}:
+  test/acceptance/repeat-import-rollout.ts,project
+  test/repeat-import-rollout.test.ts,project
+tests[6]:
+  - command: "node --test --test-concurrency=1 --test-name-pattern=\"reusable sync binds apply|linked reserved-ID import repeats|legacy TOON import reports annotation-only\" test/linked-import-regression.test.ts"
+    scope: project
+    timeout_seconds: 600
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T08:24:11.055Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+    updated_by: codex-agent
+    updated_at: "2026-11-29T08:31:49.254Z"
+  - command: node test/acceptance/repeat-import-rollout.ts pm-rl 86137ef061f241ef58e9cc359d87ba40a4aa197c
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T12:33:59.896Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+  - command: node test/acceptance/repeat-import-rollout.ts pm-web 9a7df386b9d2ecbee4b51179ac9241f83a969daa
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T12:33:59.896Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+  - command: node test/acceptance/repeat-import-rollout.ts pm-vcs 77a9e0617ad011561357fda825baf68e1d455781
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T12:33:59.896Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+  - command: node test/acceptance/repeat-import-rollout.ts pm-hypothesis 3051133277e401446b5c802c752bfcefaaa2879b
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T12:33:59.896Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+  - command: node --test --test-concurrency=2 test/repeat-import-rollout.test.ts
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-11-29T12:33:59.896Z"
+      source_kind: local_mutation
+      source_ref: chore/roll-out-repeat-import-recovery
+docs[1]{path,scope}:
+  docs/daily-sync-recovery.md,project
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-27T11:32:22Z"
