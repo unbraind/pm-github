@@ -7031,7 +7031,7 @@ async function removeProjectDraftRecovery(file: string, context: string): Promis
 }
 
 /** Settle a confirmed draft only while its exact native tag is protected by the item lease. */
-async function settleConfirmedProjectDraft(pmRoot: string, pmId: string, tag: string, file: string): Promise<string | undefined> {
+async function settleConfirmedProjectDraft(pmRoot: string, pmId: string, tag: string, file: string, bindingRejected?: true): Promise<string | undefined> {
   try {
     const settings = await sdkReadSettings(pmRoot);
     const lease = await acquireLockLease(pmRoot, pmId, settings.locks.ttl_seconds, "pm-github:project-draft",
@@ -7040,6 +7040,7 @@ async function settleConfirmedProjectDraft(pmRoot: string, pmId: string, tag: st
       return await lease.fence(async () => {
         const { item } = await sdkGetItem(pmId, {}, { pmRoot, noExtensions: true });
         if (nativeTagAdditions(item.tags, [tag]).length) throw new CommandError("The tracker tag is missing. The draft journal was retained.");
+        if (bindingRejected) throw new CommandError("Status revalidation rejected the draft binding. The draft journal was retained.");
         return removeProjectDraftRecovery(file, "tracker tag confirmed");
       });
     } finally {
@@ -7085,12 +7086,15 @@ async function confirmProjectPushTag(
   }
 }
 
+/** Internal evidence for deciding whether the confirmed draft still has a valid binding. */
+type ProjectStatusAttempt = ProjectPushReceipt["status"] & { bindingRejected?: true };
 type ProjectStatusBinding = { current: PmItem; fresh: PushPlanEntry };
 type ProjectStatusPreference = { pull: ReadonlySet<string>; push?: Set<string>; refreshPull?: Set<string> };
 const noProjectStatusPreference: ProjectStatusPreference = { pull: new Set() };
 
 /** Record the latest mapped choice, including Status that already matches the refreshed board. */
 function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId: string, plan: PushPlanEntry): void {
+  if (preference.pull.has(cardId)) preference.refreshPull?.add(cardId);
   if (plan.targetOptionName) preference.push?.add(cardId);
   else {
     preference.push?.delete(cardId);
@@ -7101,7 +7105,7 @@ function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId
 /** Decide and send push-owned Status only while the latest certified tracker item has its exact tag. */
 async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, binding: ProjectStatusBinding, token: string | undefined,
   preference: ProjectStatusPreference, recheck?: () => Promise<ProjectStatusBinding>,
-): Promise<ProjectPushReceipt["status"]> {
+): Promise<ProjectStatusAttempt> {
   const cardId = binding.fresh.itemId!;
   if (!meta.statusField || preference.pull.has(cardId)) return { outcome: "skipped" };
   try {
@@ -7116,7 +7120,7 @@ async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, bindin
   } catch (error) {
     // A failed refresh leaves the current winner unknown. Withhold the old pull plan.
     preference.push?.add(cardId);
-    return { outcome: "failed", error: errorMessage(error) };
+    return { outcome: "failed", bindingRejected: true, error: errorMessage(error) };
   }
 }
 
@@ -7176,11 +7180,11 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
 }
 
 /** Keep the draft ID through Status and settle it only against the live tracker tag. */
-async function completeProjectPush(prepared: PreparedProjectPush, status: ProjectPushReceipt["status"], pmRoot: string, ref: ProjectRef):
+async function completeProjectPush(prepared: PreparedProjectPush, { bindingRejected, ...status }: ProjectStatusAttempt, pmRoot: string, ref: ProjectRef):
   Promise<ProjectPushSteps> {
   const { steps, draftJournal, statusBinding } = prepared;
   if (!draftJournal || status.outcome === "unknown") return { ...steps, status };
-  const cleanupError = await settleConfirmedProjectDraft(pmRoot, statusBinding!.fresh.pmId, projectItemTag(ref, steps.cardId!), draftJournal);
+  const cleanupError = await settleConfirmedProjectDraft(pmRoot, statusBinding!.fresh.pmId, projectItemTag(ref, steps.cardId!), draftJournal, bindingRejected);
   return cleanupError
     ? { ...steps, status, cleanupError, trackerTag: { ...steps.trackerTag, error: cleanupError } }
     : { ...steps, status };
@@ -7409,12 +7413,32 @@ export function buildPullEntryArgs(entry: PullPlanEntryLike, pmRoot: string, sta
   ];
 }
 
+/** Capture the append position of native history for a bidirectional pull decision. */
+function projectStatusHistorySize(file: string): number {
+  return fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+}
+
+/** Check Status edits since planning under the native item lock, including edits that restored the old value. */
+function projectStatusEditedSince(pmRoot: string, id: string, offset: number): boolean {
+  const file = sdkGetHistoryPath(sdkResolvePmRoot(pmRoot, pmRoot), id);
+  const size = projectStatusHistorySize(file);
+  if (size === offset) return false;
+  if (size < offset) return true;
+  const appended = fs.readFileSync(file).subarray(offset).toString("utf8").trimEnd();
+  return appended.split("\n").some(line => {
+    const event = z.object({ patch: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(line));
+    return event.patch.some(op => ["", "/metadata", "/metadata/status"].includes(op.path));
+  });
+}
+
 // Pull a board status onto its pm item. `closed` goes through `pm close`
 // (records closed_at + close_reason); `canceled` keeps its distinct terminal
 // state via `pm update` while recording `--close-reason`; everything else is a
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
-export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry): Promise<{ changed: boolean; error?: string }> {
+export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry,
+  historyOffset?: number,
+): Promise<{ changed: boolean; error?: string }> {
   try {
     const binding = getProjectWriteBinding(entry);
     if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
@@ -7424,7 +7448,15 @@ export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, s
       closed ? "close" : "update", { id: entry.pmId, options: closed ? { reason } : {
         status: canonicalGithubStatus(entry.toStatus, statuses), message: reason,
         ...(githubStatusIsTerminal(entry.toStatus, statuses) ? { closeReason: reason } : {}),
-      } }), (item, peers) => assertProjectWriteBinding(binding.scope, entry.itemId, item, peers));
+      } }), (item, peers) => {
+        assertProjectWriteBinding(binding.scope, entry.itemId, item, peers);
+        // The native guard lists persisted rows under the item lock. Its item argument also visits the proposed document.
+        if (historyOffset !== undefined && (!peers.some(row => row.id === entry.pmId &&
+          canonicalGithubStatus(row.status, statuses) === canonicalGithubStatus(entry.fromStatus, statuses)) ||
+          projectStatusEditedSince(pmRoot, entry.pmId, historyOffset))) {
+          throw new CommandError("Tracker Status changed after planning. Build a fresh Projects sync plan.");
+        }
+      });
     return { changed: true };
   } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
 }
@@ -7496,12 +7528,22 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
+  const pullHistory = new Map<string, number>();
+  /** Bind each pull selected by bidirectional sync to the native history at its most recent plan. */
+  function capturePullHistory(entries: PullPlanEntryLike[]) {
+    for (const entry of entries) {
+      const file = sdkGetHistoryPath(workspace.pmRoot, entry.pmId);
+      pullHistory.set(entry.pmId, projectStatusHistorySize(file));
+    }
+  }
+  if (applyPush && applyPull) capturePullHistory(pullPlan!.entries);
+
   // Start with the planned conflicts. Push updates its claims as fresh Status
   // decisions become available, before pull consumes the preference.
   const pushItemIds = new Set((pushPlan?.entries ?? []).flatMap(e => e.action === "set-status" ? [e.itemId!] : []));
   const pullStatusCards = new Set(applyPull && prefer === "github" ? pullPlan!.entries.map(e => e.itemId) : []);
   const statusPreference: ProjectStatusPreference = {
-    pull: pullStatusCards, push: pushItemIds, refreshPull: applyPull && prefer === "pm" && meta.statusField ? new Set() : undefined,
+    pull: pullStatusCards, push: pushItemIds, refreshPull: applyPush && applyPull && meta.statusField ? new Set() : undefined,
   };
 
   const pushEntries = pushPlan?.entries ?? [];
@@ -7585,9 +7627,10 @@ async function runProjectSync(ctx: CommandHandlerContext) {
         const corpus = await readProjectPushCorpus(workspace.pmRoot);
         const ids = new Set(refreshPull.map(entry => entry.pmId));
         const fresh = buildProjectPullPlan(corpus.filter(item => ids.has(item.id!)), ref, live, statusMap, workspace.statuses, corpus);
+        capturePullHistory(fresh.entries);
         const options = meta.statusField!.options;
         refreshed = new Map(fresh.entries
-          .filter(entry => !resolveOptionForStatus(entry.fromStatus, options, statusMap, workspace.statuses))
+          .filter(entry => prefer === "github" || !resolveOptionForStatus(entry.fromStatus, options, statusMap, workspace.statuses))
           .map(entry => [entry.itemId, entry]));
       } catch (error) {
         pullFailed += refreshPull.length;
@@ -7602,7 +7645,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
         pullFailed++;
         continue;
       }
-      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses);
+      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses, pullHistory.get(e.pmId));
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

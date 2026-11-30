@@ -874,14 +874,19 @@ their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live
 board Status, tracker binding, and original issue ownership again. If that check finds a
-mapped local Status, it leaves the local status in place. If GitHub rejects Status,
-rerun the same push to update the attached card.
+mapped local Status, it leaves the local status in place. When both directions
+apply, each pull checks the planned starting Status under the tracker item lock.
+It refuses a later native Status edit even when the item returns to its starting
+Status. Edits to unrelated fields can proceed.
+If GitHub rejects Status, rerun the same push to update the attached card.
 
 The recovery journal in `runtime/github-project-push/` records a confirmed
 draft ID before writing the tracker tag and keeps it through Status. The push
 checks the live tag under the native item lock before removing that journal.
-If the tag has disappeared or Status delivery is uncertain, the next push can
-recover the same draft. When draft delivery is uncertain, the next push reports
+A failed Status binding check or uncertain delivery retains the confirmed draft ID.
+Once a competing claim is cleared, a retry can reuse the draft and repair a
+missing tag. A definitive GitHub Status refusal allows cleanup after
+the live tag check. When draft delivery is uncertain, the next push reports
 `attachment.outcome: unknown` and retains the journal,
 even when the tracker already has a tag for a visible card. To reconcile the
 journal, stop pushes for that item and verify the specific draft created by

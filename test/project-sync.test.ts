@@ -278,6 +278,7 @@ test("a rejected Projects status reports the attached card and retry reuses it",
         status: { outcome: "failed", error: "GitHub GraphQL error: Status refused." }, trackerTag: { outcome: "written" } }],
     });
     assert.deepEqual((await items(root)).find(item => item.id === id)?.tags, [projectItemTag(REF, "attached")]);
+    assert.equal(fs.existsSync(projectDraftJournal(root, id)), false, "a definitive provider refusal settles the confirmed binding");
     statusReply = "wrong-card";
     const wrongCard = await captureStderr(() => assert.rejects(sync(root, { push: true, apply: true }), /could not confirm any writes/));
     assert.match(wrongCard.stderr.join("\n"), /no matching card ID for the Status write/);
@@ -537,19 +538,22 @@ test("a stale draft entry cannot add or update after the tracker acquires a diff
   });
 });
 
-test("a tag-only recovery remains a confirmed write when journal cleanup fails", async t => {
+for (const seeded of [false, true]) test(`a ${seeded ? "tag-only recovery" : "new attachment"} remains a confirmed write when journal cleanup fails`, async t => {
   const root = await tracker(t);
   const id = await create(root, "Cleanup failure");
   const pmRoot = resolvePmRoot(root, root);
   const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const };
   const local = (await sdkGet(id, {}, { pmRoot })).item;
   const plan = buildProjectPushPlan([local], REF, [], undefined).entries[0]!;
-  const location = path.join(pmRoot, "runtime", "github-project-push");
-  const key = createHash("sha256").update(JSON.stringify([REF.owner, REF.number, id])).digest("hex");
-  const file = path.join(location, `${key}.json`);
-  await withMockGithub(board([], (_req, res) => jsonResponse(res, 200, { data: {
-    addProjectV2DraftIssue: { projectItem: { id: "cleanup-card" } },
-  } }), false), async () => {
+  const file = projectDraftJournal(root, id);
+  const cardId = "cleanup-card";
+  if (seeded) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ boardId: "board", cardId }));
+  }
+  await withMockGithub(board(seeded ? [draft(cardId)] : [], (_req, res) => jsonResponse(res, 200, { data: {
+    addProjectV2DraftIssue: { projectItem: { id: cardId } },
+  } }), false), async server => {
     const result = await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
       setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], beforeMutation: [],
         onWrite: [{ layer: "project", name: "fixture-cleanup-failure", run: async context => {
@@ -561,7 +565,9 @@ test("a tag-only recovery remains a confirmed write when journal cleanup fails",
       return applyPushEntry(plan, meta, REF, pmRoot, "fixture");
     });
     assert.equal(result.outcome, "partial");
-    assert.equal(result.attachment.outcome, "attached");
+    assert.equal(result.attachment.outcome, seeded ? "reused" : "attached");
+    assert.equal(result.changed, true);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, seeded ? 0 : 1);
     assert.equal(result.trackerTag.outcome, "written");
     assert.equal(result.status.outcome, "skipped");
     assert.match(result.cleanupError!, /draft recovery cleanup failed/);
@@ -1076,6 +1082,61 @@ test("bidirectional repair on a board without Status only writes the tracker tag
   });
 });
 
+for (const mode of ["pm repair", "github repair", "github linked", "status cycle", "title only", "lost history", "edited document"]) test(`bidirectional arbitration refuses a superseded native Status (${mode})`, async t => {
+  const root = await tracker(t);
+  // Unmapped local Status releases both repaired rows for a fresh pull under PM preference.
+  const prefer = mode === "pm repair" ? "pm" : "github";
+  const repaired = mode.endsWith("repair");
+  const ids: string[] = [];
+  const cards: BoardNode[] = [];
+  for (const [i, card] of ["first", "second"].entries()) {
+    const id = await create(root, card, repaired ? [] : [projectItemTag(REF, card)], "blocked");
+    await own(root, id, `https://github.com/acme/widgets/issues/${i + 1}`);
+    ids.push(id);
+    cards.push({ ...draft(card, i === 0 || prefer === "pm" ? "Done" : "In Progress", i === 0 || prefer === "pm" ? "done" : "doing"),
+      content: { __typename: "Issue", number: i + 1, repository: { nameWithOwner: "acme/widgets" } } });
+  }
+  const [first, second] = ids;
+  assert.ok(first && second);
+  let edited = false;
+  await withMockGithub(board(cards), async server => {
+    const receipt = await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], beforeMutation: [],
+        onWrite: [{ layer: "project", name: "fixture-interleaved-status", run: async context => {
+          if (!edited && context.item_id === first && context.changed_fields?.includes("status")) {
+            edited = true;
+            await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+              if (mode === "edited document") {
+                const file = getItemPath(root, "Task", second);
+                const before = fs.readFileSync(file, "utf8");
+                assert.match(before, /^status: blocked$/m);
+                fs.writeFileSync(file, before.replace(/^status: blocked$/m, "status: open"));
+              } else if (mode === "lost history") {
+                fs.unlinkSync(getHistoryPath(root, second));
+              } else if (mode === "title only") {
+                await sdkUpdate(second, { title: "Native title edit" }, { pmRoot: root });
+              } else {
+                await sdkUpdate(second, { status: "open" }, { pmRoot: root });
+                if (mode === "status cycle") await sdkUpdate(second, { status: "blocked" }, { pmRoot: root });
+              }
+            });
+          }
+        } }],
+      });
+      return captureStderr(() => sync(root, { push: true, pull: true, apply: true, prefer }));
+    });
+    assert.equal(edited, true, "the native edit must land after planning the later row");
+    assert.equal((receipt.result.result as { pulled: number }).pulled, mode === "title only" ? 2 : 1);
+    assert.equal((receipt.result.result as { pullFailed: number }).pullFailed, mode === "title only" ? 0 : 1);
+    if (mode !== "title only") assert.match(receipt.stderr.join("\n"), /Status changed after planning/);
+    assert.ok(server.requests.every(req => !req.body.includes("mutation")));
+  });
+  assert.equal((await sdkGet(first, {}, { pmRoot: root })).item.status, "closed");
+  const final = (await sdkGet(second, {}, { pmRoot: root })).item;
+  assert.equal(final.status, mode === "title only" ? "in_progress" : mode === "status cycle" || mode === "lost history" ? "blocked" : "open");
+  if (mode === "title only") assert.equal(final.title, "Native title edit");
+});
+
 test("a released pull preserves its original issue ownership through revalidation", async t => {
   const root = await tracker(t);
   const id = await create(root, "Ownership withdrawn after tag repair", [], "blocked");
@@ -1536,6 +1597,56 @@ for (const [shape, fields] of [
     }
     assert.equal(cards.length, 1);
     assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+  });
+});
+
+for (const recovered of [false, true]) test(`draft journal survives disputed Status revalidation (recovered wave: ${recovered})`, async t => {
+  const root = await tracker(t);
+  const cardId = "late-claim";
+  const tag = projectItemTag(REF, cardId);
+  const id = await create(root, "Draft owner", recovered ? [tag] : []);
+  const peer = await create(root, "Peer");
+  const journal = projectDraftJournal(root, id);
+  const record = JSON.stringify({ boardId: "board", cardId });
+  const cards = recovered ? [draft(cardId)] : [];
+  if (recovered) {
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.writeFileSync(journal, record);
+  }
+  const provider = board(cards, (_req, res, body) => {
+    assert.match(body, /addProjectV2DraftIssue/);
+    cards.push(draft(cardId));
+    jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+  });
+  let inventories = 0;
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++inventories === 3) {
+      assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags, [tag]);
+      await sdkUpdate(peer, { addTags: [tag] }, { pmRoot: root });
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const args = { push: true, apply: true, ids: id };
+    const run = () => sync(root, args);
+    type Result = { pushReceipts: { status: { outcome: string; error?: string } }[] };
+    const result = recovered
+      ? await run().then(() => assert.fail("a disputed wave cannot write Status"), (error: unknown) => {
+        assert.ok(error instanceof Error && "context" in error);
+        return error.context as Result;
+      })
+      : (await run()).result as Result;
+    const receipt = result.pushReceipts[0]!;
+    assert.equal(receipt.status.outcome, "failed");
+    assert.match(receipt.status.error ?? "", /claim|multiple|conflict/i);
+    assert.equal(fs.readFileSync(journal, "utf8"), record);
+    await sdkUpdate(id, { removeTags: [tag] }, { pmRoot: root });
+    await sdkUpdate(peer, { removeTags: [tag] }, { pmRoot: root });
+    cards[0]!.fieldValueByName = { name: "Todo", optionId: "todo" };
+    const retry = (await run()).result as { pushReceipts: { attachment: { outcome: string }; cardId: string }[] };
+    assert.equal(retry.pushReceipts[0]?.attachment.outcome, "reused");
+    assert.equal(retry.pushReceipts[0]?.cardId, cardId);
+    assert.equal(fs.existsSync(journal), false);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, recovered ? 0 : 1);
   });
 });
 
