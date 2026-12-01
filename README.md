@@ -825,7 +825,7 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm) syncs only the status of each linked item. Pull preserves native Status edits made after planning, including edits that restored the starting status, and continues with other rows. A history rewrite also refuses the affected row because it invalidates the plan. Trackers without history can still pull under the SDK's `auto_create` policy. For mixed outcomes, JSON and TOON report successful transitions in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
+- `--pull` (board → pm) syncs only the status of each linked item. Pull preserves native Status edits made after planning, including edits that restored the starting status, and continues with other rows. A history rewrite also refuses the affected row because it invalidates the plan. For mixed outcomes, JSON and TOON report successful transitions in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
@@ -836,6 +836,12 @@ pm github project sync unbraind/5 --pull --apply                  # board → pm
 pm github project sync unbraind/5 --push --pull --apply --prefer pm
 pm github project sync unbraind/5 --push --apply --ids pm-1,pm-2  # scope by id
 pm github project sync unbraind/5 --push --apply --no-add-missing # only reconcile linked items
+```
+
+For a tracker with items and no history directory, the `history-missing-stream-policy` setting can let the SDK create history on the first write.
+
+```bash
+pm config project set history-missing-stream-policy --policy auto_create
 ```
 
 > The GitHub Projects v2 item node id is case-sensitive but pm normalizes tag values to lowercase, so the node id is hex-encoded inside the provenance tag to round-trip losslessly. This is what makes re-sync idempotent instead of silently double-adding.

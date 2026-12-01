@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { decode } from "@toon-format/toon";
-import { create, get, getHistoryPath, init, runConfig, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
+import { create, get, getHistoryPath, init, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPullEntry, projectPullHistoryIds, projectStatusEditedSince } from "../index.ts";
 import { readGithubWorkspace } from "../workspace.ts";
@@ -23,6 +23,18 @@ const cards = [
   ["first", "Done"], ["update", "In Progress"], ["close", "Done"],
   ["cycle", "In Progress"], ["arrived", "In Progress"], ["unrelated", "In Progress"],
 ] as const;
+
+/** Get the documented configuration command for a tracker with missing history. */
+function documentedHistoryPolicyArgs(): string[] {
+  const readme = readFileSync(join(repository, "README.md"), "utf8");
+  const command = readme.match(/^pm (config project set history-missing-stream-policy --policy auto_create)$/m);
+  assert.ok(command?.[1], "document the CLI command that enables missing history to be created");
+  return command[1].split(" ");
+}
+
+test("Projects pull documents the missing history policy command", () => {
+  assert.ok(documentedHistoryPolicyArgs().length);
+});
 
 /** Make real peer writes once the first row has committed and before pull processes any later row. */
 function installPeerHook(root: string) {
@@ -243,7 +255,9 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
       return { receipt: format === "json" ? JSON.parse(result.stdout) as unknown : decode(result.stdout), stderr: result.stderr };
     }
 
-    await runConfig("project", "set", "history-missing-stream-policy", { policy: "auto_create" }, { path: pmRoot });
+    const config = await boundedCli("npx", ["--no-install", "pm", "--path", pmRoot, ...documentedHistoryPolicyArgs()], root,
+      { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" });
+    assert.equal(config.code, 0, config.stderr);
     for (const [launcher, format, scoped] of [["npx", "json", false], ["bunx", "toon", false], ["bunx", "json", true]] as const) {
       const id = `fixture-${launcher}-${format}-missing`;
       await create({ type: "Task", id, title: "missing", status: "open", tags: projectItemTag(ref, id) }, context);
