@@ -6,11 +6,11 @@ status: in_progress
 priority: 2
 tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-01T11:06:39.603Z"
+updated_at: "2026-12-01T23:53:44.809Z"
 assignee: codex-agent
 claim_principal: codex-agent
 author: pm-github
-comments[44]{created_at,author,text}:
+comments[46]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -55,14 +55,17 @@ comments[44]{created_at,author,text}:
   "2026-12-01T10:29:48.931Z",codex-agent,"The first packed run reproduced a second practical failure: serial acquisition of existing source fences exceeded the native mutation guard deadline in both consumers, and the Node run left an unaffected dependent blocked. Existing prerequisites are acquired first. Other source fences are acquired in groups of 16 with no native lock wait. Each group settles before cleanup so a busy source cannot strand its neighbors' locks. The source-contention regression verifies that a refusal leaves both dependent records intact and that earlier locks are available immediately afterward."
   "2026-12-01T11:03:43.939Z",codex-agent,"The grouped replay exposed the SDK guard deadline and a cleanup ordering problem under load. A timed-out dependent releases its native item lock before the SDK advances to the next dependent. Projects pull now uses that release notification to cancel any unfinished graph preparation, settle acquisitions, and release all source leases before a sibling starts. The forced-timeout fixture observes the sibling's actual native lock acquisition with the lock wait disabled. Source-lock cleanup failures report independently of the direct write outcome."
   "2026-12-01T11:06:39.552Z",codex-agent,"The isolated timeout-cleanup toggle failed with only the native lock-release cleanup removed. The first dependent timed out and stayed blocked in both runs. With cleanup, the sibling acquired its native lock with zero wait. Reverting the callback made that lock attempt fail with owner pm-github:pull-graph. The final targeted replay uses the repository binary directory on PATH so fixtures that spawn pm exercise the pinned CLI."
+  "2026-12-01T23:53:39.325Z",pi-glm,"Round six closes the reverse-declaration review thread. A foreign-scoped blocks row on an existing peer names a cross-workspace target, so the reverse prerequisite loop now skips it through the same normalized source test as the own-edge loop. The new named regression builds a dependent whose only local blocker closes while two peers holding foreign global and external blocks rows are terminal for the close fan-out and reopened by the native commit fixture. An isolated behavioral revert of only that reverse filter failed the regression with the external namesake added as a prerequisite and the dependent left blocked. Restoring the filter let the fan-out publish the dependent while the reopened foreign namesakes stayed out of the prerequisite set. The full covering file passed twenty-seven cases after the merge of the identity-diagnostics head."
+  "2026-12-01T23:53:44.808Z",pi-glm,"The unquoted-row review thread is factually wrong. The flagged comment row's text contains no comma, a decode of the generated TOON issue returns every comment intact, and the same encoder quotes each comma-bearing text field in the adjacent rows. The unquoted form is the writer's correct output for comma-free text, so no tracker data was rewritten. The fulfilled-row, cleanup and README threads stay fixed by the receipt commit and the coverage thread by the already certified fence commit at exact one hundred percent."
 files[4]{path,scope}:
   import-ownership.ts,project
   index.ts,project
   test/fixtures/project-pull-peer.ts,project
   test/project-pull-status.test.ts,project
-tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=1 test/project-pull-status.test.ts,project,codex-agent,"2026-11-30T22:04:11.385Z",local_mutation,fix/standalone-pull-stale-status
   bun test --timeout 240000 test/project-pull-status.test.ts,project,codex-agent,"2026-12-01T00:23:41.159Z",local_mutation,fix/standalone-pull-stale-status
+  node --test --test-concurrency=1 test/identity-inventory.test.ts,project,pi-glm,"2026-12-01T23:53:33.854Z",local_mutation,fix/standalone-pull-stale-status
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

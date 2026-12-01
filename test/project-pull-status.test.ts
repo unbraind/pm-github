@@ -362,6 +362,38 @@ test("Projects pull revalidates terminal prerequisites for each dependent update
   }
 });
 
+test("Projects pull ignores foreign reverse blockers that share the dependent id", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-reverse-foreign-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const prefix = "fixture-reverse-foreign-";
+  const first = prefix + "first";
+  const dependent = prefix + "dependent";
+  await create({ id: first, type: "Task", title: "Closing blocker", tags: projectItemTag(ref, first) }, context);
+  await create({ id: dependent, type: "Task", title: "Dependent", status: "blocked", blockedBy: first }, context);
+  const settings = await readSettings(root);
+  for (const [row, source] of [["global-peer", "global"], ["external-peer", "external"]] as const) {
+    const id = prefix + row;
+    await create({ id, type: "Task", title: row }, context);
+    await mutateItem({ pmRoot: root, settings, id, op: "update", author: "fixture", mutate(document) {
+      document.metadata.dependencies = [...document.metadata.dependencies ?? [],
+        { id: dependent, kind: "blocks", source_kind: source }];
+      return { changedFields: ["dependencies"] };
+    } });
+    await close(id, "Terminal before Projects planning", {}, context);
+  }
+  const { receipt, stderr } = await withPullBoard(prefix, [["first", "Done"]], () => sourcePull(root, [first]));
+  assert.deepEqual(receipt, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 0, prefer: "pm" }, stderr);
+  assert.equal((await get(dependent, {}, context)).item.status, "open", stderr);
+  for (const row of ["global-peer", "external-peer"]) {
+    assert.equal((await get(prefix + row, {}, context)).item.status, "open", row);
+  }
+  const peers = await listAllItemMetadata(root);
+  const item = peers.find(peer => peer.id === dependent)!;
+  assert.deepEqual(projectPullTerminalPrerequisites(item, peers, []), []);
+});
+
 /** Set up aligned and unmapped cards with both tag and issue associations. */
 async function prepareAlignedFanout(pmRoot: string, prefix: string) {
   const context = { pmRoot, noExtensions: true };

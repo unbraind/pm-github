@@ -7103,6 +7103,12 @@ function projectPullDependencyKind(kind: string): string {
   return kind.trim().toLowerCase().replaceAll("-", "_");
 }
 
+/** Report whether a dependency edge names a cross-workspace target instead of this tracker. */
+function projectPullForeignSource(edge: NonNullable<ItemMetadata["dependencies"]>[number]): boolean {
+  const source = edge.source_kind?.trim().toLowerCase();
+  return source === "global" || source === "external";
+}
+
 /** Resolve the native lock IDs for all declared and incoming blockers and require terminal Status. @internal */
 export function projectPullTerminalPrerequisites(item: ItemMetadata, peers: readonly ItemMetadata[],
   plannedItems: readonly PmItem[], statuses?: GithubStatusRegistry,
@@ -7115,15 +7121,17 @@ export function projectPullTerminalPrerequisites(item: ItemMetadata, peers: read
     if (!["blocked_by", "depends_on"].includes(kind)) continue;
     const id = edge.id.trim().toLowerCase();
     blockers.add(id);
-    const source = edge.source_kind?.trim().toLowerCase();
-    if (source === "global" || source === "external") external.add(id);
+    if (projectPullForeignSource(edge)) external.add(id);
   }
   // Use both snapshots for reverse declarations. A missing former blocker
   // cannot authorize dropping a prerequisite, and a new edge can block now.
+  // Foreign-scoped rows name a cross-workspace target, so an id that merely
+  // matches this item does not make the declaring peer a local prerequisite.
   const id = item.id.trim().toLowerCase();
   for (const peer of [...plannedItems, ...peers]) {
     const edges = (peer.dependencies as ItemMetadata["dependencies"]) ?? [];
-    if (edges.some(edge => projectPullDependencyKind(edge.kind) === "blocks" && edge.id.trim().toLowerCase() === id)) {
+    if (edges.some(edge => projectPullDependencyKind(edge.kind) === "blocks" && edge.id.trim().toLowerCase() === id
+      && !projectPullForeignSource(edge))) {
       blockers.add(peer.id!.trim().toLowerCase());
     }
   }

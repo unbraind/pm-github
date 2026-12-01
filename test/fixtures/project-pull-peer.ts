@@ -67,6 +67,12 @@ export async function editPullPeers(pmRoot: string, ctx: OnWriteHookContext) {
     }
     return;
   }
+  if (ctx.op === "close" && ctx.item_id?.endsWith("-reverse-foreign-first")) {
+    const prefix = ctx.item_id.slice(0, -"first".length);
+    await reopen(prefix + "global-peer", "Foreign namesake reopened", {}, options);
+    await reopen(prefix + "external-peer", "Foreign namesake reopened", {}, options);
+    return;
+  }
   if (ctx.op === "close" && ctx.item_id?.endsWith("-terminal-first")) {
     const prefix = ctx.item_id.slice(0, -"first".length);
     await reopen(prefix + "peer", "Native prerequisite reopened", {}, options);
