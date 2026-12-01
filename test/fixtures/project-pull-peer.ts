@@ -1,5 +1,5 @@
 /** A second native writer inside the first Projects transition of a packed consumer test. */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { create, deleteItem, mutateItem, readSettings, reopen, update } from "@unbrained/pm-cli/sdk";
 import type { ExtensionModule, OnWriteHookContext } from "@unbrained/pm-cli/sdk/authoring";
@@ -44,6 +44,26 @@ export async function editPullPeers(pmRoot: string, ctx: OnWriteHookContext) {
           document.metadata.dependencies = [{ id: dependent, kind: "blocks" }];
           return { changedFields: ["dependencies"] };
         } });
+    }
+    return;
+  }
+  if (ctx.op === "lock:create" && ctx.path.endsWith("-timeout-cleanup-unrelated.lock")) {
+    const prefix = basename(ctx.path, "unrelated.lock");
+    const lock = JSON.parse(readFileSync(ctx.path, "utf8")) as { owner: string };
+    if (lock.owner !== "pm-github:pull-graph") writeFileSync(join(pmRoot, prefix + "sibling-acquired"), "");
+    return;
+  }
+  if (ctx.op === "lock:create" && ctx.path.endsWith("-timeout-cleanup-slow.lock")) {
+    const prefix = basename(ctx.path, "slow.lock");
+    if (existsSync(join(dirname(ctx.path), prefix + "dependent.lock"))) {
+      await new Promise(resolve => { setTimeout(resolve, 5_500); });
+    }
+    return;
+  }
+  if (ctx.op === "lock:create" && ctx.path.endsWith("-source-set-blocker.lock")) {
+    const prefix = basename(ctx.path, "blocker.lock");
+    if (existsSync(join(dirname(ctx.path), prefix + "dependent.lock"))) {
+      await create({ id: prefix + "new", type: "Task", title: "Prospective source created during lock acquisition" }, options);
     }
     return;
   }

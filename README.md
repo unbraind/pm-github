@@ -825,7 +825,7 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull checks each dependent's current board links, requires every prerequisite to have a terminal Status, and holds their native item locks through the dependent write. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows and rechecks them before counting a fulfilled row.
+- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull checks each dependent's current board links and requires every prerequisite to have a terminal Status. It fences existing tracker items through the dependent write because any of them can add an incoming prerequisite. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows and rechecks them before counting a fulfilled row.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
@@ -846,7 +846,7 @@ For a tracker with items and no history directory, the `history-missing-stream-p
 pm config project set history-missing-stream-policy --policy auto_create
 ```
 
-For automatic unblocking, missing history creation and its native write hooks finish before pull makes its final terminal-prerequisite check.
+For automatic unblocking, missing history creation and its native write hooks finish before pull makes its final terminal-prerequisite check. A busy peer lock or an item set that grows during lock acquisition causes a refusal. A brand-new item created after the final scan is governed by the SDK's creation path.
 
 The history check detects native stream replacements, truncation, and changes to guarded fields in appended events. It assumes that an existing stream grows by append. An in-place rewrite that changes earlier bytes and grows the same file can escape this check.
 

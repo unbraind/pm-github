@@ -7153,12 +7153,12 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
   run: ProjectPullRun, approved: Set<string>,
 ): GithubBoardMutationEffects {
   const operation = new AbortController();
-  let releaseCurrent: (() => Promise<void>) | undefined;
-  /** Release prerequisites once the dependent is published, or when its attempt fails. */
+  let releaseCurrent: { path: string; cleanup: () => Promise<void> } | undefined;
+  /** Release the graph sources once the dependent is published, or when its attempt fails. */
   const release = async () => {
-    const cleanup = releaseCurrent;
+    const current = releaseCurrent;
     releaseCurrent = undefined;
-    await cleanup?.();
+    await current?.cleanup();
   };
   return {
     async related(context) {
@@ -7188,28 +7188,63 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
       };
       const attempt = new AbortController();
       const releases: Array<() => Promise<void>> = [];
+      let acquiring: Promise<void>[] = [];
+      let finishPublication!: () => void;
+      const publication = new Promise<void>(resolve => { finishPublication = resolve; });
       /** Prevent a delayed SDK guard from retaining locks after its attempt ends. */
       const cleanup = async () => {
         attempt.abort();
-        await reportGithubBoardCleanup(() => Promise.all(releases.splice(0).map(unlock => unlock())));
+        finishPublication();
+        await Promise.allSettled(acquiring);
+        await Promise.all(releases.splice(0).map(unlock => reportGithubBoardCleanup(unlock)));
       };
-      releaseCurrent = cleanup;
+      /** Hold one native source fence until the dependent write finishes. */
+      const lockSource = async (source: string) => {
+        const lease = await acquireLockLease(pmRoot, source, run.settings.locks.ttl_seconds,
+          "pm-github:pull-graph", false, false, 0, { maxWaitMs: 0 });
+        let markEntered!: () => void;
+        const entered = new Promise<void>(resolve => { markEntered = resolve; });
+        const fenced = lease.fence(() => {
+          markEntered();
+          return publication;
+        });
+        releases.push(async () => {
+          await reportGithubBoardCleanup(() => fenced);
+          await lease.release();
+        });
+        await Promise.race([entered, fenced]);
+      };
+      /** Finish each acquisition group even if a member fails, so cleanup can release every lease. */
+      const lockSources = async (sources: readonly string[]) => {
+        acquiring = sources.map(lockSource);
+        const results = await Promise.allSettled(acquiring);
+        attempt.signal.throwIfAborted();
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      };
+      releaseCurrent = { path: path.resolve(pmRoot, "locks", id + ".lock"), cleanup };
       try {
-        const prerequisites = validate(await context.sdk.list());
+        const observed = await context.sdk.list();
+        const prerequisites = new Set(validate(observed));
+        const sources = [...new Set(observed.map(peer => peer.id))].filter(source => source !== id).sort();
+        const covered = new Set([id, ...sources]);
         attempt.signal.throwIfAborted();
         await prepareProjectDependentHistory(pmRoot, id, run.settings);
-        // The dependent already owns its SDK lock. Never wait for another
-        // native writer while taking nested endpoint locks.
+        // Every existing peer can add an incoming edge, even if it is terminal
+        // now. The dependent already has its native lock. Refuse contention
+        // without waiting for a peer that may itself need the dependent.
         attempt.signal.throwIfAborted();
-        for (const prerequisite of prerequisites) {
-          const lease = await acquireLockLease(pmRoot, prerequisite, run.settings.locks.ttl_seconds,
-            "pm-github:pull-prerequisite", false, false, 0, { maxWaitMs: 0 });
-          releases.push(lease.release);
-          attempt.signal.throwIfAborted();
+        for (const prerequisite of prerequisites) await lockSources([prerequisite]);
+        const prospective = sources.filter(source => !prerequisites.has(source));
+        const groupSize = 16;
+        for (let offset = 0; offset < prospective.length; offset += groupSize) {
+          await lockSources(prospective.slice(offset, offset + groupSize));
         }
         const peers = await context.sdk.list();
         attempt.signal.throwIfAborted();
-        if (validate(peers).some(prerequisite => !prerequisites.includes(prerequisite))) {
+        if (peers.some(peer => !covered.has(peer.id))) {
+          throw new CommandError("Tracker item set changed during automatic unblocking. Build a fresh Projects sync plan.");
+        }
+        if (validate(peers).some(prerequisite => !prerequisites.has(prerequisite))) {
           throw new CommandError("Prerequisites changed during automatic unblocking. Build a fresh Projects sync plan.");
         }
         approved.add(id);
@@ -7223,6 +7258,12 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
       }
     },
     async committed(context) {
+      // The SDK may time out its guard and release the dependent lock before
+      // the guard settles. Release its source fences before the next sibling.
+      if (context.op === "lock:release" && context.path === releaseCurrent?.path) {
+        await release();
+        return;
+      }
       const id = context.item_id!;
       if (!approved.delete(id)) return;
       try {

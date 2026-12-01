@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { decode } from "@toon-format/toon";
-import { close, create, get, getHistoryPath, init, listAllItemMetadata, mutateItem, readSettings, reopen, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update, writeSettings } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, close, create, get, getHistoryPath, init, listAllItemMetadata, mutateItem, readSettings, reopen, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update, writeSettings } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPullEntry, projectPullHistoryIds, projectPullTerminalPrerequisites, projectStatusEditedSince } from "../index.ts";
 import { withGithubItemConsistency } from "../import-ownership.ts";
@@ -484,7 +484,7 @@ test("Projects pull revalidates prerequisites after missing history hooks", asyn
   await assertHistoryRace(root, prefix, fixture, receipt, stderr);
 });
 
-test("Projects pull holds native prerequisite locks until the dependent is published", async t => {
+test("Projects pull fences current and prospective dependency sources through publication", async t => {
   const root = mkdtempSync(join(tmpdir(), "project-pull-prerequisite-lease-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const context = { pmRoot: root, noExtensions: true };
@@ -493,27 +493,56 @@ test("Projects pull holds native prerequisite locks until the dependent is publi
   const first = prefix + "blocker";
   const peer = prefix + "peer";
   const dependent = prefix + "dependent";
+  const active = prefix + "active";
+  const terminal = prefix + "terminal";
+  const expired = prefix + "expired";
   await create({ id: first, type: "Task", title: "Closing blocker", tags: projectItemTag(ref, first) }, context);
   await create({ id: peer, type: "Task", title: "Other blocker" }, context);
   await close(peer, "Initially resolved", {}, context);
+  await create({ id: active, type: "Task", title: "Prospective blocker" }, context);
+  await create({ id: terminal, type: "Task", title: "Prospective reopened blocker" }, context);
+  await close(terminal, "Initially resolved", {}, context);
+  await create({ id: expired, type: "Task", title: "Prospective source with an expired lease" }, context);
   await create({ id: dependent, type: "Task", title: "Dependent", status: "blocked", blockedBy: first,
     dep: [`id=${peer},kind=blocked_by`] }, context);
+  const ttl = (await readSettings(root)).locks.ttl_seconds;
   const readFile = fs.promises.readFile;
-  const reopenPeer = AsyncResource.bind(() => reopen(peer, "Peer attempted to reopen during commit", {}, context));
+  const outcomes = new Map<string, string>();
+  const tryPeerWrites = AsyncResource.bind(async () => {
+    const writes = [
+      [peer, () => reopen(peer, "Peer attempted to reopen during commit", {}, context)],
+      [active, () => update(active, { dep: [`id=${dependent},kind=blocks`] }, context)],
+      [terminal, async () => {
+        await reopen(terminal, "Prospective blocker reopened during commit", {}, context);
+        await update(terminal, { dep: [`id=${dependent},kind=blocks`] }, context);
+      }],
+      [expired, async () => {
+        const now = Date.now;
+        Object.defineProperty(Date, "now", { value: () => now() + (ttl + 1) * 1_000 });
+        try {
+          await update(expired, { force: true, dep: [`id=${dependent},kind=blocks`] }, context);
+        } finally {
+          Object.defineProperty(Date, "now", { value: now });
+        }
+      }],
+    ] as const;
+    for (const [source, write] of writes) {
+      try {
+        await write();
+        outcomes.set(source, "committed");
+      } catch (error: unknown) {
+        outcomes.set(source, String(error));
+      }
+    }
+  });
   const commitFence = join(root, "locks", dependent + ".lock.stale-cleanup");
-  let reopened = false;
   let attempted = false;
   // The SDK reads the latest raw document as UTF-8 immediately before publishing it.
   fs.promises.readFile = new Proxy(readFile, {
     async apply(target, receiver, args) {
       if (!attempted && String(args[0]).endsWith(`/${dependent}.toon`) && args[1] === "utf8" && existsSync(commitFence)) {
         attempted = true;
-        try {
-          await reopenPeer();
-          reopened = true;
-        } catch (error: unknown) {
-          assert.match(String(error), /lock/i);
-        }
+        await tryPeerWrites();
       }
       return Reflect.apply(target, receiver, args);
     },
@@ -522,9 +551,12 @@ test("Projects pull holds native prerequisite locks until the dependent is publi
   const { receipt, stderr } = await withPullBoard(prefix, [["blocker", "Done"]], () =>
     withEnv({ PM_LOCK_WAIT_MS: "0" }, () => sourcePull(root, [first])));
   assert.ok(receipt && attempted, stderr);
-  assert.equal(reopened, false);
+  for (const source of [peer, active, terminal, expired]) assert.match(outcomes.get(source) ?? "", /lock/i, source);
   assert.equal((await get(dependent, {}, context)).item.status, "open", stderr);
   assert.equal((await reopen(peer, "Peer can reopen after publication", {}, context)).item.status, "open");
+  await update(active, { dep: [`id=${dependent},kind=blocks`] }, context);
+  assert.ok((await get(active, { depth: "full" }, context)).item.dependencies?.some(edge => edge.id === dependent));
+  assert.equal((await reopen(terminal, "Prospective blocker can reopen after publication", {}, context)).item.status, "open");
 });
 
 test("Projects pull refuses an incoming prerequisite added while acquiring native locks", async t => {
@@ -546,6 +578,83 @@ test("Projects pull refuses an incoming prerequisite added while acquiring nativ
   assert.match(stderr, /Prerequisites changed during automatic unblocking/);
   assert.equal((await get(dependent, {}, context)).item.status, "blocked", stderr);
   assert.equal((await reopen(first, "The refused attempt released its lock", {}, context)).item.status, "open");
+});
+
+/** Set up one dependent whose source set grows while locking and one unaffected dependent. */
+async function prepareSourceSetRace(root: string, prefix: string) {
+  const context = { pmRoot: root, noExtensions: true };
+  const blocker = prefix + "blocker";
+  await create({ id: blocker, type: "Task", title: "Closing blocker", tags: projectItemTag(ref, blocker) }, context);
+  for (const name of ["dependent", "unrelated"]) {
+    await create({ id: prefix + name, type: "Task", title: name, status: "blocked", blockedBy: blocker }, context);
+  }
+  return { blocker, read: async (name: string) => (await get(prefix + name, { depth: "full" }, context)).item };
+}
+
+/** Require a refusal for stale graph membership and allow the next unaffected write. */
+async function assertSourceSetRace(fixture: Awaited<ReturnType<typeof prepareSourceSetRace>>, receipt: unknown, stderr: string) {
+  assert.deepEqual(receipt, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 0, prefer: "pm" }, stderr);
+  assert.equal((await fixture.read("new")).status, "open");
+  assert.equal((await fixture.read("dependent")).status, "blocked", stderr);
+  assert.equal((await fixture.read("dependent")).blocked_by, fixture.blocker);
+  assert.equal((await fixture.read("unrelated")).status, "open", stderr);
+  assert.match(stderr, /Tracker item set changed during automatic unblocking/);
+}
+
+test("Projects pull refuses a dependent when a new source appears during lock acquisition", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-source-set-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, noExtensions: true });
+  const prefix = "fixture-source-set-";
+  const fixture = await prepareSourceSetRace(root, prefix);
+  const { receipt, stderr } = await withPullBoard(prefix, [["blocker", "Done"]], () => sourcePull(root, [fixture.blocker]));
+  await assertSourceSetRace(fixture, receipt, stderr);
+});
+
+test("Projects pull releases all source fences when a prospective source is busy", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-source-contention-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const prefix = "fixture-contention-";
+  const fixture = await prepareSourceSetRace(root, prefix);
+  const idle = prefix + "idle";
+  const busy = prefix + "busy";
+  for (const id of [idle, busy]) await create({ id, type: "Task", title: id }, context);
+  const { locks } = await readSettings(root);
+  const lease = await acquireLockLease(root, busy, locks.ttl_seconds, "native-peer", false, false, 0);
+  try {
+    const { receipt, stderr } = await withPullBoard(prefix, [["blocker", "Done"]], () => sourcePull(root, [fixture.blocker]));
+    assert.deepEqual(receipt, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 0, prefer: "pm" }, stderr);
+    for (const row of ["dependent", "unrelated"]) {
+      assert.equal((await fixture.read(row)).status, "blocked", stderr);
+      assert.equal((await fixture.read(row)).blocked_by, fixture.blocker);
+      assert.match(stderr, new RegExp(`auto_unblock_failed:${prefix}${row}:.*lock`, "i"));
+    }
+    await withEnv({ PM_LOCK_WAIT_MS: "0" }, async () => {
+      assert.equal((await reopen(fixture.blocker, "Native prerequisite is unlocked", {}, context)).item.status, "open");
+      await update(idle, { dep: [`id=${prefix}dependent,kind=blocks`] }, context);
+    });
+  } finally {
+    await lease.release();
+  }
+});
+
+test("Projects pull releases source fences before the sibling of a timed out guard", { timeout: testTime(120_000) }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-source-timeout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const prefix = "fixture-timeout-cleanup-";
+  const fixture = await prepareSourceSetRace(root, prefix);
+  await create({ id: prefix + "slow", type: "Task", title: "Slow source" }, context);
+  const { receipt, stderr } = await withPullBoard(prefix, [["blocker", "Done"]], () =>
+    withEnv({ PM_LOCK_WAIT_MS: "0" }, () => sourcePull(root, [fixture.blocker])));
+  assert.deepEqual(receipt, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 0, prefer: "pm" }, stderr);
+  assert.match(stderr, /auto_unblock_failed:fixture-timeout-cleanup-dependent:.*timed out/);
+  assert.equal((await fixture.read("dependent")).status, "blocked", stderr);
+  assert.equal((await fixture.read("dependent")).blocked_by, fixture.blocker);
+  assert.ok(existsSync(join(root, prefix + "sibling-acquired")), stderr);
 });
 
 test("Projects pull preserves strict missing history policy for automatic writes", async t => {
@@ -700,7 +809,11 @@ for (const peer of [true, false]) test(`Projects pull guards and advances native
     assert.equal((await read("working")).status, "in_progress");
   });
 
-test("standalone pull preserves intervening Status edits and reports mixed outcomes in packed npm and Bun hosts", { timeout: testTime(240_000) }, async () => {
+type RunPackedPull = (launcher: string, format: string, baseUrl: string, extra?: string[]) =>
+  Promise<{ receipt: unknown; stderr: string }>;
+
+/** Install the tested package once per matrix and initialize a disposable non-git consumer. */
+async function withPackedProjectsPull(run: (pmRoot: string, pull: RunPackedPull) => Promise<void>): Promise<void> {
   const base = mkdtempSync(join(tmpdir(), "project-pull-status-"));
   await withPackedFixture(base, async ({ root, env }) => {
     const pmRoot = join(root, ".agents/pm");
@@ -740,6 +853,13 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
     const config = await boundedCli("npx", ["--no-install", "pm", "--path", pmRoot, ...documentedHistoryPolicyArgs()], root,
       { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" });
     assert.equal(config.code, 0, config.stderr);
+    await run(pmRoot, packedPull);
+  });
+}
+
+test("standalone pull preserves intervening Status edits and reports mixed outcomes in packed npm and Bun hosts", { timeout: testTime(240_000) }, async () => {
+  await withPackedProjectsPull(async (pmRoot, packedPull) => {
+    const context = { cwd: dirname(dirname(pmRoot)), pmRoot, noExtensions: true };
     for (const [launcher, format, scoped] of [["npx", "json", false], ["bunx", "toon", false], ["bunx", "json", true]] as const) {
       const id = `fixture-${launcher}-${format}-missing`;
       await create({ type: "Task", id, title: "missing", status: "open", tags: projectItemTag(ref, id) }, context);
@@ -825,4 +945,17 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
       await assertHistoryRace(pmRoot, historyPrefix, historyRace, receipt, stderr);
     });
   });
+});
+
+test("Projects pull refuses fresh incoming sources in packed npm JSON and Bun TOON", { timeout: testTime(120_000) }, async () => {
+  for (const [launcher, format] of [["npx", "json"], ["bunx", "toon"]] as const) {
+    await withPackedProjectsPull(async (pmRoot, packedPull) => {
+      const prefix = `fixture-packed-${launcher}-source-set-`;
+      const fixture = await prepareSourceSetRace(pmRoot, prefix);
+      await withPullBoard(prefix, [["blocker", "Done"]], async server => {
+        const { receipt, stderr } = await packedPull(launcher, format, server.baseUrl, ["--ids", fixture.blocker]);
+        await assertSourceSetRace(fixture, receipt, stderr);
+      });
+    });
+  }
 });
