@@ -437,9 +437,13 @@ type GithubBoardDocumentCheck = (item: PmItem, peers: readonly PmItem[], persist
 
 /** Judge native writes initiated by the operation and observe commits before calling ambient hooks. */
 export interface GithubBoardMutationEffects {
-  related(context: BeforeMutationHookContext, peers: Awaited<ReturnType<BeforeMutationHookContext["sdk"]["list"]>>):
-    { owners: readonly string[]; check: GithubBoardDocumentCheck } | undefined;
+  related(context: BeforeMutationHookContext): Promise<{
+    owners: readonly string[];
+    check: GithubBoardDocumentCheck;
+    peers: Awaited<ReturnType<BeforeMutationHookContext["sdk"]["list"]>>;
+  } | undefined>;
   committed: OnWriteHook;
+  release(): Promise<void>;
 }
 
 /** Guard a board write against the current native document and peer corpus under each item lock. */
@@ -447,18 +451,22 @@ export async function withGithubItemConsistency<T>(
   pmRoot: string, id: string | undefined, expected: readonly string[], run: () => Promise<T>,
   check?: GithubBoardDocumentCheck, effects?: GithubBoardMutationEffects,
 ): Promise<T> {
-  return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
-    const direct = id === undefined ? context.operation === "create" : (context.before ?? context.after)?.metadata.id === id;
-    if (!direct && !effects) return;
-    const items = await context.sdk.list();
-    const target = direct ? { owners: expected, check } : effects!.related(context, items);
-    if (!target) return;
-    const peers = buildGithubOwnershipIndex(items, target.owners.map(key => key.split("#")[0]!));
-    for (const document of [context.before, context.after]) if (document) {
-      const item = { ...document.metadata, body: document.body };
-      const keys = assertGithubOwnershipConsistency(item, undefined, peers);
-      if (JSON.stringify(keys) !== JSON.stringify(target.owners)) throw new GithubImportOwnershipError(item.id, target.owners.join(" versus ") || "original unowned project item", keys);
-      target.check?.(item, peers.items, document === context.before);
+  return withGithubOwnershipLock(pmRoot, async () => {
+    try {
+      return await withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
+        const direct = id === undefined ? context.operation === "create" : (context.before ?? context.after)?.metadata.id === id;
+        const target = direct ? { owners: expected, check, peers: await context.sdk.list() } : await effects?.related(context);
+        if (!target) return;
+        const peers = buildGithubOwnershipIndex(target.peers, target.owners.map(key => key.split("#")[0]!));
+        for (const document of [context.before, context.after]) if (document) {
+          const item = { ...document.metadata, body: document.body };
+          const keys = assertGithubOwnershipConsistency(item, undefined, peers);
+          if (JSON.stringify(keys) !== JSON.stringify(target.owners)) throw new GithubImportOwnershipError(item.id, target.owners.join(" versus ") || "original unowned project item", keys);
+          target.check?.(item, peers.items, document === context.before);
+        }
+      }, run, effects?.committed);
+    } finally {
+      await effects?.release();
     }
-  }, run, effects?.committed));
+  });
 }

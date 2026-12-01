@@ -1,11 +1,41 @@
 /** A second native writer inside the first Projects transition of a packed consumer test. */
-import { resolve } from "node:path";
-import { create, deleteItem, reopen, update } from "@unbrained/pm-cli/sdk";
+import { existsSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { create, deleteItem, mutateItem, readSettings, reopen, update } from "@unbrained/pm-cli/sdk";
 import type { ExtensionModule, OnWriteHookContext } from "@unbrained/pm-cli/sdk/authoring";
 
 /** Interleave edits after a real close for both the registered source command and the installed package. */
 export async function editPullPeers(pmRoot: string, ctx: OnWriteHookContext) {
   const options = { pmRoot, noExtensions: true };
+  if (ctx.op === "close" && ctx.item_id?.endsWith("-late-link-first")) {
+    const prefix = ctx.item_id.slice(0, -"first".length);
+    const id = prefix + "tag";
+    await update(id, { addTags: [`gh-project:acme/5#${Buffer.from(id).toString("hex")}`] }, options);
+    await update(prefix + "claimant", { addTags: [`gh-project:acme/5#${Buffer.from(prefix + "collision").toString("hex")}`] }, options);
+    await mutateItem({ pmRoot, settings: await readSettings(pmRoot), id: prefix + "issue", op: "update", author: "fixture",
+      mutate(document) {
+        document.metadata.github_url = "https://github.com/acme/widgets/issues/59";
+        return { changedFields: ["github_url"] };
+      } });
+    return;
+  }
+  if (ctx.op === "update:history:auto_create" && ctx.path.endsWith("-history-race-timed.jsonl")) {
+    const prefix = basename(ctx.path, "timed.jsonl");
+    await reopen(prefix + "peer", "Prerequisite reopened during history creation", {}, options);
+    return;
+  }
+  if (ctx.op === "lock:create" && ctx.path.endsWith("-prerequisite-new-blocker.lock")) {
+    const prefix = basename(ctx.path, "blocker.lock");
+    const dependent = prefix + "dependent";
+    if (existsSync(join(dirname(ctx.path), dependent + ".lock"))) {
+      await mutateItem({ pmRoot, settings: await readSettings(pmRoot), id: prefix + "peer", op: "update", author: "fixture",
+        mutate(document) {
+          document.metadata.dependencies = [{ id: dependent, kind: "blocks" }];
+          return { changedFields: ["dependencies"] };
+        } });
+    }
+    return;
+  }
   if (ctx.op === "close" && ctx.item_id?.endsWith("-terminal-first")) {
     const prefix = ctx.item_id.slice(0, -"first".length);
     await reopen(prefix + "peer", "Native prerequisite reopened", {}, options);

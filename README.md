@@ -825,7 +825,7 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull rechecks whether each dependent's prerequisites are terminal before allowing that write. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows.
+- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull checks each dependent's current board links and holds the confirmed prerequisites' native item locks through the dependent write. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
@@ -845,6 +845,8 @@ For a tracker with items and no history directory, the `history-missing-stream-p
 ```bash
 pm config project set history-missing-stream-policy --policy auto_create
 ```
+
+For automatic unblocking, missing history creation and its native write hooks finish before pull makes its final terminal-prerequisite check.
 
 The history check detects native stream replacements, truncation, and changes to guarded fields in appended events. It assumes that an existing stream grows by append. An in-place rewrite that changes earlier bytes and grows the same file can escape this check.
 
