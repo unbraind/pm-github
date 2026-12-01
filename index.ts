@@ -7090,7 +7090,7 @@ interface ProjectPullSnapshot {
 interface ProjectPullRun {
   snapshots: ReadonlyMap<string, ProjectPullSnapshot>;
   plannedItems: readonly PmItem[];
-  preservesBoardStatus(item: PmItem, nextStatus: string): boolean;
+  boardStatusRefusal(item: PmItem, nextStatus: string): string | undefined;
 }
 
 const STALE_PULL_STATUS = "Tracker Status changed after planning. Build a fresh Projects sync plan.";
@@ -7154,8 +7154,9 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
       if (snapshot.fulfilled && canonicalGithubStatus(after.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses)) {
         throw new CommandError("Automatic unblocking would undo a Status already pulled from the board.");
       }
-      if (!snapshot.row && run.preservesBoardStatus(snapshot.item, after.status)) {
-        throw new CommandError("Automatic unblocking would change a Status that already matches the board.");
+      if (!snapshot.row) {
+        const refusal = run.boardStatusRefusal(snapshot.item, after.status);
+        if (refusal) throw new CommandError(refusal);
       }
       assertProjectPullBlockersTerminal(before, peers, run.plannedItems, statuses);
       approved.add(id);
@@ -7328,6 +7329,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   let pushed = 0;
   let pushFailed = 0;
+  const pushedStatusItems = new Set<string>();
   if (applyPush && pushPlan) {
     for (const e of pushActionable) {
       if (prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)) {
@@ -7336,6 +7338,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       const r = await applyPushEntry(e, meta, ref, pmById, ctx.pm_root, token, projectItems);
       if (r.error && !r.changed) { console.error(`  push ${e.pmId} "${e.title}": ${r.error}`); pushFailed++; continue; }
       if (r.error) console.error(`  push ${e.pmId}: ${r.error}`);
+      if (e.targetOptionId) pushedStatusItems.add(e.pmId);
       pushed++;
     }
   }
@@ -7352,12 +7355,16 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     }
     const pullRun: ProjectPullRun = {
       snapshots, plannedItems: allPm,
-      preservesBoardStatus(item, nextStatus) {
-        // The planner omits aligned rows. Test the proposed native Status
+      boardStatusRefusal(item, nextStatus) {
+        if (pushedStatusItems.has(item.id!)) return "Automatic unblocking would undo a Status just pushed to the board.";
+        // The planner omits aligned and unmapped rows. Test the proposed native Status
         // against the same board, mapping and ownership snapshot.
-        const [projected] = buildProjectPullPlan([{ ...item, status: nextStatus }],
-          ref, projectItems, statusMap, workspace.statuses, allPm).entries;
-        return projected?.toStatus === canonicalGithubStatus(item.status, workspace.statuses);
+        const { entries: [projected], statusSkipped } = buildProjectPullPlan([{ ...item, status: nextStatus }],
+          ref, projectItems, statusMap, workspace.statuses, allPm);
+        if (statusSkipped.length) return "Automatic unblocking requires a mapping for this linked board Status.";
+        if (projected?.toStatus === canonicalGithubStatus(item.status, workspace.statuses)) {
+          return "Automatic unblocking would change a Status that already matches the board.";
+        }
       },
     };
     for (const e of rows) {
