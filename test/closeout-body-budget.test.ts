@@ -146,6 +146,10 @@ test("closeout body budget refuses malformed receipts and a changed staged revie
   const good = held(f.id, escapedReason);
   for (const invalid of [{ plan: [{ ...good, candidates: { first: 42 } }] }, {
     plan: [good], checks: [{ pr: 43, code: "incomplete_merge", rule: "unavailable", reason: null }],
+  }, {
+    // A dependent hold is valid only while it carries its blocker evidence; a review
+    // row with neither candidates nor missing evidence loses every recoverable fact.
+    plan: [{ item: f.id, pr: 42, action: "needs_review", code: "needs_review", reason: "Unattributable hold" }],
   }]) {
     writeFileSync(f.env.CLOSEOUT_RECEIPT!, JSON.stringify({ command: "github closeout", dry_run: false, failed: 0, closed: 0, ...invalid }));
     const malformed = await f.run(["Close delivered tracker items"]);
@@ -163,6 +167,24 @@ test("closeout body budget refuses malformed receipts and a changed staged revie
   assert.match(changed.out, /staged closeout review report differs/);
   unpublished(f.git);
   assert.ok(!existsSync(f.env.PR_STATE!));
+}));
+
+test("closeout publishes dependent holds that carry blocker evidence without candidates", async () => fixture(async f => {
+  // The automatic unblock decision emits a needs_review row whose evidence is the blocker
+  // itself: no delivery candidates, only missing_evidence. The receipt validation accepts
+  // that evidence-bearing shape and the review report keeps the hold visible.
+  const hold: CloseoutRow = { item: f.id, pr: 42, action: "needs_review", code: "needs_review",
+    reason: "The dependent changed while its blocker closed",
+    missing_evidence: [{ pr: 42, code: "needs_review", reason: "The dependent changed while its blocker closed" }] };
+  replay(f, [hold]);
+  const published = await f.run([...setup, ...finish]);
+  assert.equal(published.code, 0, published.out);
+  const review = JSON.parse(f.git("show", "HEAD:" + reviewPath)) as { needs_review: CloseoutRow[] };
+  assert.deepEqual(review.needs_review, [{ item: hold.item, action: "needs_review", reason: hold.reason, missing_evidence: hold.missing_evidence }]);
+  const body = readFileSync(f.env.PR_BODY!, "utf8");
+  assert.match(body, /needs_review 1/);
+  assert.match(body, /Automatic merge is disabled/);
+  assert.ok(Buffer.byteLength(body) < 65536);
 }));
 
 test("closeout body budget refuses private evidence that only appears in the overflow plan", async () => fixture(async f => {

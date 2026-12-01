@@ -254,15 +254,20 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       assert.match(row.reason, /Automatic unblock refused/);
       assert.equal(row.candidates, undefined);
       const workflow = readFileSync(new URL("../.github/workflows/pm-github-closeout.yml", import.meta.url), "utf8");
-      const start = workflow.indexOf('          review_file="${PM_SYNC_TRACKER}/closeout-review.json"');
-      const end = workflow.indexOf("          printf 'CLOSEOUT_REVIEW=", start);
-      assert.ok(start >= 0 && end > start);
+      // The closeout workflow projects the review report in one self-contained jq
+      // invocation before the privacy gate and report reservation take over, so run
+      // exactly that projection against the compact receipt.
+      const distinct = workflow.indexOf("def distinct_decisions:");
+      const start = workflow.lastIndexOf("jq '", distinct);
+      const redirect = '> "${RUNNER_TEMP}/pm-github-closeout-review.json"';
+      const end = workflow.indexOf(redirect, distinct) + redirect.length;
+      assert.ok(distinct >= 0 && start >= 0 && end > start);
       writeFileSync(join(root, "pm-github-closeout.json"), JSON.stringify(compact));
       const published = spawnSync("bash", ["-ec", workflow.slice(start, end)], {
-        encoding: "utf8", env: { ...process.env, RUNNER_TEMP: root, PM_SYNC_TRACKER: root },
+        encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root, PM_SYNC_TRACKER: root },
       });
       assert.equal(published.status, 0, published.stderr);
-      const artifact = JSON.parse(readFileSync(join(root, "closeout-review.json"), "utf8"));
+      const artifact = JSON.parse(readFileSync(join(root, "pm-github-closeout-review.json"), "utf8"));
       assert.deepEqual(artifact, { needs_review: [], refused: [{
         item: dependent, action: "refuse", pr: triggerPr, reason: row.reason,
         missing_evidence: [{ pr: triggerPr, code: "github_import_owner_conflict", reason: row.reason }],

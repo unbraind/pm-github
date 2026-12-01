@@ -852,6 +852,8 @@ jobs:
             exit 1
           fi
           # Require a single complete closeout receipt before projecting public evidence.
+          # A dependent-hold row carries its blocker evidence in missing_evidence without
+          # delivery candidates, so candidate-less review rows are valid only with evidence.
           if ! jq -se '
             def number_id: type == "number" and . >= 1 and floor == .;
             length == 1 and (.[0] | .command == "github closeout" and .dry_run == false and .failed == 0
@@ -862,7 +864,7 @@ jobs:
                 (.item | type == "string") and (.pr | number_id) and (.code | type == "string")
                 and (.reason | type == "string")
                 and (.action == "close" or .action == "skip" or .action == "needs_review" or .action == "refuse")
-                and (if has("candidates") then (.candidates | type == "array" and all(.[]; number_id)) else .action != "needs_review" end)
+                and (if has("candidates") then (.candidates | type == "array" and all(.[]; number_id)) else .action != "needs_review" or has("missing_evidence") end)
                 and (if has("missing_evidence") then (.missing_evidence | type == "array" and all(.[];
                   (.pr | number_id) and (.code | type == "string") and (.reason | type == "string"))) else true end))))
           ' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null 2>&1; then
@@ -893,7 +895,9 @@ jobs:
                   + (if .candidates then {candidates} else {} end)
                   + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions) as $refused
               | {needs_review: ([.plan[] | select(.action == "needs_review")
-                  | {item, action, candidates, reason} + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions)}
+                  | {item, action, reason}
+                    + (if .candidates then {candidates} else {} end)
+                    + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions)}
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
             ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
             gate_closeout_text "${RUNNER_TEMP}/pm-github-closeout-review.json" closeout-review.json
