@@ -4349,7 +4349,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
             throw new CommandError(`pm github gate: 1 planned write(s) failed during preflight. ${error.message}`);
           }
         }
-        // Without workflow policy, native annotation writes are attempted once on apply.
+        // A staged append still calls project guards. Policy-free apply attempts annotations once in the retryable live phase.
         if (validateWorkflowPolicy && entry.syncAnnotations) {
           const receipt = await syncEntryComments(root, entry, id!, true);
           failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
