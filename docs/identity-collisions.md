@@ -32,7 +32,7 @@ native declaration at the start of the description (`GitHub issue <url>` or
 `github_link_only`. Proven importer IDs also claim their hash-verified source issue. GitHub URL case and issue/pull URL
 forms normalize to one identity. Other external references remain opaque and
 case-sensitive: this command does not reinterpret Jira or Linear identifiers.
-Free-form `gh:owner/repo#N` tags and URLs elsewhere in prose are `mention` edges and never establish ownership. Tags never constrain explicit provenance or become claim edges. Accepted API URL mentions such as `https://api.github.com/repos/o/r/issues/7` group with `gh:o/r#7`; API URLs remain mentions, rather than structured ownership fields.
+Free-form `gh:owner/repo#N` tags and URLs elsewhere in prose are `mention` edges and never establish ownership. Tags never constrain explicit provenance or become claim edges. Accepted API URL mentions such as `https://api.github.com/repos/o/r/issues/7` group with `gh:o/r#7`; API URLs remain mentions, rather than structured ownership fields. Identity parsing rejects raw controls, backslashes, and traversal segments in the authority and path before URL normalization. Dot text in query or fragment data is allowed.
 A copied example containing a Linear label and an issue URL remains a local
 item with a mention. Structured Linear/Jira/ADO id/key/URL fields record real
 provider evidence. A provider item with `github_link_only: true` retains

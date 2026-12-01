@@ -1,6 +1,7 @@
 /** Recovery publication failures use native filesystem faults and real SDK trackers. */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { syncBuiltinESMExports } from "node:module";
 import fs, { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
@@ -151,7 +152,8 @@ for (const body of ["", "{", "null", "[]", "{}", '{"transactionId":"github-impor
   assert.equal(existsSync(file), false);
 }));
 
-test("a visible plan survives a flush failure after a peer starts replaying it", async () => tracker(async root => {
+/** Capture the validated native plan without permitting its first publication. */
+async function capturePlan(root: string) {
   let original: { file: string; bytes: string } | undefined;
   await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
     onPlanStaged: ({ file, staged }) => {
@@ -160,7 +162,11 @@ test("a visible plan survives a flush failure after a peer starts replaying it",
     },
   }), { code: "github_import_plan_write_failed" });
   assert.ok(original);
-  const { file, bytes } = original;
+  return original;
+}
+
+test("a visible plan survives a flush failure after a peer starts replaying it", async () => tracker(async root => {
+  const { file, bytes } = await capturePlan(root);
   const flushError = new Error("Injected directory flush failure");
   await assert.rejects(writeGithubStateAtomic(file, bytes, {
     exclusive: true,
@@ -199,4 +205,82 @@ test("comment-sync can release a live lease after a directory flush fails", {
     assert.equal(retry.status, "acquired");
     retry.lock.release();
   } finally { if (directory) fs.chmodSync(directory, 0o700); }
+}));
+
+
+test("every retained plan is durable before a peer starts its SDK journal", { skip: process.platform === "win32" }, async () => tracker(async root => {
+  const { file, bytes } = await capturePlan(root);
+  const directories = [dirname(file), join(root, "transactions"), root];
+  const flushed = new Set<string>();
+  let durableAtJournal: string[] | undefined;
+  const open = fs.promises.open;
+  const flushError = new Error("Publisher interrupted before its directory flush");
+  await assert.rejects(writeGithubStateAtomic(file, bytes, {
+    exclusive: true,
+    syncDirectory: async () => {
+      // The publisher has linked its plan without flushing the directory.
+      // Watch the peer's real directory fsync calls before it starts a journal.
+      fs.promises.open = async (target, flags, mode) => {
+        const handle = await open(target, flags, mode);
+        if (typeof target === "string" && directories.includes(target)) {
+          const sync = handle.sync.bind(handle);
+          handle.sync = async () => { await sync(); flushed.add(target); };
+        }
+        return handle;
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
+          onTransition: ({ transition }) => {
+            durableAtJournal ??= [...flushed];
+            if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Peer interrupted after applying one step");
+          },
+        }), /interrupted/);
+        assert.equal((await listUnfinishedGithubImports(root))[0]?.status, "applying");
+      } finally {
+        Object.assign(fs.promises, { open });
+        syncBuiltinESMExports();
+      }
+      throw flushError;
+    },
+  }), error => error === flushError);
+
+  // Model power loss where unflushed plan entries disappear but the SDK journal survives.
+  if (!directories.every(directory => durableAtJournal?.includes(directory))) rmSync(file);
+  await importGithubAtomic(root, "fixture/repo", [entry()]);
+  assert.deepEqual(durableAtJournal, directories);
+  assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
+}));
+
+
+test("a replay directory sync failure leaves the existing journal and item history intact", {
+  skip: process.platform === "win32",
+}, async () => tracker(async root => {
+  await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
+    onTransition: ({ transition }) => {
+      if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Interrupt to retain the plan");
+    },
+  }), /interrupted/);
+  const [journal] = await listUnfinishedGithubImports(root);
+  assert.equal(journal?.status, "applying");
+  const directory = join(root, "transactions", "pm-github");
+  const file = join(directory, `${journal.transactionId}.json`);
+  const journalFile = join(root, "transactions", "sdk", `${journal.transactionId}.json`);
+  const before = [nativeBytes(root), readFileSync(file, "utf8"), readFileSync(journalFile, "utf8")];
+  const open = fs.promises.open;
+  fs.promises.open = (target, flags, mode) => {
+    if (target === directory) return Promise.reject(Object.assign(new Error("Cannot flush retained plan directory"), { code: "EIO" }));
+    return open(target, flags, mode);
+  };
+  syncBuiltinESMExports();
+  try { await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()]), /Cannot flush retained plan directory/); }
+  finally {
+    Object.assign(fs.promises, { open });
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([nativeBytes(root), readFileSync(file, "utf8"), readFileSync(journalFile, "utf8")], before);
+  await importGithubAtomic(root, "fixture/repo", [entry()]);
+  assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
 }));

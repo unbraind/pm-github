@@ -34,6 +34,20 @@ export async function syncGithubStatePath(target: string, directory: boolean, pl
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
+/** Fence a retained import plan's directory entry before opening or resuming an SDK journal. */
+export async function syncGithubImportPlanDirectory(pmRoot: string): Promise<void> {
+  const transactions = join(pmRoot, "transactions");
+  try { await syncGithubStatePath(join(transactions, "pm-github"), true); }
+  catch (error: unknown) {
+    // The ownership guard also runs for non-transactional writes.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  // Another process may have created both directories without flushing their parents.
+  await syncGithubStatePath(transactions, true);
+  await syncGithubStatePath(pmRoot, true);
+}
+
 /** Remove the staging name before flushing that removal and any newly created ancestors. */
 async function finishGithubState(staged: string, created: string | undefined, platform: NodeJS.Platform,
   syncDirectory: GithubStateWriteOptions["syncDirectory"]): Promise<void> {

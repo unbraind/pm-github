@@ -9,6 +9,7 @@ import {
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
 import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem } from "./import-fidelity.ts";
 import { readGithubWorkspace } from "./workspace.ts";
+import { syncGithubImportPlanDirectory } from "./durable-state.ts";
 import type { PmItem } from "./index.ts";
 
 const OWNER_REMEDY = "Restore the intended GitHub provenance only if this item belongs to that issue; otherwise use a different configured ID prefix or tracker. Keep the existing item and history. Reference tags do not grant ownership.";
@@ -295,21 +296,26 @@ export async function readGithubImportOwner(pmRoot: string, target: GithubOwnedT
 const ownershipLeaseScope = new AsyncLocalStorage<ReadonlyMap<string, { active: boolean }>>();
 
 /** Serialize the tracker ownership namespace before SDK workspace/item locks; nested writes reuse the lease while it is held. */
-export async function withGithubOwnershipLock<T>(pmRoot: string, run: () => Promise<T>): Promise<T> {
+export async function withGithubOwnershipLock<T>(pmRoot: string, run: (root: string) => Promise<T>): Promise<T> {
   const { pmRoot: root, settings } = await readGithubWorkspace(pmRoot);
   const active = ownershipLeaseScope.getStore();
-  if (active?.get(root)?.active) return run();
+  if (active?.get(root)?.active) return run(root);
   const lease = await acquireLockLease(root, "github-ownership", settings.locks.ttl_seconds, "pm-github:ownership", false, false, settings.locks.wait_ms);
   const held = { active: true };
   const scope = new Map([...(active ?? [])].filter(([, marker]) => marker.active));
   scope.set(root, held);
-  try { return await lease.fence(() => ownershipLeaseScope.run(scope, run)); }
+  try { return await lease.fence(() => ownershipLeaseScope.run(scope, () => run(root))); }
   finally { held.active = false; await lease.release(); }
 }
 
 /** Coordinate all ownership-changing paths before entering their native mutation guards. */
 export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
-  return withGithubOwnershipLock(pmRoot, () => withGithubImportOwnersUnderLease(pmRoot, targets, run, work));
+  return withGithubOwnershipLock(pmRoot, async root => {
+    // A peer may have linked a complete plan without flushing its directory.
+    // Finish that persistence before any guarded SDK journal can start.
+    await syncGithubImportPlanDirectory(root);
+    return withGithubImportOwnersUnderLease(root, targets, run, work);
+  });
 }
 
 /** Infer the mutation callback from the public SDK so the declared minimum remains supported. */

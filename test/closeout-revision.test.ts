@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { create, get, update, close, comments, docs, deleteItem, mutateItem, readSettings, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionServices, runWithReproducibleProcessEnvironment, PmCliError } from "@unbrained/pm-cli/sdk";
-import { runCloseout, compactCloseoutReport, type CloseoutApi, type CloseoutObserver } from "../closeout.ts";
+import { checkCloseoutHead, runCloseout, compactCloseoutReport, type CloseoutApi, type CloseoutObserver } from "../closeout.ts";
 
 const repo = "fixture/project";
 const prUrl = (number: number) => `https://github.com/${repo}/pull/${number}`;
@@ -14,7 +14,7 @@ const boundaries = ["snapshot", ...[1, 2].flatMap(n => ["pull", "protection", "r
 const edits = ["retag", "criteria", "second_claim", "peer_close", "comment", "links"] as const;
 
 /** Initialize one non-git tracker and inject edits at an observed real operation boundary. */
-async function interleave(boundary: string, edit: typeof edits[number], twice = false, extraItems = false) {
+async function interleave(boundary: string, edit: typeof edits[number] | "withdrawn", twice = false, extraItems = false) {
   const root = mkdtempSync(join(tmpdir(), "closeout-revision-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -41,6 +41,7 @@ async function interleave(boundary: string, edit: typeof edits[number], twice = 
       else if (edit === "comment") await comments(item.id, { add: "Peer annotation", author: "peer" }, sdk);
       else if (edit === "links") await docs(item.id, { add: ["README.md"], author: "peer" }, sdk);
       else await update(item.id, edit === "retag" ? { tags: `delivery-pr:${prUrl(2)}` }
+        : edit === "withdrawn" ? { tags: "fixture-withdrawn" }
         : edit === "second_claim" ? { addTags: [`delivery-pr:${prUrl(2)}`] }
         : { acceptanceCriteria: `Peer criteria ${injected}` }, sdk);
     };
@@ -69,7 +70,7 @@ async function interleave(boundary: string, edit: typeof edits[number], twice = 
         : endpoint.includes("/check-runs") ? "checks" : "statuses";
       if (kind === "pull") currentPr = number;
       const head = currentPr.toString().repeat(40);
-      const value = kind === "pull" ? { number, body: `Closes ${item.id}${extraItems ? `\nCloses ${others[0]}` : ""}`, merged: true, commits: 0,
+      const value = kind === "pull" ? { number, body: edit === "withdrawn" && injected ? "" : `Closes ${item.id}${extraItems ? `\nCloses ${others[0]}` : ""}`, merged: true, commits: 0,
         merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: prUrl(number),
         head: { sha: head }, base: { ref: "main", repo: { full_name: repo } } }
         : kind === "protection" ? { contexts: ["CI"], checks: [] }
@@ -95,6 +96,11 @@ async function interleave(boundary: string, edit: typeof edits[number], twice = 
       assert.equal(report.closed, 0);
       assert.equal(final.close_reason, "Peer closure");
       assert.ok(report.plan.every(row => row.code === "already_terminal"));
+    } else if (edit === "withdrawn") {
+      assert.equal(report.closed, 0);
+      assert.equal(final.status, "in_progress");
+      assert.deepEqual(report.plan.map(row => ({ action: row.action, candidates: row.candidates })), [{ action: "needs_review", candidates: [1] }]);
+      assert.match(report.plan[0]!.reason, /fresh selection found no delivery evidence/);
     } else if (edit === "second_claim" || twice) {
       assert.equal(report.closed, 0);
       assert.equal(final.status, "in_progress");
@@ -121,6 +127,10 @@ for (const boundary of boundaries) for (const edit of edits) {
 }
 test("revision-bound closeout holds a second concurrent change after one re-selection", async () => { await interleave("before_close", "criteria", true); });
 
+test("revision-bound closeout holds when direct delivery evidence disappears on retry", async () => {
+  await interleave("before_close", "withdrawn");
+});
+
 test("revision-bound closeout retries only its item and isolates its guard from other writes", async () => {
   await interleave("1:pull", "retag", false, true);
 });
@@ -140,7 +150,7 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "handled" | "foreign" | "foreign_race") {
+async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -162,34 +172,54 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
     if (mode === "foreign") await attachForeignOwner();
     const files = [getItemPath(root, "Issue", dependent), getHistoryPath(root, dependent)];
     let before = files.map(file => readFileSync(file, "utf8"));
+    const separatePr = mode === "retry_separate_pr";
+    const revisionThenForeign = mode === "revision_then_foreign";
+    const separatelyAuthorized = mode === "handled" || mode === "retry_handled" || separatePr;
+    const retryBlocker = mode === "retry_changed" || mode === "retry_handled" || separatePr;
     let locks = 0;
     let attempts = 0;
     const api: CloseoutApi = { base: "https://api.github.com", next: () => undefined, get: async endpoint => {
       const head = "a".repeat(40);
-      const value = endpoint.includes("/commits?") ? [] : endpoint.includes("/pulls/") ? { number: 1,
-        body: `Closes https://github.com/${repo}/blob/main/.agents/pm/issues/${blocker}.toon${(mode === "handled" || mode === "foreign_race") ? `\nCloses https://github.com/${repo}/blob/main/.agents/pm/issues/${dependent}.toon` : ""}`, merged: true, commits: 0,
-        merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: prUrl(1),
+      const number = Number(/\/pulls\/(\d+)/.exec(endpoint)?.[1]);
+      const link = (id: string) => `Closes https://github.com/${repo}/blob/main/.agents/pm/issues/${id}.toon`;
+      const body = number === 2 ? link(revisionThenForeign ? other : dependent) : [link(blocker), ...(!separatePr && (separatelyAuthorized || mode === "foreign_race") ? [link(dependent)] : [])].join("\n");
+      const value = endpoint.includes("/commits?") ? [] : endpoint.includes("/pulls/") ? { number,
+        body, merged: true, commits: 0,
+        merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: prUrl(number),
         head: { sha: head }, base: { ref: "main", repo: { full_name: repo } } }
         : endpoint.includes("/protection/") ? { contexts: ["CI"], checks: [] }
         : endpoint.includes("/check-runs") ? { total_count: 1, check_runs: [{ name: "CI", head_sha: head, status: "completed", conclusion: "success", app: { id: 7 } }] } : [];
       return { body: JSON.stringify(value) };
     } };
-    const report = await runCloseout(root, repo, { pr: "1", apply: true }, api, async point => {
+    const report = await runCloseout(root, repo, { pr: separatePr || revisionThenForeign ? ["1", "2"] : ["1"], apply: true }, api, async point => {
       if (point === "selection" && mode === "foreign_race") {
         await attachForeignOwner();
         before = files.map(file => readFileSync(file, "utf8"));
       }
-      if (point === "before_close" && ++attempts === 1 && mode === "retry_changed") await update(blocker, { title: "Peer edit before lock" }, sdk);
+      if (point === "before_close") {
+        attempts++;
+        if (attempts === 1 && retryBlocker) await update(blocker, { title: "Peer edit before lock" }, sdk);
+        if (attempts === 2 && revisionThenForeign) {
+          await attachForeignOwner();
+          before = files.map(file => readFileSync(file, "utf8"));
+        }
+      }
       if (point !== "locked") return;
       locks++;
-      if ((mode === "changed" || mode === "handled") && locks === 1 || mode === "retry_changed" && locks === 2) {
+      if ((mode === "changed" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && locks === 2) {
         await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, { blockedBy: other }, sdk));
       }
     });
     const item = (await get(dependent, { depth: "full" }, sdk)).item;
     assert.equal(report.failed, 0);
-    assert.equal(report.closed, mode === "handled" ? 2 : 1);
-    assert.equal(item.status, mode === "stable" ? "open" : mode === "handled" ? "closed" : "blocked");
+    assert.equal(report.closed, separatelyAuthorized || revisionThenForeign ? 2 : 1);
+    assert.equal(item.status, mode === "stable" ? "open" : separatelyAuthorized ? "closed" : "blocked");
+    if (separatelyAuthorized) {
+      const decisions = report.plan.filter(row => row.item === dependent);
+      assert.deepEqual(decisions.map(row => [row.action, row.pr]), [["close", separatePr ? 2 : 1]]);
+      const audit = readFileSync(files[1]!, "utf8").trim().split("\n").map(line => JSON.parse(line) as { op: string; author: string });
+      assert.equal(audit.filter(event => event.op === "close" && event.author === "pm-github").length, 1);
+    }
     if (mode === "changed" || mode === "retry_changed") {
       assert.equal(item.blocked_by, other);
       const held = report.plan.find(row => row.item === dependent)!;
@@ -198,14 +228,15 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       assert.equal(held.candidates, undefined);
       assert.deepEqual(held.missing_evidence, [{ pr: 1, code: "needs_review", reason: held.reason }]);
     }
-    if (mode === "foreign" || mode === "foreign_race") {
+    if (mode === "foreign" || mode === "foreign_race" || revisionThenForeign) {
+      const triggerPr = revisionThenForeign ? 2 : 1;
       const compact = compactCloseoutReport(report);
       const rows = compact.plan.filter(entry => entry.item === dependent);
       assert.equal(rows.length, 1, "the dependent has one authoritative decision");
       const row = rows[0];
       assert.equal(row?.code, "github_import_owner_conflict");
       assert.equal(row?.action, "refuse");
-      assert.equal(row?.pr, 1);
+      assert.equal(row?.pr, triggerPr);
       assert.match(row.reason, /Automatic unblock refused/);
       assert.equal(row.candidates, undefined);
       const workflow = readFileSync(new URL("../.github/workflows/pm-github-closeout.yml", import.meta.url), "utf8");
@@ -219,8 +250,8 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       assert.equal(published.status, 0, published.stderr);
       const artifact = JSON.parse(readFileSync(join(root, "closeout-review.json"), "utf8"));
       assert.deepEqual(artifact, { needs_review: [], refused: [{
-        item: dependent, action: "refuse", pr: 1, reason: row.reason,
-        missing_evidence: [{ pr: 1, code: "github_import_owner_conflict", reason: row.reason }],
+        item: dependent, action: "refuse", pr: triggerPr, reason: row.reason,
+        missing_evidence: [{ pr: triggerPr, code: "github_import_owner_conflict", reason: row.reason }],
       }] });
       assert.deepEqual(files.map(file => readFileSync(file, "utf8")), before);
     }
@@ -228,7 +259,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "changed", "retry_changed", "handled", "foreign", "foreign_race"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 
@@ -280,5 +311,35 @@ test("closeout binds acceptance history to the same authoritative document revis
     releasePeer();
     await peer;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("closeout verifies the raw evidence page endpoint before URL normalization", async () => {
+  const base = "https://api.github.com";
+  const head = "a".repeat(40);
+  const path = `/repos/${repo}/commits/${head}`;
+  const clean = `${base}${path}/check-runs?page=2`;
+  const pr = { number: 1, body: null, html_url: prUrl(1), merged: true, commits: 0,
+    merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40),
+    head: { sha: head }, base: { ref: "main", repo: { full_name: repo } } };
+  const links = [
+    { url: `${base}${path}/check-runs/.\t./check-runs?page=2`, accepted: false },
+    { url: clean.replace("github", "git\thub"), accepted: false },
+    { url: clean.replace("/check-runs", "/%2e/check-runs"), accepted: false },
+    { url: clean + "&cursor=/../x#value/%2e%2e/y", accepted: true },
+  ];
+  for (const { url, accepted } of links) {
+    let secondPage = false;
+    const api: CloseoutApi = { base, next: link => link, get: async endpoint => {
+      if (endpoint === url) {
+        secondPage = true;
+        return { body: JSON.stringify({ total_count: 1, check_runs: [{ name: "CI", head_sha: head, status: "completed", conclusion: "success", app: { id: 7 } }] }) };
+      }
+      if (endpoint.includes("/check-runs")) return { body: JSON.stringify({ total_count: 1, check_runs: [] }), linkHeader: url };
+      return { body: endpoint.includes("/protection/") ? JSON.stringify({ contexts: ["CI"], checks: [] }) : "[]" };
+    } };
+    const gate = await checkCloseoutHead(api, repo, pr);
+    assert.equal(gate.code, accepted ? "head_checks_passed" : "head_evidence_unavailable", JSON.stringify(url));
+    assert.equal(secondPage, accepted);
   }
 });

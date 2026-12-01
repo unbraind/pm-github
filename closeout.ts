@@ -1,5 +1,5 @@
 import { redactWorkflowFailure } from "./workflow-diagnostic.ts";
-import { parseGithubUrl, parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
+import { githubUrlHasUnsafePath, parseGithubUrl, parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
 import { readGithubWorkspace, githubStatusIsTerminal } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { GithubIdentityConflictError, normalizeImportValue } from "./import-fidelity.ts";
@@ -155,6 +155,7 @@ async function pages(api: CloseoutApi, endpoint: string, checks = false, done?: 
   let total: number | undefined;
   let numericPath: string | undefined;
   while (next) {
+    if (githubUrlHasUnsafePath(next)) throw new CloseoutReadError(`Unverifiable GitHub pagination for GET ${initial.pathname}; next-page URL contains an invalid authority or path.`);
     const url = new URL(next);
     if (url.origin !== initial.origin || seen.has(next)) throw new CloseoutReadError(`Unverifiable GitHub pagination for GET ${initial.pathname}; retry with a same-repository next-page link.`);
     if (url.pathname !== initial.pathname && url.pathname !== numericPath) {
@@ -548,13 +549,19 @@ function reportItemDecision(rows: CloseoutRow[], decision: ItemDecision): void {
 /** Deterministic scheduling observer; it never replaces SDK reads or writes. */
 export type CloseoutObserver = (boundary: "listed" | "snapshot" | "history" | "selection" | "before_close" | "locked") => Promise<void>;
 
+/** Deferred SDK side effects remain separate from the direct item selected by a retry. */
+interface CloseoutUnblockResults {
+  revisions: Map<string, { pr: number; recheck: boolean }>;
+  refusals: Map<string, CloseoutRow>;
+}
+
 /** Plan selected PRs and apply only decisions whose exact item snapshot still matches. */
 export function runCloseout(pmRoot: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, observer?: CloseoutObserver) {
-  return closeoutAttempt(pmRoot, repo, options, api, true, observer);
+  return closeoutAttempt(pmRoot, repo, options, api, { revisions: new Map(), refusals: new Map() }, observer);
 }
 
 /** Re-select a conflicted item once; each attempt installs a lock-scoped SDK precondition. */
-async function closeoutAttempt(pmPath: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, retry: boolean, observer?: CloseoutObserver, onlyItem?: string): Promise<{
+async function closeoutAttempt(pmPath: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, unblocks: CloseoutUnblockResults, observer?: CloseoutObserver, onlyItem?: string): Promise<{
   command: string; repo: string; dry_run: boolean; plan: CloseoutRow[]; checks: CheckGate[]; closed: number; failed: number;
 }> {
   if (!repo || !/^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(repo)) throw new CloseoutUsageError("closeout requires --repo owner/repo or PM_GITHUB_REPO.");
@@ -737,29 +744,27 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   let closed = 0;
   let failed = 0;
   const handled = new Set<string>();
-  const dependentConflicts = new Map<string, number>();
-  const refusedUnblocks = new Map<string, CloseoutRow>();
+  const retry = onlyItem === undefined;
   /** Replace stale decisions with one fresh selection, retaining a reason when linkage disappeared. */
   async function reselect(id: string, pr: number, automaticUnblock = false): Promise<void> {
     handled.add(id);
-    const fresh = await closeoutAttempt(pmRoot, repo, options, api, false, observer, id);
+    const fresh = await closeoutAttempt(pmRoot, repo, options, api, unblocks, observer, id);
     checks.splice(0, checks.length, ...fresh.checks);
     const replacement = fresh.plan;
-    if (!replacement.some(row => row.item === id)) {
+    if (replacement.length === 0) {
       const reason = "Item revision changed; fresh selection found no delivery evidence. Hold for review.";
       replacement.push(automaticUnblock ? automaticUnblockDecision(id, pr, "needs_review", "needs_review", reason)
         : { item: id, pr, action: "needs_review", code: "needs_review", candidates: [pr], reason });
     }
-    const replaced = new Set(replacement.map(row => row.item));
-    for (const id of replaced) handled.add(id);
-    const retained = plan.filter(row => !replaced.has(row.item));
+    const retained = plan.filter(row => row.item !== id);
     plan.splice(0, plan.length, ...retained, ...replacement);
     closed += fresh.closed;
     failed += fresh.failed;
   }
   if (apply) {
     for (const entry of closures) {
-      if (entry.row.action !== "close" || handled.has(entry.row.item) || (onlyItem !== undefined && entry.row.item !== onlyItem)) continue;
+      if (entry.row.action !== "close" || unblocks.refusals.has(entry.row.item) || (!retry && entry.row.item !== onlyItem)) continue;
+      handled.add(entry.row.item);
       const refusedForClose = new Map<string, CloseoutRow>();
       try {
         await observer?.("before_close");
@@ -782,7 +787,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
                 throw error;
               }
               if (hashDocument(before) !== snapshots.get(id)) {
-                if (id !== entry.row.item) dependentConflicts.set(id, entry.row.pr);
+                if (id !== entry.row.item) unblocks.revisions.set(id, { pr: entry.row.pr, recheck: retry });
                 throw new PmCliError("Closeout item revision changed.", 1, { code: "closeout_revision_changed" });
               }
             }) }],
@@ -792,15 +797,11 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           }, { pmRoot, noExtensions: true });
         }));
         closed++;
-        handled.add(entry.row.item);
-        for (const [id, row] of refusedForClose) {
-          refusedUnblocks.set(id, row);
-          handled.add(id);
-        }
+        for (const [id, row] of refusedForClose) unblocks.refusals.set(id, row);
       } catch (error: unknown) {
         if (error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) {
-          entry.row.action = "skip"; entry.row.code = error.code; entry.row.reason = error.message;
-          handled.add(entry.row.item); continue;
+          Object.assign(entry.row, { action: "skip", code: error.code, reason: error.message });
+          continue;
         }
         if (error instanceof PmCliError && (error.code === "closeout_revision_changed"
           || (error.code === undefined && error.exitCode === EXIT_CODE.CONFLICT))) {
@@ -818,7 +819,6 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           const reason = closeoutFailureReason(error);
           reportItemDecision(plan.filter(row => row.item === entry.row.item && row.code !== "not_delivery"), { kind: "refused", reason,
             missing: [{ pr: entry.row.pr, code: "close_refused", reason }] });
-          handled.add(entry.row.item);
           continue;
         }
         failed++;
@@ -827,15 +827,18 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           missing: [{ pr: entry.row.pr, code: "close_failed", reason }] });
       }
     }
-    for (const [id, pr] of dependentConflicts) {
-      if (handled.has(id)) continue;
-      if (retry) await reselect(id, pr, true);
-      else plan.push(automaticUnblockDecision(id, pr, "needs_review", "needs_review",
-        "Dependent item revision changed during re-selection; automatic unblock held for review."));
+    if (retry) {
+      for (const [id, { pr, recheck }] of unblocks.revisions) {
+        if (handled.has(id) || unblocks.refusals.has(id)) continue;
+        if (recheck) await reselect(id, pr, true);
+        else plan.push(automaticUnblockDecision(id, pr, "needs_review", "needs_review",
+          "Dependent item revision changed during re-selection; automatic unblock held for review."));
+      }
     }
   }
-  const finalPlan = [...plan.filter(row => !refusedUnblocks.has(row.item) &&
-    (onlyItem === undefined || row.item === onlyItem || dependentConflicts.has(row.item))), ...refusedUnblocks.values()];
+  const finalPlan = retry
+    ? [...plan.filter(row => !unblocks.refusals.has(row.item)), ...unblocks.refusals.values()]
+    : plan.filter(row => row.item === onlyItem);
   return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, closed, failed };
 }
 

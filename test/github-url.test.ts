@@ -181,3 +181,23 @@ test("Only URL path dot segments affect GitHub identity", () => {
   }
   assert.equal(parseGithubIssueUrl("https://github.com/o/r/issues/8/..  "), undefined);
 });
+
+test("Raw URL control characters cannot hide GitHub path traversal or change identity", () => {
+  const controls = [9, 10, 13, ...Array.from({ length: 32 }, (_, code) => code).filter(code => ![9, 10, 13].includes(code)), 127];
+  for (const host of ["github.com/o/r/issues", "www.github.com/o/r/pull", "api.github.com/repos/o/r/issues"]) {
+    const prefix = `https://${host}`;
+    for (const code of controls) {
+      const control = String.fromCharCode(code);
+      const inputs = [
+        `${prefix}/8/.${control}./1`,
+        `${prefix}/8/%2${control}e%2e/1?view=all`,
+        `${prefix}/1${control}?view=all`,
+        `${prefix.replace("github", `git${control}hub`)}/1`,
+      ];
+      for (const input of inputs) assert.equal(parseGithubIssueUrl(input), undefined, JSON.stringify(input));
+    }
+    const clean = `${prefix}/1`;
+    assert.equal(parseGithubIssueUrl(` \t${clean}?query=/../x#value/%2e%2e/y\r\n`)?.key, "o/r#1");
+    assert.equal(parseGithubIssueUrl(clean + "?query=.\t./payload#.%2e/anchor")?.key, "o/r#1");
+  }
+});
