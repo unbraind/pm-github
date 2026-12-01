@@ -1,0 +1,44 @@
+id: pm-github-github-ee4d59c27b67-291
+title: Validate gated previews against workflow policy and align plain import finalization
+description: "GH issue #291: https://github.com/unbraind/pm-github/issues/291 · author @unbraind · created 2026-11-26T20:32:47Z · updated 2026-11-26T20:32:47Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
+created_at: "2026-11-26T20:32:47Z"
+updated_at: "2026-12-01T01:36:04.718Z"
+author: pm-github
+comments[9]{created_at,author,text}:
+  "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
+  "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
+  "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
+  "2026-11-30T23:42:12.268Z",codex-agent,"Behavioral reverts in a disposable package copy, one change at a time: removing atomic SDK staging and rebuilding made both JSON and TOON report success; removing plain batch preflight left live items after a later refusal and hid a comment-only policy refusal; restoring native close broke the operation-scoped plain source-lifetime test; restoring native reopen broke the operation-scoped atomic reopen test; removing fresh refresh staging hid its required-field refusal; removing isolated schema rebasing admitted an external schema location. Eight expected assertion failures across six reverts. The generated corpus compares preview to an independent real SDK apply; source lifecycle and local close remain separate operations."
+  "2026-11-30T23:49:39.219Z",codex-agent,"The linked pinned-SDK runner passed all 11 regression cases. Correction to the initial annotation experiment: the pinned SDK accepts the fixture's comment_add operation under that configured rule. The final comment-only test uses the real timestamp refusal with a valid control. A dependency-only repeat proves an actual workflow_policy_refused verdict from the native guarded update in both gated modes."
+  "2026-11-30T23:52:38.911Z",codex-agent,"The shared Git object store has seven existing identity findings across four commits outside the main ancestry, present before this branch committed any changes. The final privacy gate will also run in a single-branch clone containing exactly the candidate ancestry. Existing identities and repository policy are unchanged."
+  "2026-11-30T23:56:48.402Z",codex-agent,"Follow-up revert proofs: a valid pending annotation passes, while removal of plain staging now hides an invalid annotation timestamp; removal of native dependency policy propagation hides an actual update refusal; removing schema redirection lets SDK scaffolding reach the original external path. Configured existing external schema files are copied read-only and missing schema inputs are scaffolded exclusively in scratch."
+  "2026-12-01T01:33:58.893Z",codex-agent,"All 66 affected test files have run by name. The final history expectation checks both plain and atomic fresh mirrors for exactly create then import, with one source closure timestamp. The complete historical-fidelity file passed 57 of 57 on rerun, the timed parser file passed 8 of 8, and the workflow file passed 55 of 55. The packed mixed-import consumer is being retried with its original timeout. The policy tests also parse accepted plans in JSON and TOON for both import modes."
+  "2026-12-01T01:35:57.228Z",codex-agent,"Local gates: 1,811 distinct passing tests across 66 named affected files using the repository quick depth, with zero outstanding failures, cancellations or skips after reruns. The packed mixed-import Node/npm and Bun case passed within its original 600-second limit in 527.8 seconds. The linked pinned-SDK test command passed all 11 policy cases. Typecheck, build, test build, lint, docstrings (37 files and 344 declarations), duplication and identity inventory passed. The minimum SDK packed consumer passed. CI owns full coverage and release certification at unchanged thresholds."
+files[7]{path,scope}:
+  import-fidelity.ts,project
+  index.ts,project
+  refresh.ts,project
+  test/import-fidelity.test.ts,project
+  test/import-workflow-policy.test.ts,project
+  test/refresh.test.ts,project
+  test/typed-sentinel-normalization.test.ts,project
+tests[1]{command,path,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=1 test/import-workflow-policy.test.ts,test/import-workflow-policy.test.ts,project,900,codex-agent,"2026-11-30T23:31:05.967Z",local_mutation,fix/gated-preview-policy-validation
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-26T20:32:47Z"
+github_link_only: false
+github_number: 291
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-26T20:32:47Z"
+github_url: "https://github.com/unbraind/pm-github/issues/291"
+body: "## Observed behavior\n\nIn a fresh checkout of unbraind/pm-ops at `525b958`, install its locked dependencies with `npm ci`, then install `pm-github@2026.11.25` with `npx --no-install pm package install npm:pm-github@2026.11.25 --project`. The lockfile selects pm CLI 2026.11.24. Use an isolated checkout since apply can write tracker history.\n\n1. `npx --no-install pm github import unbraind/pm-ops --state all --atomic --gate --dry-run --with-comments` exited 0 and verified a 28-issue plan.\n2. The same command without `--dry-run` exited 1 with `Workflow policy refused import: completeness-issue (require_fields), fleet-closed-resolution (require_fields). Missing: repro_steps, expected_result, resolution.` The SDK reported compensation and retained its refusal audit.\n3. With both `require_fields` policies scoped to native lifecycle operations, the atomic import passed and the repeat wrote zero. In a fresh copy with that same policy, `npx --no-install pm github import unbraind/pm-ops --issue 128 --json` called native `close`, was refused by both rules, and left a newly created item open even though issue #128 was closed.\n\nThe atomic path stages a source lifecycle finalization recorded as `import`. The plain path calls `close` before source finalization. The gated dry run verified the plan and privacy checks without catching the workflow refusal the apply produced.\n\n## Expected behavior\n\n- Validate the exact ordered SDK mutations in the gated preview, including policy evaluation of finalization. Report a policy refusal before apply and without source tracker writes.\n- Give ordinary imports the same source lifecycle semantics as atomic imports, or reject the unsupported plan before creating an item. Preserve the repository's policy decisions and the source status and timestamps. Map structured fields only when the source supplies the required evidence.\n- Add real pinned-SDK tests for open and closed source items, operation-scoped and unscoped policies, first import and repeat, and JSON and TOON verdicts. A local incomplete close must still be refused.\n\n[Downstream report](https://github.com/unbraind/pm-ops/issues/329)"

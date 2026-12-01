@@ -622,7 +622,7 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
  * High-level create/update reserve native timestamps. This import adapter appends a real
  * before/after event instead of editing past history; retrying identical metadata is a no-op.
  * Cross-provider owners retain their creation/completion dates, content and release.
- * Plain imports restore a source assignee that a native close command clears.
+ * Source finalization retains the supplied GitHub assignee across lifecycle changes.
  */
 export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);

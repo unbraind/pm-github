@@ -63,6 +63,20 @@ function transport(nodes: Record<string, ReturnType<typeof node> | null>, errors
   };
 }
 
+test("refresh previews enforce import policy on the linked source transition", async () => tracker(async (_directory, pmRoot) => {
+  await createImportMirror({ title: "Existing mirror", type: "Task", tags: "gh:fixture/repo#1" }, { pmRoot });
+  const policy = { id: "closed-evidence", subject: { statuses: ["closed"], operations: ["import"] }, effect: "refuse",
+    rule: { kind: "require_fields", fields: ["resolution"] } };
+  writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [policy] }));
+  const before = snapshot(pmRoot);
+  await withMockGithub(transport({ i1: node(1, "CLOSED", "COMPLETED") }), async () => {
+    for (const atomic of [false, true]) {
+      await assert.rejects(runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }), /workflow_policy_refused.*resolution/);
+      assert.deepEqual(snapshot(pmRoot), before);
+    }
+  });
+}));
+
 test("refresh previews and backfills local citations even if source fields are unchanged", async () => tracker(async (_directory, pmRoot) => {
   const mirror = (await createImportMirror({ title: "Mirror", tags: "gh:fixture/repo#1" }, { pmRoot })).item;
   await withMockGithub(transport({ i1: node() }), async () => {
