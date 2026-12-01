@@ -10,6 +10,7 @@ import { decode } from "@toon-format/toon";
 import { close, create, get, getHistoryPath, init, listAllItemMetadata, mutateItem, readSettings, reopen, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update, writeSettings } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPullEntry, projectPullHistoryIds, projectPullTerminalPrerequisites, projectStatusEditedSince } from "../index.ts";
+import { withGithubItemConsistency } from "../import-ownership.ts";
 import { readGithubWorkspace } from "../workspace.ts";
 import { buildProjectPullPlan, projectItemTag } from "../projects.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
@@ -41,6 +42,7 @@ test("Projects pull documents the automatic write refusals and row counts", () =
   const readme = readFileSync(join(repository, "README.md"), "utf8");
   const pull = readme.split("\n").find(line => line.startsWith("- `--pull` (board → pm)"));
   assert.ok(pull);
+  assert.match(pull, /requires every prerequisite to have a terminal Status/);
   assert.match(pull, /no actionable pull row, pull refuses automatic unblocking/);
   for (const reason of ["the board Status option has no mapping", "the local Status already matches the board",
     "the same command just pushed that Status"]) {
@@ -566,6 +568,51 @@ test("Projects pull preserves strict missing history policy for automatic writes
   assert.equal((await get(dependent, {}, context)).item.status, "blocked");
   assert.equal(existsSync(file), false);
   assert.equal((await reopen(blocker, "The SDK refusal released its lock", {}, context)).item.status, "open");
+});
+
+test("Projects pull checks the current receipt for rows fulfilled by automatic unblocking", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-fulfilled-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const prefix = "fixture-fulfilled-";
+  const first = prefix + "first";
+  const rows = ["canceled", "cycled", "deleted", "moved", "stable"];
+  await create({ id: first, type: "Task", title: "Blocker", tags: projectItemTag(ref, first) }, context);
+  for (const row of [...rows, "ztrigger"]) {
+    const id = prefix + row;
+    await create({ id, type: "Task", title: row, status: "blocked", blockedBy: first,
+      ...(row !== "ztrigger" && { tags: projectItemTag(ref, id) }) }, context);
+  }
+  const board = [["first", "Done"], ...rows.map(row => [row, "Open"] as const)] as const;
+  const { receipt, stderr } = await withPullBoard(prefix, board, () => sourcePull(root, [first, ...rows.map(row => prefix + row)]));
+  assert.deepEqual(receipt, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 2, pullFailed: 4, prefer: "pm" }, stderr);
+  assert.equal((await get(prefix + "canceled", {}, context)).item.status, "canceled");
+  assert.equal((await get(prefix + "cycled", {}, context)).item.status, "open");
+  await assert.rejects(get(prefix + "deleted", {}, context), /deleted|not found/i);
+  for (const row of ["canceled", "cycled", "deleted", "moved"]) assert.ok(stderr.includes(`pull ${prefix + row} "${row}":`), stderr);
+  assert.equal((await get(prefix + "stable", {}, context)).item.status, "open");
+});
+
+test("Projects board cleanup failures preserve committed receipts and original refusals", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-cleanup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const { item } = await create({ type: "Task", title: "Native item" }, context);
+  const effects = { related: async () => undefined, committed() {},
+    async release() { throw new Error("fixture cleanup failure"); } };
+  const committed = await captureStderr(() => withGithubItemConsistency(root, item.id, [], () =>
+    update(item.id, { status: "in_progress" }, context), undefined, effects));
+  assert.equal(committed.result.item.status, "in_progress");
+  assert.equal((await get(item.id, {}, context)).item.status, "in_progress");
+  assert.match(committed.stderr.join("\n"), /Projects cleanup failed:.*fixture cleanup failure/);
+  const refused = await captureStderr(() => assert.rejects(
+    withGithubItemConsistency(root, item.id, [], () => update(item.id, { status: "open" }, context), () => {
+      throw new Error("fixture ownership refusal");
+    }, effects), /fixture ownership refusal/));
+  assert.match(refused.stderr.join("\n"), /Projects cleanup failed:.*fixture cleanup failure/);
+  assert.equal((await get(item.id, {}, context)).item.status, "in_progress");
 });
 
 test("Projects pull preserves board Status just written by PM preference", async t => {

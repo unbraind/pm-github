@@ -1,6 +1,6 @@
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
-import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
+import { assertGithubBoardOwners, buildGithubOwnershipIndex, reportGithubBoardCleanup, warnGithubOwnershipScope, withGithubItemConsistency, withGithubOwnershipLock, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
 import { canonicalGithubStatus, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
@@ -7191,7 +7191,7 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
       /** Prevent a delayed SDK guard from retaining locks after its attempt ends. */
       const cleanup = async () => {
         attempt.abort();
-        await Promise.all(releases.splice(0).map(unlock => unlock()));
+        await reportGithubBoardCleanup(() => Promise.all(releases.splice(0).map(unlock => unlock())));
       };
       releaseCurrent = cleanup;
       try {
@@ -7225,18 +7225,49 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
     async committed(context) {
       const id = context.item_id!;
       if (!approved.delete(id)) return;
-      await release();
-      const snapshot = run.snapshots.get(id)!;
-      snapshot.history = projectPullHistoryRevision(pmRoot, id);
-      snapshot.item = structuredClone(context.after!.metadata);
-      snapshot.fulfilled = snapshot.row !== undefined &&
-        canonicalGithubStatus(snapshot.item.status, statuses) === canonicalGithubStatus(snapshot.row.toStatus, statuses);
+      try {
+        const snapshot = run.snapshots.get(id)!;
+        snapshot.history = projectPullHistoryRevision(pmRoot, id);
+        snapshot.item = structuredClone(context.after!.metadata);
+        snapshot.fulfilled = snapshot.row !== undefined &&
+          canonicalGithubStatus(snapshot.item.status, statuses) === canonicalGithubStatus(snapshot.row.toStatus, statuses);
+      } finally {
+        await release();
+      }
     },
     async release() {
       operation.abort();
       await release();
     },
   };
+}
+
+/** Confirm a previously fulfilled row against the current item and stream under its native lock. */
+async function confirmFulfilledPullEntry(entry: PullPlanEntryLike, snapshot: ProjectPullSnapshot,
+  pmRoot: string, settings: PmSettings, statuses: GithubStatusRegistry,
+): Promise<{ changed: boolean; error?: string }> {
+  try {
+    const binding = getProjectWriteBinding(entry)!;
+    await withGithubOwnershipLock(pmRoot, async () => {
+      const lease = await acquireLockLease(pmRoot, entry.pmId, settings.locks.ttl_seconds,
+        "pm-github:pull-receipt", false, false, settings.locks.wait_ms);
+      try {
+        await lease.fence(async () => {
+          const ownership = await readGithubOwnershipSnapshot(pmRoot, binding.owners.map(key => key.split("#")[0]!));
+          const current = ownership.byId.get(entry.pmId);
+          if (!current || canonicalGithubStatus(current.status, statuses) !== canonicalGithubStatus(entry.toStatus, statuses) ||
+              projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), snapshot.history)) {
+            throw new CommandError(STALE_PULL_STATUS);
+          }
+          assertGithubBoardOwners(current, binding.owners, ownership);
+          assertProjectWriteBinding(binding.scope, entry.itemId, current, ownership.items);
+        });
+      } finally {
+        await reportGithubBoardCleanup(lease.release);
+      }
+    });
+    return { changed: true };
+  } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
 }
 
 // Pull a board status onto its pm item. `closed` goes through `pm close`
@@ -7430,8 +7461,10 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       },
     };
     for (const e of rows) {
-      if (snapshots.get(e.pmId)!.fulfilled) { pulled++; continue; }
-      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, pullRun);
+      const snapshot = snapshots.get(e.pmId)!;
+      const r = snapshot.fulfilled
+        ? await confirmFulfilledPullEntry(e, snapshot, workspace.pmRoot, workspace.settings, workspace.statuses)
+        : await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, pullRun);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

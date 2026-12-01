@@ -435,6 +435,20 @@ export async function mutateGithubOwnedItem(pmRoot: string, target: GithubOwnedT
 
 type GithubBoardDocumentCheck = (item: PmItem, peers: readonly PmItem[], persisted: boolean) => void;
 
+/** Preserve the native write outcome when releasing its related resources fails. @internal */
+export async function reportGithubBoardCleanup(cleanup: () => Promise<unknown>): Promise<void> {
+  try { await cleanup(); }
+  catch (error: unknown) { console.error(`  Projects cleanup failed: ${String(error)}`); }
+}
+
+/** Match ownership taken from the plan to the current native board target. @internal */
+export function assertGithubBoardOwners(item: PmItem, expected: readonly string[], peers: GithubOwnershipIndex): void {
+  const keys = assertGithubOwnershipConsistency(item, undefined, peers);
+  if (JSON.stringify(keys) !== JSON.stringify(expected)) {
+    throw new GithubImportOwnershipError(item.id!, expected.join(" versus ") || "original unowned project item", keys);
+  }
+}
+
 /** Judge native writes initiated by the operation and observe commits before calling ambient hooks. */
 export interface GithubBoardMutationEffects {
   related(context: BeforeMutationHookContext): Promise<{
@@ -460,13 +474,12 @@ export async function withGithubItemConsistency<T>(
         const peers = buildGithubOwnershipIndex(target.peers, target.owners.map(key => key.split("#")[0]!));
         for (const document of [context.before, context.after]) if (document) {
           const item = { ...document.metadata, body: document.body };
-          const keys = assertGithubOwnershipConsistency(item, undefined, peers);
-          if (JSON.stringify(keys) !== JSON.stringify(target.owners)) throw new GithubImportOwnershipError(item.id, target.owners.join(" versus ") || "original unowned project item", keys);
+          assertGithubBoardOwners(item, target.owners, peers);
           target.check?.(item, peers.items, document === context.before);
         }
       }, run, effects?.committed);
     } finally {
-      await effects?.release();
+      if (effects) await reportGithubBoardCleanup(() => effects.release());
     }
   });
 }

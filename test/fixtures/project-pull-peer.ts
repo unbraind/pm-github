@@ -7,6 +7,17 @@ import type { ExtensionModule, OnWriteHookContext } from "@unbrained/pm-cli/sdk/
 /** Interleave edits after a real close for both the registered source command and the installed package. */
 export async function editPullPeers(pmRoot: string, ctx: OnWriteHookContext) {
   const options = { pmRoot, noExtensions: true };
+  if (ctx.op === "update" && ctx.item_id?.endsWith("-fulfilled-ztrigger") && ctx.changed_fields?.includes("status")) {
+    const prefix = ctx.item_id.slice(0, -"ztrigger".length);
+    await update(prefix + "canceled", { status: "canceled", closeReason: "Native cancellation after fulfillment" }, options);
+    await update(prefix + "cycled", { status: "in_progress" }, options);
+    await update(prefix + "cycled", { status: "open" }, options);
+    await deleteItem(prefix + "deleted", {}, options);
+    const old = Buffer.from(prefix + "moved").toString("hex");
+    const next = Buffer.from(prefix + "canceled").toString("hex");
+    await update(prefix + "moved", { removeTags: [`gh-project:acme/5#${old}`], addTags: [`gh-project:acme/5#${next}`] }, options);
+    return;
+  }
   if (ctx.op === "close" && ctx.item_id?.endsWith("-late-link-first")) {
     const prefix = ctx.item_id.slice(0, -"first".length);
     const id = prefix + "tag";
