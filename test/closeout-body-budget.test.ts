@@ -76,7 +76,7 @@ test("closeout body budget keeps 65,535 rendered UTF-8 bytes inline on create an
   assert.equal(receipts.match(/^pr edit 7 /gm)?.length, 1);
 }));
 
-test("closeout body budget keeps all 84 review items and retries create and edit on the owned branch", async () => fixture(async f => {
+test("closeout body budget keeps all 84 review items and retries create before editing the owned PR", async t => fixture(async f => {
   const ids = [f.id];
   for (let i = 1; i < 84; i++) {
     const { item } = await create({ title: "Review candidate " + i, type: "Task", author: "fixture" }, { pmRoot: f.pmRoot, noExtensions: true });
@@ -130,6 +130,10 @@ test("closeout body budget keeps all 84 review items and retries create and edit
   const receipts = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.equal(receipts.match(/^pr create /gm)?.length, 2, "one API rejection and one successful create");
   assert.equal(receipts.match(/^pr edit 7 /gm)?.length, 1);
+  const attempts = [...receipts.matchAll(/^pr (create|edit) /gm)].map(match => match[1]);
+  assert.deepEqual(attempts, ["create", "create", "edit"]);
+  const namedRetries = /\bretries (create|edit)(?: and (create|edit))?\b/.exec(t.name)?.slice(1).filter(Boolean);
+  assert.deepEqual(namedRetries, [...new Set(attempts.filter((operation, index) => attempts.indexOf(operation) < index))]);
   assert.doesNotMatch(receipts, /--auto --squash/);
 }));
 

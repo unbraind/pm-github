@@ -112,6 +112,73 @@ test("attribution documentation ties review rows to unresolved attribution", () 
   assert.match(guide, /The separate JSON review report records the reasons and evidence for holds and refusals\. The PR links to the report\. The tracker diff shows the changes proposed by the run\./);
 });
 
+test("superseded commit rechecks cap each API call at the remaining shared budget", () => {
+  const publication = shell(preparePublication);
+  const recheck = /^commit_reads=[\s\S]*?(?=^# Keep actionable decisions)/m.exec(publication);
+  assert.ok(recheck, "extract the actual recheck loop and both API calls");
+  // Share the virtual clock through a file because pipeline commands run in subshells.
+  const timedRecheck = recheck[0].replaceAll(/\bSECONDS\b/g, '$(<"$FIXTURE_CLOCK")');
+  const timeout = String.raw`
+    timeout() {
+      local limit grace=0 endpoint pr now call elapsed
+      case "$1" in
+        --signal=KILL) shift ;;
+        -k) grace=$(cut -d s -f 1 <<< "$2"); shift 2 ;;
+      esac
+      limit=$(cut -d s -f 1 <<< "$1")
+      endpoint="$4"
+      IFS=/ read -r _ _ _ _ pr _ <<< "$endpoint"
+      now=$(<"$FIXTURE_CLOCK")
+      call=$(wc -l < "$FIXTURE_CALLS")
+      printf '%s %s %s\n' "$now" "$((limit + grace))" "$endpoint" >> "$FIXTURE_CALLS"
+      elapsed=$(sed -n "$((call + 1))p" "$FIXTURE_TIMES")
+      [[ -n "$elapsed" ]] || return 1
+      if (( elapsed > limit + grace )); then
+        printf '%s\n' "$((now + limit + grace))" > "$FIXTURE_CLOCK"
+        return 124
+      fi
+      printf '%s\n' "$((now + elapsed))" > "$FIXTURE_CLOCK"
+      if [[ "$endpoint" == */commits\?per_page=100 ]]; then
+        printf '%s\n' '[{"commit":{"message":"Fixture commit"}}]'
+      else
+        printf '{"number":%s,"merged":true,"base":{"repo":{"full_name":"acme/widgets"}},"commits":1}\n' "$pr"
+      fi
+    }`;
+  for (const times of [
+    [4, 4, 4, 4, 4, 4, 4, 4], // Final commit call starts with two seconds left.
+    [4, 4, 4, 4, 4, 3, 4, 2, 1], // Final metadata call uses the entire remainder.
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), "closeout-recheck-"));
+    try {
+      const clock = join(root, "clock");
+      const calls = join(root, "calls");
+      const durations = join(root, "times");
+      writeFileSync(clock, "0\n");
+      writeFileSync(calls, "");
+      writeFileSync(durations, times.join("\n") + "\n");
+      writeFileSync(join(root, "pm-github-closeout.json"), JSON.stringify({
+        plan: Array.from({ length: 6 }, (_, index) => ({ pr: index + 1, code: "duplicate_selection" })),
+      }));
+      const result = spawnSync("bash", ["-c", `set -euo pipefail\n${timeout}\n${timedRecheck}`], {
+        encoding: "utf8", env: { ...process.env, RUNNER_TEMP: root, REPOSITORY: "acme/widgets",
+          FIXTURE_CLOCK: clock, FIXTURE_CALLS: calls, FIXTURE_TIMES: durations },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const recorded = readFileSync(calls, "utf8").trim().split("\n");
+      assert.equal(recorded.length, times.length, "no API call starts after the shared deadline");
+      for (const [index, call] of recorded.entries()) {
+        const [start, allocated, endpoint] = call.split(" ");
+        assert.equal(Number(allocated), Math.min(5, 30 - Number(start)), `API budget for ${call}`);
+        assert.equal(endpoint, `repos/acme/widgets/pulls/${Math.floor(index / 2) + 1}${index % 2 ? "/commits?per_page=100" : ""}`);
+      }
+      assert.equal(Number(readFileSync(clock, "utf8")), 30);
+      const reads = readFileSync(join(root, "pm-github-closeout-commit-reads.jsonl"), "utf8").trim().split("\n");
+      assert.deepEqual(reads.map(line => JSON.parse(line)), Array.from({ length: Math.ceil(times.length / 2) },
+        (_, index) => ({ pr: index + 1, status: index * 2 + 2 < times.length ? "readable" : "unavailable" })));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
 /** Deterministic linear-congruential generator so the property corpus is reproducible. */
 function seeded(seed: number): () => number {
   let state = seed >>> 0;

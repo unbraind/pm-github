@@ -860,16 +860,23 @@ jobs:
           commit_reads="${RUNNER_TEMP}/pm-github-closeout-commit-reads.jsonl"
           : > "${commit_reads}"
           recheck_deadline=$((SECONDS + 30))
+          # A hard timeout leaves no kill grace outside the shared deadline.
+          recheck_api() {
+            local remaining=$((recheck_deadline - SECONDS))
+            (( remaining > 0 )) || return 124
+            local budget=$((remaining < 5 ? remaining : 5))
+            timeout --signal=KILL "${budget}s" gh api "$@" 2>/dev/null
+          }
           while IFS= read -r pr; do
             (( SECONDS < recheck_deadline )) || break
             endpoint="repos/${REPOSITORY}/pulls/${pr}"
             status=unavailable
-            if expected="$(timeout -k 1s 5s gh api "${endpoint}" 2>/dev/null |
+            if expected="$(recheck_api "${endpoint}" |
               jq -ser --argjson pr "${pr}" --arg repo "${REPOSITORY}" '
                 select(length == 1) | .[0] | select(.number == $pr and .merged == true
                   and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
                 | .commits | select(type == "number" and . >= 0 and floor == .)' 2>/dev/null)" &&
-              timeout -k 1s 5s gh api "${endpoint}/commits?per_page=100" --paginate 2>/dev/null |
+              recheck_api "${endpoint}/commits?per_page=100" --paginate |
                 jq -se --argjson expected "${expected}" '
                   length > 0 and all(.[]; type == "array") and
                   (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))' >/dev/null 2>&1; then

@@ -675,8 +675,13 @@ publicationTest("ambiguous deliveries open a review-only PR listing every candid
   assert.match(body, /closeout-review\.json/);
   assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge .*--auto/);
   assert.match(result.out, /automatic landing is disabled/);
+  const receipt = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as {
+    plan: { item: string; action: string; reason: string }[];
+  };
+  const held = receipt.plan.find(row => row.item === f.id && row.action === "needs_review");
+  assert.ok(held?.reason);
   const published = f.git("show", `refs/remotes/origin/${branch}:.agents/pm/closeout-review.json`);
-  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43] }] });
+  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43], reason: held.reason }] });
 }));
 
 
