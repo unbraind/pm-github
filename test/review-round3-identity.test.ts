@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, delimiter, relative } from "node:path";
 import { spawnSync } from "node:child_process";
-import { init, create, get, comments, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { init, create, get, comments, listAllComplete, mutateItem, readSettings, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { runImport, parseImportOptions, importGithubAtomic, resumeGithubImport, readGithubImportPlan, listUnfinishedGithubImports, planSync, buildExportPlan, parseBlockerReferences, exploreGithubIdentities, prepareGithubImport, scanGithubImportPreflight, type GhIssue } from "../index.ts";
 import { githubOwnedIdentityKeys } from "../import-ownership.ts";
 import { importIdentityKeys, legacyGithubIdentityConflict } from "../import-fidelity.ts";
@@ -229,12 +229,71 @@ test("gated recovery retires a verified terminal receipt without replaying track
   const withoutProof = durable();
   await assert.rejects(recover, /not inside a Git work tree/);
   assert.deepEqual(durable(), withoutProof);
+  const terminal = JSON.parse(originalJournal) as { stepIds: string[]; completedStepIds: string[] };
+  for (const damaged of [
+    { ...terminal, completedStepIds: [] },
+    { ...terminal, completedStepIds: [...terminal.completedStepIds, terminal.completedStepIds[0]] },
+    { ...terminal, stepIds: [...terminal.stepIds].reverse() },
+  ]) {
+    writeFileSync(journal, JSON.stringify(damaged));
+    const before = durable();
+    await assert.rejects(recover, { code: "github_import_plan_drift" });
+    assert.deepEqual(durable(), before, "An invalid native journal cannot retire its recovery receipt");
+  }
   writeFileSync(journal, originalJournal);
   const before = durable();
   await assert.rejects(recover, /not inside a Git work tree/);
   const { [`transactions/pm-github/${name}`]: retired, ...documents } = before;
   assert.ok(retired);
   assert.deepEqual(durable(), documents, "The terminal path may retire only its own operational receipt");
+}));
+
+test("atomic relocation replay scans live retained fields before mutating a plain tracker", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const source = issue(repo);
+  const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: `gh:${repo}#7` }, { pmRoot: root });
+  const match = (await get(item.id, {}, { pmRoot: root })).item;
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ type: "Issue" }), undefined, match, undefined,
+    { items: [match], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+    if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Retain before moving the item");
+  } }), /interrupted/);
+  const [pending] = await listUnfinishedGithubImports(root);
+  const plan = (await readGithubImportPlan(root, pending!.transactionId))!;
+  const stale = "/" + "tmp/retained-on-replay";
+  await mutateItem({ pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update",
+    mutate: document => {
+      document.metadata.expected_result = stale;
+      return { changedFields: ["expected_result"] };
+    } });
+  const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([file]) => !file.startsWith("runtime/")));
+  const before = durable();
+  await assert.rejects(() => resumeGithubImport(root, plan), { code: "github_import_preflight_failed" });
+  assert.deepEqual(durable(), before);
+  assert.equal((await get(item.id, {}, { pmRoot: root })).item.type, "Task");
+}));
+
+test("atomic relocation rejects a local edit after preflight under the native lock", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const source = issue(repo);
+  const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: `gh:${repo}#7` }, { pmRoot: root });
+  const match = (await get(item.id, {}, { pmRoot: root })).item;
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ type: "Issue" }), undefined, match, undefined,
+    { items: [match], releases: [], timeline: async () => [] }))!;
+  const stale = "/" + "tmp/added-by-peer";
+  await assert.rejects(() => importGithubAtomic(root, repo, [{ ...entry, fidelity: undefined }], {
+    onPlanStaged: async () => {
+      await mutateItem({ pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update",
+        mutate: document => {
+          document.metadata.expected_result = stale;
+          return { changedFields: ["expected_result"] };
+        } });
+    },
+  }), /changed after relocation preflight/);
+  const stored = (await get(item.id, {}, { pmRoot: root })).item;
+  assert.equal(stored.type, "Task");
+  assert.equal(stored.title, "Original Task");
+  assert.equal(stored.expected_result, stale);
 }));
 
 test("default preflight scans the same mirror projection as atomic staging", async () => tracker(async root => {

@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T03:53:00.383Z"
+updated_at: "2026-12-01T06:22:46.256Z"
 author: codex-agent
-comments[16]{created_at,author,text}:
+comments[19]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -26,13 +26,16 @@ comments[16]{created_at,author,text}:
   "2026-12-01T03:43:46.350Z",codex-agent,"Re-review round 2. Bound the Git prerequisite to routes that can write publishable state. For a terminal native journal with matching recovery data and no remaining side writes, validate current ownership and retire only the completed recovery receipt. Preserve the existing SDK side-data gate contract. Document complete comment flag sets for each mode and test the parsed destinations. Main is current and the existing PR file list stays in scope."
   "2026-12-01T03:48:11.611Z",codex-agent,"Behavioral revert proofs in disposable copies. Reverting the terminal-receipt path blocked the publication-race test and left a verified terminal receipt behind. Restoring the pre-review SDK gate wiring also blocked the existing direct atomic preflight case. Reverting just the native-only README flag set to include with-comments made the documented preview embed one GitHub comment where zero were expected. The in-scope matrix tests retained plans for active, missing, mismatched, legacy, annotation, and dependency cases."
   "2026-12-01T03:52:51.575Z",codex-agent,"Round 2 verification passed. The pinned linked run passed 12 of 12 with the unchanged 45-second per-command limit after one concurrent local run ended the packed Bun process. The final focused repeat passed 5 of 5 including the two unmodified prior CI failures. A separate four-file compatibility selection passed 19 of 19. Build, typecheck, test-source typecheck, lint and identity inventory passed. The CLI Git gate is separate from the SDK side-data completeness option. Terminal recovery reads a committed SDK journal with exact original mutation rows and no remaining side writes, verifies live ownership, and retires only the operational receipt. The command still checks ownership and the Git diff before publication. No fixture changes outside the existing PR scope are needed."
+  "2026-12-01T06:09:20.415Z",codex-agent,"Re-review round 3. Terminal recovery must use the SDK's original-step and lifecycle validator before retiring a receipt. A type relocation republishes the complete native document, so scan the SDK staged projection for the moved targets before staging or replaying writes. Use the same row builder in dry run and apply. Main is current and the existing PR file list stays in scope."
+  "2026-12-01T06:17:10.404Z",codex-agent,"Round 3 revert proof on the previous head in a disposable copy. The altered completed-step journal retired its receipt before the Git failure, and the typed native rejection test failed. The relocation preview, plain-tracker replay, and local-edit-after-preflight cases all missed their expected refusal on revert. The final linked rerun passed 11 of 11. The native relocation scanner reads the source file with the SDK and combines retained fields with the exact planned rows. The minimum SDK does not expose complete projected preview documents, so all supported SDKs use this same field check and recheck the native revision inside the write lock."
+  "2026-12-01T06:22:38.037Z",codex-agent,"Final Round 3 local gates passed: build, typecheck, test-source typecheck, lint, ownership inventory, 11 linked cases and 21 named compatibility cases. The native relocation guard fences the actual source document and append-only history byte length. It scans what the type-change row carries into the new file, including fields a later finalize would replace. The check also refuses an unregistered destination during preview and apply. Follow-up candidate outside the approved files: refresh.ts validates a set of SDK journals before resuming the first, but the live relocation privacy scan currently runs per journal during resume. An unsafe later move could therefore leave an earlier recovery applied. A separate refresh change can verify relocation privacy for the entire selected set before its first replay."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[5]:
+tests[6]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -76,6 +79,16 @@ tests[5]:
       source_ref: fix/import-preflight-stale-mirror
     updated_by: codex-agent
     updated_at: "2026-12-01T03:45:42.802Z"
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"atomic type moves scan|atomic relocation replay scans|atomic relocation rejects a local edit|gated recovery retires|a recovered target deleted|gated import replaces a committed|gated import write routes|default preflight|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts test/round-seventeen.test.ts"
+    scope: project
+    timeout_seconds: 900
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T06:14:31.432Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+    updated_by: codex-agent
+    updated_at: "2026-12-01T06:14:33.627Z"
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

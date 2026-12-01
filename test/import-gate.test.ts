@@ -310,6 +310,71 @@ test("gated import replaces a committed stale mirror body with clean source", as
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+test("atomic type moves scan the full new file in preview and apply", async () => {
+  for (const field of ["expected_result", "local_review_note", undefined]) {
+    const { root, base, git } = initSyncRepo();
+    const pmRoot = path.join(root, ".agents/pm");
+    const stale = "/" + "tmp/stale-mirror";
+    const source = issue(44, "Current source", "Clean body");
+    try {
+      const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: "gh:acme/widgets#44",
+        body: stale, expectedResult: "Local acceptance" }, { pmRoot });
+      if (field) await mutateItem({ pmRoot, id: item.id, settings: await readSettings(pmRoot), author: "fixture", op: "update",
+        mutate: document => {
+          Object.assign(document.metadata, { [field]: stale });
+          return { changedFields: [field] };
+        } });
+      assert.equal(git(["add", ".agents/pm"]).status, 0);
+      assert.equal(git(["commit", "-m", "Earlier Task mirror"]).status, 0);
+      const oldFile = path.join(pmRoot, "tasks", `${item.id}.toon`);
+      const newFile = path.join(pmRoot, "issues", `${item.id}.toon`);
+      const history = path.join(pmRoot, "history", `${item.id}.jsonl`);
+      const before = [fs.readFileSync(oldFile, "utf8"), fs.readFileSync(history, "utf8")];
+      if (!field) {
+        for (const dryRun of [false, true]) {
+          await assert.rejects(() => runImport("acme/widgets", root, parseImportOptions({ gate: true, atomic: true, dryRun, type: "UnregisteredFixtureType" }),
+            { fetchIssues: async () => [source], resolveToken: () => undefined }), /destination type.*not registered/);
+          assert.deepEqual([fs.readFileSync(oldFile, "utf8"), fs.readFileSync(history, "utf8")], before);
+          assert.equal(fs.existsSync(path.join(pmRoot, "transactions/pm-github")), false);
+        }
+        const savedHistory = path.join(base, "saved-history");
+        fs.renameSync(history, savedHistory);
+        try {
+          const preview = await runImport("acme/widgets", root, parseImportOptions({ gate: true, atomic: true, dryRun: true, type: "issue" }),
+            { fetchIssues: async () => [source], resolveToken: () => undefined });
+          assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+          assert.equal(fs.existsSync(history), false);
+        } finally { fs.renameSync(savedHistory, history); }
+      }
+      for (const dryRun of [true, false]) {
+        const invoke = () => runImport("acme/widgets", root, parseImportOptions({ gate: true, atomic: true, dryRun, type: "issue" }),
+          { fetchIssues: async () => [source], resolveToken: () => undefined });
+        if (field) await assert.rejects(invoke, (error: unknown) => {
+          assert.ok(error instanceof CommandError);
+          const findings = JSON.parse(error.message).findings as { item_id: string; field: string }[];
+          assert.ok(findings.some(hit => hit.item_id === item.id && hit.field === field));
+          assert.ok(!findings.some(hit => hit.field === "body"));
+          assert.ok(!error.message.includes(stale));
+          return true;
+        }); else await invoke();
+        if (dryRun || field) {
+          assert.deepEqual([fs.readFileSync(oldFile, "utf8"), fs.readFileSync(history, "utf8")], before);
+          assert.equal(fs.existsSync(newFile), false);
+          assert.equal(fs.existsSync(path.join(pmRoot, "transactions/pm-github")), false);
+        }
+      }
+      if (!field) {
+        const stored = (await get(item.id, {}, { pmRoot })).item;
+        assert.equal(stored.type, "Issue");
+        assert.equal(stored.body, source.body);
+        assert.equal(stored.expected_result, "Local acceptance");
+        assert.equal(fs.existsSync(oldFile), false);
+        assert.equal(fs.existsSync(newFile), true);
+      }
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  }
+});
+
 test("gated preview discloses the effective type and comment projection across import modes", async () => {
   const { root, base } = initSyncRepo();
   const pmRoot = path.join(root, ".agents/pm");
