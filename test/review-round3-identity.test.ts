@@ -2,7 +2,7 @@ import { createImportMirror, seedExistingItem } from "./helpers/import-mirror.ts
 /** Round-three regressions use real SDK trackers; only GitHub transport is supplied. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter, relative } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -271,6 +271,66 @@ test("atomic relocation replay scans live retained fields before mutating a plai
   await assert.rejects(() => resumeGithubImport(root, plan), { code: "github_import_preflight_failed" });
   assert.deepEqual(durable(), before);
   assert.equal((await get(item.id, {}, { pmRoot: root })).item.type, "Task");
+}));
+
+for (const unsafeIndex of [0, 1]) test(`refresh checks every selected relocation before replay (unsafe plan ${unsafeIndex + 1})`, async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const issueNumbers = new Map<string, number>();
+  const isolated: string[] = [];
+  for (const number of [7, 8]) {
+    const source = { ...issue(repo), number, html_url: `https://github.com/${repo}/issues/${number}` };
+    const { item } = await createImportMirror({ title: `Original Task ${number}`, type: "Task", tags: `gh:${repo}#${number}` }, { pmRoot: root });
+    issueNumbers.set(item.id, number);
+    const match = (await get(item.id, {}, { pmRoot: root })).item;
+    const entry = (await prepareGithubImport(source, repo, parseImportOptions({ type: "Issue" }), undefined, match, undefined,
+      { items: [match], releases: [], timeline: async () => [] }))!;
+    await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+      if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Retain before moving the item");
+    } }), /interrupted/);
+    if (number === 7) {
+      // Stage the other full import independently without auto-resuming the first.
+      const [first] = await listUnfinishedGithubImports(root);
+      for (const dir of ["sdk", "pm-github"]) {
+        const file = join(root, "transactions", dir, `${first!.transactionId}.json`);
+        renameSync(file, `${file}.fixture`);
+        isolated.push(file);
+      }
+    }
+  }
+  for (const file of isolated) renameSync(`${file}.fixture`, file);
+  const pending = await listUnfinishedGithubImports(root);
+  assert.equal(pending.length, 2);
+  const unsafe = pending[unsafeIndex]!;
+  const safe = pending[1 - unsafeIndex]!;
+  const unsafeId = unsafe.itemIds[0]!;
+  const safeId = safe.itemIds[0]!;
+  await mutateItem({ pmRoot: root, id: unsafeId, settings: await readSettings(root), author: "fixture", op: "update",
+    mutate: document => {
+      document.metadata.expected_result = "/" + "tmp/retained-on-batch-replay";
+      return { changedFields: ["expected_result"] };
+    } });
+  const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([file]) => !file.startsWith("runtime/")));
+  const before = durable();
+  await withMockGithub((_request, response) => jsonResponse(response, 200, { data: { repository: { i7: null, i8: null } } }), async server => {
+    await assert.rejects(() => runRefresh(repo, root, { atomic: true }), error => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as Error & { code?: string }).code, "github_import_preflight_failed");
+      const report = JSON.parse(error.message) as { findings: { item_id: string; field: string }[] };
+      assert.ok(report.findings.length > 0);
+      assert.ok(report.findings.every(hit => hit.item_id === unsafeId && hit.field === "expected_result"));
+      return true;
+    });
+    assert.equal(server.requests.length, 0);
+    assert.ok(JSON.stringify(durable()) === JSON.stringify(before), "Every item, history, journal and saved plan must survive a batch refusal byte for byte");
+
+    const result = await runRefresh(repo, root, { atomic: true }, { numbers: [issueNumbers.get(safeId)!] });
+    assert.equal(result.resumed, 1, "An unsafe plan outside the selected scope must not block a safe replay");
+    assert.equal((await get(safeId, {}, { pmRoot: root })).item.type, "Issue");
+    assert.equal((await get(unsafeId, {}, { pmRoot: root })).item.type, "Task");
+    const path = `transactions/pm-github/${unsafe.transactionId}.json`;
+    assert.equal(durable()[path], before[path]);
+    assert.equal(durable()[`transactions/pm-github/${safe.transactionId}.json`], undefined);
+  });
 }));
 
 test("atomic relocation rejects a local edit after preflight under the native lock", async () => tracker(async root => {

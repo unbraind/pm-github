@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T06:45:14.674Z"
+updated_at: "2026-12-01T08:11:42.133Z"
 author: codex-agent
-comments[21]{created_at,author,text}:
+comments[25]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -31,13 +31,17 @@ comments[21]{created_at,author,text}:
   "2026-12-01T06:22:38.037Z",codex-agent,"Final Round 3 local gates passed: build, typecheck, test-source typecheck, lint, ownership inventory, 11 linked cases and 21 named compatibility cases. The native relocation guard fences the actual source document and append-only history byte length. It scans what the type-change row carries into the new file, including fields a later finalize would replace. The check also refuses an unregistered destination during preview and apply. Follow-up candidate outside the approved files: refresh.ts validates a set of SDK journals before resuming the first, but the live relocation privacy scan currently runs per journal during resume. An unsafe later move could therefore leave an earlier recovery applied. A separate refresh change can verify relocation privacy for the entire selected set before its first replay."
   "2026-12-01T06:43:50.735Z",codex-agent,"Node 22 on af9ff12 passed 2337 of 2338. Reproduced its ownership fixture locally with the same missing error code. Relocation now checks current ownership under the native lock before comparing its file revision. An unexpected occupant still yields github_import_owner_conflict. The relocation race fixture uses full source fidelity, addressing PRRT_kwDOTbN4pM695vMn. PRRT_kwDOTbN4pM695vMf tracks the separate aggregate refresh candidate outside this PR's file scope."
   "2026-12-01T06:45:05.550Z",codex-agent,"The unchanged late-occupant fixture and five terminal/relocation cases pass 6 of 6 through pinned pm after restoring typed ownership precedence. Build, typecheck, test-source typecheck, lint and identity inventory passed after the correction. Reverting just the ownership precedence reproduces the original CI failure in the unchanged fixture."
+  "2026-12-01T07:56:48.122Z",codex-agent,"Round 4 rule: every selected replay plan must pass read-only privacy admission before the batch can write any item or retire any receipt. Reproducing two real SDK transactions in both orders. The shared recovery entry points in index.ts can supply the native file-move check to refresh without growing the PR file scope."
+  "2026-12-01T08:00:18.582Z",codex-agent,Reproduced round 4 on ddfac84 with two real prepared SDK journals. Unsafe-first refused without writes; unsafe-last returned the typed privacy refusal only after the clean predecessor changed durable bytes. The fixed path supplies the same native relocation scan during selected-plan admission and checks live state again during replay.
+  "2026-12-01T08:01:59.494Z",codex-agent,Behavioral revert in an isolated copy removed only the batch admission refusal. The unsafe-first case passed and the unsafe-last case failed the byte-for-byte assertion. With the check restored both orders pass and each permits a scoped replay of the safe plan.
+  "2026-12-01T08:11:27.060Z",codex-agent,"Round 4 local verification passed: linked regression selection 2 of 2 and named replay, privacy, ownership and packed npm/Bun compatibility selection 79 of 79. Typecheck, build, test-source build, lint, docstrings and the regenerated ownership inventory passed. The previous refresh follow-up is covered during batch admission without changing the refresh caller."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[7]:
+tests[9]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -96,6 +100,20 @@ tests[7]:
     provenance:
       author: codex-agent
       created_at: "2026-12-01T06:43:54.854Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"refresh checks every selected relocation\" test/review-round3-identity.test.ts"
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T08:01:33.466Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"recovery|recover|replay|relocation|atomic type moves|body refresh|mirror refresh|ownership inventory|inventory CLI|inventory refuses|packed npm and Bun consumers refresh\" test/atomic.test.ts test/durable-recovery.test.ts test/identity-inventory.test.ts test/import-gate.test.ts test/import-ownership.test.ts test/ownership-consistency.test.ts test/refresh.test.ts test/repeat-import-noop.test.ts test/review-import-identity.test.ts test/review-round3-identity.test.ts test/round-seven.test.ts test/round-seventeen.test.ts test/round-twelve.test.ts"
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T08:02:55.684Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
 docs[2]{path,scope}:

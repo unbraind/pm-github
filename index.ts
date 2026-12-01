@@ -1829,7 +1829,7 @@ export async function listRetainedGithubImportPlans(pmRoot: string): Promise<Git
   });
   const records: GithubImportPlanRecord[] = [];
   for (const name of names.filter(name => name.startsWith(ATOMIC_IMPORT_PREFIX) && name.endsWith(".json")).sort()) {
-    const record = await readGithubImportPlan(pmRoot, name.slice(0, -5));
+    const record = await readPersistedGithubImportPlan(pmRoot, name.slice(0, -5));
     if (!record || record.transactionId !== name.slice(0, -5)) throw new GithubImportRecoveryError("github_import_plan_missing", `Retained GitHub transaction ${name.slice(0, -5)} original plan is missing or mismatched; restore its readable original plan before recovery.`);
     validateGithubImportPlan(record);
     records.push(record);
@@ -1847,8 +1847,25 @@ async function persistGithubImportPlan(pmRoot: string, record: GithubImportPlanR
   }
 }
 
-/** Read one persisted plan; only absence returns null, while corrupt bytes require explicit recovery. */
+/** A read-time relocation refusal belongs only to the selected plan object, never its persisted payload. */
+const recoveryMoveRefusals = new WeakMap<GithubImportPlanRecord, { error: unknown }>();
+
+/** Read a selected recovery plan and inspect live relocation fields during read-only batch admission. */
 export async function readGithubImportPlan(pmRoot: string, transactionId: string): Promise<GithubImportPlanRecord | null> {
+  const record = await readPersistedGithubImportPlan(pmRoot, transactionId);
+  if (record?.mutations.some(isGithubImportTypeUpdate)) {
+    try {
+      await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations);
+    } catch (error) {
+      // Surface the refusal through the batch validator after the caller validates this plan's scope.
+      recoveryMoveRefusals.set(record, { error });
+    }
+  }
+  return record;
+}
+
+/** Decode the durable plan without inspecting live relocation fields for unselected targets. */
+async function readPersistedGithubImportPlan(pmRoot: string, transactionId: string): Promise<GithubImportPlanRecord | null> {
   if (!/^[a-zA-Z0-9._-]+$/.test(transactionId)) return null;
   const file = path.join(importPlanDir(sdkResolvePmRoot(process.cwd(), pmRoot)), `${transactionId}.json`);
   try {
@@ -2274,7 +2291,7 @@ export async function resumeGithubImport(
 ): Promise<GithubImportCommitResult> {
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const itemIds = validateGithubImportPlan(record);
-  assertGithubImportReplayPreflight(pmRoot, record);
+  assertGithubImportReplayPlanPrivacy(pmRoot, record);
   if (opts.requireGitGate) {
     if (await importRecoveryIsComplete(pmRoot, record)) {
       // Retire only the operational receipt. Running the SDK writer again could
@@ -2322,7 +2339,7 @@ async function resumePendingGithubImport(pmRoot: string, repo: string, opts: Ato
   for (const id of ids) {
     const journal = pending.find(journal => journal.transactionId === id);
     if (selectedIds && journal?.itemIds.length && journal.itemIds.every(itemId => !selectedIds.has(itemId))) continue;
-    const record = await readGithubImportPlan(pmRoot, id);
+    const record = await readPersistedGithubImportPlan(pmRoot, id);
     if (!record || record.transactionId !== id || typeof record.repo !== "string") throw new GithubImportRecoveryError("github_import_plan_missing", `Transaction ${id} has no readable original plan. Restore its original plan or reconcile its journal before retrying; no new import may start.`);
     if (record.repo.toLowerCase() !== repo.toLowerCase()) continue;
     const originalTargets = validateGithubImportPlan(record);
@@ -2340,9 +2357,7 @@ async function resumePendingGithubImport(pmRoot: string, repo: string, opts: Ato
 // Shared import core (used by both the legacy command and the importer)
 // ---------------------------------------------------------------------------
 
-// Build the GitHub issues list URL. `since`, `assignee`, `labels` and `state`
-// are honored server-side; `milestone` is filtered client-side (the REST API
-// keys milestones by number, not title).
+/** Build the REST list URL, leaving milestone titles for client-side filtering. */
 export function buildIssuesUrl(repo: string, opts: ImportOptions): string {
   const pageSize = opts.limit === undefined ? 100 : Math.min(100, opts.limit + 1);
   let url = `${githubApiBase()}/repos/${repo}/issues?state=${opts.state}&per_page=${pageSize}`;
@@ -2456,7 +2471,7 @@ export async function fetchComments(issue: GhIssue, repo: string, token?: string
   return comments;
 }
 
-// Compose the pm item body for an issue, optionally appending its comments.
+/** Render the source body with an optional section of embedded issue comments. */
 export function composeBody(issue: GhIssue, comments: GhComment[]): string {
   let body = issue.body || "";
   if (comments.length > 0) {
@@ -2518,6 +2533,7 @@ export function composeBody(issue: GhIssue, comments: GhComment[]): string {
 //     reports "degraded" and proceeds unlocked with a warning, matching the
 //     pre-lock best-effort behavior.
 
+/** Allow another writer to reclaim an abandoned comment lock after five minutes. */
 export const IMPORT_LOCK_TTL_MS_DEFAULT = 5 * 60_000;
 /** Default total budget a caller waits to acquire a contended comment-sync lock before giving up and skipping that item's sync. */
 export const IMPORT_LOCK_WAIT_MS_DEFAULT = 30_000;
@@ -3871,6 +3887,11 @@ interface GithubImportMoveProof {
   folder(type: unknown): unknown;
 }
 
+/** Identify native update rows that can relocate an existing tracker file. */
+function isGithubImportTypeUpdate(row: GithubImportMutation): row is GithubImportMutation & { op: "update"; options: { type: string } } {
+  return row.op === "update" && typeof row.options?.type === "string";
+}
+
 /** Scan the live retained fields alongside the exact new rows before a new file can publish them. */
 async function preflightGithubImportFileMoves(
   workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
@@ -3882,7 +3903,7 @@ async function preflightGithubImportFileMoves(
   const revisions = new Map<string, ReturnType<typeof githubImportMoveRevision>>();
   const plannedItems: { itemId: string; fields: Record<string, unknown> }[] = [];
   for (const row of mutations) {
-    if (row.op !== "update" || typeof row.options?.type !== "string") continue;
+    if (!isGithubImportTypeUpdate(row)) continue;
     const destination = folder(row.options.type);
     if (typeof destination !== "string") throw new CommandError(`The destination type for GitHub import item ${row.id} is not registered.`, EXIT_CODE.USAGE);
     const current = await sdkLocateItem(pmRoot, row.id, settings.id_prefix, settings.item_format, types.type_to_folder);
@@ -3958,8 +3979,15 @@ function githubImportPreflightRefusal(preflight: ImportGateReceipt): GithubImpor
   }));
 }
 
-/** A saved passing verdict and a fresh passing scan are both required before any replay mutation. */
+/** Require the saved-plan scan and read-time live relocation scan before admitting a selected replay. */
 export function assertGithubImportReplayPreflight(pmRoot: string, record: GithubImportPlanRecord): void {
+  assertGithubImportReplayPlanPrivacy(pmRoot, record);
+  const refusal = recoveryMoveRefusals.get(record);
+  if (refusal) throw refusal.error;
+}
+
+/** A saved passing verdict and a fresh scan of the replay payload are required to resume any plan. */
+function assertGithubImportReplayPlanPrivacy(pmRoot: string, record: GithubImportPlanRecord): void {
   if (record.preflight?.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} has a failed or missing saved privacy preflight. Review the original plan and establish a passing preflight before explicit recovery.`);
   const current = scanGithubImportPreflight(pmRoot, record.entries, record.mutations, { ...record, entries: record.entries.map(recoveryEntry) });
   if (current.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...current.diagnostic, error: `Transaction ${record.transactionId} failed its replay privacy preflight. Recovery stopped.` }));
