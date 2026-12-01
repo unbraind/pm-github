@@ -763,8 +763,12 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   if (apply) {
     for (const entry of closures) {
-      if (entry.row.action !== "close" || unblocks.refusals.has(entry.row.item) || (!retry && entry.row.item !== onlyItem)) continue;
+      if (entry.row.action !== "close" || (!retry && entry.row.item !== onlyItem)) continue;
       handled.add(entry.row.item);
+      // A refused side effect is evidence about its own attempt. Always run
+      // an independently selected close against the current locked document.
+      const priorUnblockRefusal = unblocks.refusals.get(entry.row.item);
+      unblocks.refusals.delete(entry.row.item);
       const refusedForClose = new Map<string, CloseoutRow>();
       try {
         await observer?.("before_close");
@@ -800,7 +804,11 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
         for (const [id, row] of refusedForClose) unblocks.refusals.set(id, row);
       } catch (error: unknown) {
         if (error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) {
-          Object.assign(entry.row, { action: "skip", code: error.code, reason: error.message });
+          if (priorUnblockRefusal?.pr === entry.row.pr && priorUnblockRefusal.code === error.code) {
+            Object.assign(entry.row, priorUnblockRefusal);
+          } else {
+            Object.assign(entry.row, { action: "skip", code: error.code, reason: error.message });
+          }
           continue;
         }
         if (error instanceof PmCliError && (error.code === "closeout_revision_changed"
@@ -835,6 +843,9 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           "Dependent item revision changed during re-selection; automatic unblock held for review."));
       }
     }
+  }
+  if (retry) {
+    for (const id of handled) unblocks.refusals.delete(id);
   }
   const finalPlan = retry
     ? [...plan.filter(row => !unblocks.refusals.has(row.item)), ...unblocks.refusals.values()]

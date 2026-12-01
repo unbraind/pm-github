@@ -6,9 +6,10 @@ import fs, { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, mkdi
 import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { init, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, init, listAllComplete, readSettings, writeSettings, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, runImport, parseImportOptions, readGithubImportPlan, listUnfinishedGithubImports, acquireImportLock, type PreparedGithubImport } from "../index.ts";
 import { writeGithubStateAtomic } from "../durable-state.ts";
+import { withGithubImportOwners } from "../import-ownership.ts";
 import { withEnv, captureStderr } from "./helpers/mock-github-server.ts";
 
 /** Keep tracker persistence real while excluding inherited extension and global state. */
@@ -283,4 +284,85 @@ test("a replay directory sync failure leaves the existing journal and item histo
   await importGithubAtomic(root, "fixture/repo", [entry()]);
   assert.deepEqual(await listUnfinishedGithubImports(root), []);
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
+}));
+
+for (const level of ["plan directory", "transactions", "tracker", "unreadable discovery"] as const) {
+  test(`replay preserves the original import when ${level} sync fails before any journal`, {
+    skip: process.platform === "win32",
+  }, async () => tracker(async root => {
+    const { file, bytes } = await capturePlan(root);
+    const publicationError = new Error("Published original plan, directory flush failed");
+    await assert.rejects(writeGithubStateAtomic(file, bytes, {
+      exclusive: true, syncDirectory: () => Promise.reject(publicationError),
+    }), error => error === publicationError);
+    const before = nativeBytes(root);
+    const target = level === "tracker" ? root : level === "transactions" ? join(root, "transactions") : dirname(file);
+    const { open, readdir } = fs.promises;
+    let syncFailed = false;
+    fs.promises.open = (path, flags, mode) => {
+      if (path === target) {
+        syncFailed = true;
+        return Promise.reject(Object.assign(new Error("Cannot flush published plan"), { code: "EIO" }));
+      }
+      return open(path, flags, mode);
+    };
+    fs.promises.readdir = new Proxy(readdir, { apply(read, receiver, args) {
+      if (syncFailed && level === "unreadable discovery" && args[0] === dirname(file)) {
+        return Promise.reject(Object.assign(new Error("Cannot inspect retained plan names"), { code: "EIO" }));
+      }
+      return Reflect.apply(read, receiver, args);
+    } });
+    syncBuiltinESMExports();
+    const changed = { ...entry(), title: "Changed upstream issue", body: "Changed upstream body" };
+    try { await assert.rejects(importGithubAtomic(root, "fixture/repo", [changed])); }
+    finally {
+      Object.assign(fs.promises, { open, readdir });
+      syncBuiltinESMExports();
+    }
+    const retained = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    assert.deepEqual(nativeBytes(root), before);
+    assert.deepEqual(await listUnfinishedGithubImports(root), []);
+    const result = await importGithubAtomic(root, "fixture/repo", [changed]);
+    const [item] = (await listAllComplete({ includeBody: true }, { pmRoot: root })).items;
+    assert.equal(item?.title, entry().title);
+    assert.equal(item?.body, entry().body);
+    assert.equal(retained, bytes);
+    assert.equal(result.transactionId, JSON.parse(bytes).transactionId);
+    assert.equal(existsSync(file), false);
+  }));
+}
+
+
+test("ownership lease contention before the SDK starts keeps the original unjournaled plan", async () => tracker(async root => {
+  const settings = await readSettings(root);
+  await writeSettings(root, { ...settings, locks: { ...settings.locks, wait_ms: 0 } });
+  const held = await acquireLockLease(root, "github-ownership", 60, "fixture-peer", false, false, 0);
+  try {
+    await assert.rejects(withGithubImportOwners(root, [], async () => assert.fail("The peer still holds the lease")), { code: "lock_conflict" });
+  } finally { await held.release(); }
+
+  const peer = { ...entry(), issueNumber: 8, title: "Other repository issue",
+    description: "GH issue #8: https://github.com/fixture/other/issues/8", tags: ["gh:fixture/other#8"] };
+  await assert.rejects(importGithubAtomic(root, "fixture/other", [peer], {
+    onTransition: ({ transition }) => {
+      if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Keep the other repository’s journal active");
+    },
+  }), /interrupted/);
+  const pending = await listUnfinishedGithubImports(root);
+  assert.equal(pending.length, 1);
+
+  const { file, bytes } = await capturePlan(root);
+  await writeGithubStateAtomic(file, bytes, { exclusive: true });
+  const lease = await acquireLockLease(root, "github-ownership", 60, "fixture-peer", false, false, 0);
+  const changed = { ...entry(), title: "Changed upstream issue" };
+  try { await assert.rejects(importGithubAtomic(root, "fixture/repo", [changed])); }
+  finally { await lease.release(); }
+  assert.deepEqual(await listUnfinishedGithubImports(root), pending);
+  const retained = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  const result = await importGithubAtomic(root, "fixture/repo", [changed]);
+  const imported = (await listAllComplete({}, { pmRoot: root })).items.find(item => item.id === result.itemIds.get(entry().issueNumber));
+  assert.equal(imported?.title, entry().title);
+  assert.deepEqual(await listUnfinishedGithubImports(root), pending);
+  assert.equal(retained, bytes);
+  assert.equal(result.transactionId, JSON.parse(bytes).transactionId);
 }));

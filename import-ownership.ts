@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
@@ -7,10 +9,10 @@ import {
   runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr,
 } from "@unbrained/pm-cli/sdk";
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
-import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem } from "./import-fidelity.ts";
+import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem, GithubIdentityConflictError } from "./import-fidelity.ts";
 import { readGithubWorkspace } from "./workspace.ts";
 import { syncGithubImportPlanDirectory } from "./durable-state.ts";
-import type { PmItem } from "./index.ts";
+import { listUnfinishedGithubImports, type PmItem } from "./index.ts";
 
 const OWNER_REMEDY = "Restore the intended GitHub provenance only if this item belongs to that issue; otherwise use a different configured ID prefix or tracker. Keep the existing item and history. Reference tags do not grant ownership.";
 
@@ -308,14 +310,47 @@ export async function withGithubOwnershipLock<T>(pmRoot: string, run: (root: str
   finally { held.active = false; await lease.release(); }
 }
 
-/** Coordinate all ownership-changing paths before entering their native mutation guards. */
-export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
-  return withGithubOwnershipLock(pmRoot, async root => {
-    // A peer may have linked a complete plan without flushing its directory.
-    // Finish that persistence before any guarded SDK journal can start.
-    await syncGithubImportPlanDirectory(root);
-    return withGithubImportOwnersUnderLease(root, targets, run, work);
+/** Confirm that the native cleanup already preserves every visible plan in this namespace. */
+async function allVisiblePlansHavePendingJournals(root: string): Promise<boolean> {
+  const names = await readdir(join(root, "transactions", "pm-github")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
   });
+  const journals = await listUnfinishedGithubImports(root);
+  const pending = new Set(journals.map(journal => `${journal.transactionId}.json`));
+  return names.filter(name => name.endsWith(".json")).every(name => pending.has(name));
+}
+
+/** Coordinate ownership changes and preserve retained plans when the SDK write has not started. */
+export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
+  let tracker = pmRoot;
+  let enteredWrite = false;
+  let syncingPlan = false;
+  try {
+    return await withGithubOwnershipLock(pmRoot, async root => {
+      tracker = root;
+      // A peer may have linked a complete plan without flushing its directory.
+      // Finish that persistence before any guarded SDK journal can start.
+      syncingPlan = true;
+      await syncGithubImportPlanDirectory(root);
+      syncingPlan = false;
+      return withGithubImportOwnersUnderLease(root, targets, () => {
+        enteredWrite = true;
+        return run();
+      }, work);
+    });
+  } catch (error: unknown) {
+    // Definitive ownership refusals and errors from the SDK write keep their
+    // existing compensation and reporting contract.
+    if (enteredWrite || error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) throw error;
+    if (await allVisiblePlansHavePendingJournals(tracker).catch(() => false)) throw error;
+    const boundary = syncingPlan ? "could not sync the plan directory" : "could not start the guarded tracker write";
+    const message = `GitHub import ${boundary}. Keep the original plan and retry when this step can succeed.`;
+    writeStderr(`${message}\n`);
+    // This refusal is the transaction adapter's preserve-plan outcome. The
+    // separate diagnostic above distinguishes a transient pre-write failure.
+    throw new PmCliError(message, EXIT_CODE.CONFLICT, { code: "transaction_plan_mismatch" });
+  }
 }
 
 /** Infer the mutation callback from the public SDK so the declared minimum remains supported. */

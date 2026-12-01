@@ -150,7 +150,7 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign") {
+async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -161,20 +161,22 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
     const other = (await create({ title: "Peer prerequisite", type: "Issue", author: "fixture" }, sdk)).item.id;
     await update(blocker, { status: "in_progress" }, sdk);
     await update(dependent, { status: "blocked", blockedBy: blocker }, sdk);
-    /** Simulate a provider attaching ownership to an existing dependent. */
-    const attachForeignOwner = async () => mutateItem({
+    /** Apply a real peer ownership edit without changing the dependent’s blocker. */
+    const setOwner = async (repo: string) => mutateItem({
       pmRoot: root, id: dependent, settings: await readSettings(root), author: "fixture", op: "update",
       mutate: document => {
-        document.metadata.github_url = "https://github.com/other/project/issues/7";
+        document.metadata.github_url = `https://github.com/${repo}/issues/7`;
         return { changedFields: ["github_url"] };
       },
     });
-    if (mode === "foreign") await attachForeignOwner();
+    if (mode === "foreign") await setOwner("other/project");
     const files = [getItemPath(root, "Issue", dependent), getHistoryPath(root, dependent)];
     let before = files.map(file => readFileSync(file, "utf8"));
+    const ownerCorrected = mode === "owner_corrected";
+    const directAfterRefusal = ownerCorrected || mode === "owner_still_foreign";
     const separatePr = mode === "retry_separate_pr";
     const revisionThenForeign = mode === "revision_then_foreign";
-    const separatelyAuthorized = mode === "handled" || mode === "retry_handled" || separatePr;
+    const separatelyAuthorized = mode === "handled" || mode === "retry_handled" || separatePr || ownerCorrected;
     const retryBlocker = mode === "retry_changed" || mode === "retry_handled" || separatePr;
     let locks = 0;
     let attempts = 0;
@@ -182,7 +184,8 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       const head = "a".repeat(40);
       const number = Number(/\/pulls\/(\d+)/.exec(endpoint)?.[1]);
       const link = (id: string) => `Closes https://github.com/${repo}/blob/main/.agents/pm/issues/${id}.toon`;
-      const body = number === 2 ? link(revisionThenForeign ? other : dependent) : [link(blocker), ...(!separatePr && (separatelyAuthorized || mode === "foreign_race") ? [link(dependent)] : [])].join("\n");
+      const body = number === 3 ? link(dependent) : number === 2 ? link(revisionThenForeign || directAfterRefusal ? other : dependent)
+        : [link(blocker), ...(!separatePr && !directAfterRefusal && (separatelyAuthorized || mode === "foreign_race") ? [link(dependent)] : [])].join("\n");
       const value = endpoint.includes("/commits?") ? [] : endpoint.includes("/pulls/") ? { number,
         body, merged: true, commits: 0,
         merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: prUrl(number),
@@ -191,16 +194,22 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
         : endpoint.includes("/check-runs") ? { total_count: 1, check_runs: [{ name: "CI", head_sha: head, status: "completed", conclusion: "success", app: { id: 7 } }] } : [];
       return { body: JSON.stringify(value) };
     } };
-    const report = await runCloseout(root, repo, { pr: separatePr || revisionThenForeign ? ["1", "2"] : ["1"], apply: true }, api, async point => {
-      if (point === "selection" && mode === "foreign_race") {
-        await attachForeignOwner();
+    const report = await runCloseout(root, repo, { pr: directAfterRefusal ? ["1", "2", "3"] : separatePr || revisionThenForeign ? ["1", "2"] : ["1"], apply: true }, api, async point => {
+      if (point === "selection" && (mode === "foreign_race" || directAfterRefusal && attempts === 0)) {
+        await setOwner("other/project");
         before = files.map(file => readFileSync(file, "utf8"));
       }
       if (point === "before_close") {
         attempts++;
+        if (attempts === 2 && ownerCorrected) {
+          const prior = (await get(dependent, {}, sdk)).item;
+          assert.equal(prior.status, "blocked");
+          assert.equal(prior.github_url, "https://github.com/other/project/issues/7");
+          await setOwner(repo);
+        }
         if (attempts === 1 && retryBlocker) await update(blocker, { title: "Peer edit before lock" }, sdk);
         if (attempts === 2 && revisionThenForeign) {
-          await attachForeignOwner();
+          await setOwner("other/project");
           before = files.map(file => readFileSync(file, "utf8"));
         }
       }
@@ -212,13 +221,18 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
     });
     const item = (await get(dependent, { depth: "full" }, sdk)).item;
     assert.equal(report.failed, 0);
-    assert.equal(report.closed, separatelyAuthorized || revisionThenForeign ? 2 : 1);
+    assert.equal(report.closed, ownerCorrected ? 3 : separatelyAuthorized || revisionThenForeign || directAfterRefusal ? 2 : 1);
     assert.equal(item.status, mode === "stable" ? "open" : separatelyAuthorized ? "closed" : "blocked");
     if (separatelyAuthorized) {
       const decisions = report.plan.filter(row => row.item === dependent);
-      assert.deepEqual(decisions.map(row => [row.action, row.pr]), [["close", separatePr ? 2 : 1]]);
+      assert.deepEqual(decisions.map(row => [row.action, row.pr]), [["close", ownerCorrected ? 3 : separatePr ? 2 : 1]]);
       const audit = readFileSync(files[1]!, "utf8").trim().split("\n").map(line => JSON.parse(line) as { op: string; author: string });
       assert.equal(audit.filter(event => event.op === "close" && event.author === "pm-github").length, 1);
+    }
+    if (mode === "owner_still_foreign") {
+      const decisions = compactCloseoutReport(report).plan.filter(row => row.item === dependent);
+      assert.deepEqual(decisions.map(row => [row.action, row.pr, row.code]), [["refuse", 3, "github_import_owner_conflict"]]);
+      assert.deepEqual(files.map(file => readFileSync(file, "utf8")), before);
     }
     if (mode === "changed" || mode === "retry_changed") {
       assert.equal(item.blocked_by, other);
@@ -259,7 +273,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 

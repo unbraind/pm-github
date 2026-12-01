@@ -115,3 +115,5 @@ If closing a blocker would automatically unblock an item with conflicting or for
 A retry selects a fresh direct delivery decision for its own item. A revision hold on an implicit SDK unblock is deferred until the other direct closes have run. If that dependent has its own authorized delivery, its direct attempt determines the reported outcome.
 
 Closeout checks the raw authority and path of an evidence pagination URL before comparing endpoints. A link with controls or traversal in that portion cannot supply head evidence. Dot text in a query or fragment stays valid.
+
+An automatic-unblock refusal records what happened during that blocker’s close. Each independently selected direct delivery still checks the dependent’s current ownership under its own SDK lock. The direct result takes precedence, carrying the delivering PR’s identity if ownership changes or remains in conflict.
