@@ -63,6 +63,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
 
@@ -260,6 +261,8 @@ export interface AtomicImportOptions {
   updateOnly?: boolean;
   /** Require complete side data for gated callers; every atomic import requires passing privacy preflight. */
   gate?: boolean;
+  /** Require a readable Git diff before changing tracker content. */
+  requireGitGate?: boolean;
   /** A snapshot-bound invocation cannot resume an unrelated recorded source plan. */
   requireFreshSource?: boolean;
   /** Recover issue dependency side effects from the recorded source bodies. */
@@ -1372,6 +1375,11 @@ function importReferenceMutations(entries: readonly PreparedGithubImport[]) {
     entry.localReferences?.length ? [localIssueReferenceMutation(entry.localReferences)] : []);
 }
 
+/** Report citation edges from the original entries in stable source order. */
+function importReferenceLinks(entries: readonly PreparedGithubImport[]): LocalIssueReference[] {
+  return [...entries].sort((a, b) => a.issueNumber - b.issueNumber).flatMap(entry => entry.localReferences ?? []);
+}
+
 /** Keep persisted rows readable when compiling the package against its minimum SDK. */
 type GithubImportMutation = BulkItemMutation | GithubFinalizeMutation;
 
@@ -1771,6 +1779,7 @@ interface SdkTransactionJournal {
   transactionId?: unknown;
   status?: unknown;
   stepIds?: unknown;
+  recoveryData?: unknown;
 }
 
 /** Extract the mutation target ids from journal step ids like `1-update-<item>-<hash>`. @internal */
@@ -1925,7 +1934,7 @@ async function commitGithubImportTransactionUnchecked(config: {
     // final results, not a per-invocation delta, so create/update counts cannot
     // be reconstructed truthfully. Report the recovered batch separately.
     const recovered = Boolean(result?.recovered);
-    const referenceLinks = [...entries].sort((a, b) => a.issueNumber - b.issueNumber).flatMap(entry => entry.localReferences ?? []);
+    const referenceLinks = importReferenceLinks(entries);
     return {
       transactionId,
       recovered,
@@ -2086,7 +2095,7 @@ export async function importGithubAtomic(
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
   validateGithubImportPlan(plan);
-  if (opts.gate) assertImportWriteGate({ pmRoot });
+  if (opts.requireGitGate) assertImportWriteGate({ pmRoot });
   await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
   const result = await commitGithubImportTransaction({ pmRoot, repo, entries: plan.entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit });
   await removeGithubImportPlan(pmRoot, transactionId);
@@ -2190,6 +2199,29 @@ export function validateGithubImportPlan(record: GithubImportPlanRecord, items?:
   return itemIds;
 }
 
+/** Check authoritative item files even when the SDK already considers the import committed. */
+async function verifyRecoveredImportOwners(pmRoot: string, repo: string, itemIds: ReadonlyMap<number, string>, entries?: readonly PreparedGithubImport[]): Promise<void> {
+  const snapshot = await readGithubOwnershipSnapshot(pmRoot, [repo]);
+  const byIssue = new Map(entries?.map(entry => [entry.issueNumber, entry]));
+  for (const [number, id] of itemIds) {
+    const item = snapshot.byId.get(id);
+    if (!item) throw new GithubImportRecoveryError("github_import_owner_conflict", `Recovered target ${id} is missing; no publication is permitted.`);
+    const entry = byIssue.get(number);
+    assertGithubImportOwner(item, entry ? githubImportTarget(repo, entry, id) : { id, repo, number }, snapshot);
+  }
+}
+
+/** Prove the exact saved SDK rows already committed and require no further tracker writes. */
+async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlanRecord): Promise<boolean> {
+  if (record.finalization !== "transaction" || record.linkDeps || record.entries.some(entry => entry.syncAnnotations)) return false;
+  const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${record.transactionId}.json`), "utf8")
+    .then(text => JSON.parse(text) as SdkTransactionJournal)
+    .catch(() => undefined);
+  return journal?.status === "committed" && journal.transactionId === record.transactionId && isDeepStrictEqual(journal.recoveryData, {
+    kind: "item-mutations-v1", createCompensation: "delete", mutations: githubImportSdkMutations(record),
+  });
+}
+
 /**
  * Resume one interrupted github-import journal by replaying its persisted
  * original plan. The plan — never a re-derivation from current item state —
@@ -2206,7 +2238,17 @@ export async function resumeGithubImport(
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const itemIds = validateGithubImportPlan(record);
   assertGithubImportReplayPreflight(pmRoot, record);
-  if (opts.gate) assertImportWriteGate({ pmRoot });
+  if (opts.requireGitGate) {
+    if (await importRecoveryIsComplete(pmRoot, record)) {
+      // Retire only the operational receipt. Running the SDK writer again could
+      // recreate a journal if it was concurrently collected after the proof.
+      await verifyRecoveredImportOwners(pmRoot, record.repo, itemIds, record.entries);
+      await removeGithubImportPlan(pmRoot, record.transactionId);
+      return { transactionId: record.transactionId, recovered: true, recoveredItems: record.entries.length,
+        imported: 0, updated: 0, itemIds, referenceLinks: importReferenceLinks(record.entries) };
+    }
+    assertImportWriteGate({ pmRoot });
+  }
   const { commitItemMutations: commit } = await resolveAtomicSdkFunctions(opts);
   const result = await commitGithubImportTransaction({
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
@@ -3880,20 +3922,15 @@ export async function runImport(
   }
   const repo = repoArg;
   const recoveryRoot = sdkResolvePmRoot(process.cwd(), pmPath);
-  const recovered = await resumePendingGithubImport(recoveryRoot, repo, { gate: opts.gate }, async record => {
+  const recovered = await resumePendingGithubImport(recoveryRoot, repo, { gate: opts.gate, requireGitGate: opts.gate }, async record => {
     if (opts.expectSource !== undefined) refuseSnapshotRecovery();
     if (opts.dryRun) throw new GithubImportRecoveryError("github_import_plan_pending", `Transaction ${record.transactionId} must replay its original plan before a fresh preview. Retry without --dry-run.`);
   });
   if (recovered) {
     if (opts.gate) {
-      const snapshot = await readGithubOwnershipSnapshot(recoveryRoot, [repo]);
-      for (const [number, id] of recovered.itemIds) {
-        const item = snapshot.byId.get(id);
-        if (!item) throw new GithubImportRecoveryError("github_import_owner_conflict", `Recovered target ${id} is missing; no publication is permitted.`);
-        assertGithubImportOwner(item, { id, repo, number }, snapshot);
-      }
+      await verifyRecoveredImportOwners(recoveryRoot, repo, recovered.itemIds);
+      gateImportWrites(recoveryRoot);
     }
-    if (opts.gate) gateImportWrites(recoveryRoot);
     return { transactionId: recovered.transactionId, recovered: recovered.recovered, recoveredItems: recovered.recoveredItems,
       imported: recovered.imported, updated: recovered.updated, adopted: 0, skipped: 0, atomic: true, replayedOriginalPlan: true,
       ...(recovered.commentWriteFailures ? { commentWriteFailures: recovered.commentWriteFailures } : {}),
@@ -4196,7 +4233,7 @@ export async function runImport(
     const result: Omit<GithubImportCommitResult, "transactionId"> & { transactionId?: string } = unchanged ? { transactionId: undefined, recovered: false, recoveredItems: undefined, imported: 0, updated: 0,
       itemIds: new Map(prepared.map(entry => [entry.issueNumber, entry.match!.id!])) }
       : await (dependencies.commitAtomic ? dependencies.commitAtomic(pmRoot, repo, transaction) : importGithubAtomic(pmRoot, repo, transaction, {
-        gate: opts.gate, requireFreshSource: opts.expectSource !== undefined, linkDeps: opts.linkDeps, dependencyIssues: filtered,
+        gate: opts.gate, requireGitGate: opts.gate, requireFreshSource: opts.expectSource !== undefined, linkDeps: opts.linkDeps, dependencyIssues: filtered,
       }));
     for (const entry of prepared) if (!changed.includes(entry)) result.itemIds.set(entry.issueNumber, entry.match!.id!);
     if (opts.gate) verifyImportedProvenance(await readImportItems(), prepared, repo);

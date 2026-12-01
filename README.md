@@ -908,9 +908,18 @@ Every field persisted in the recovery plan, including source bodies and dependen
 
 For a mirror originally imported as a `Task` with GitHub comments embedded in its body, use the same type and comment options on both calls. Preview with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --dry-run --json`. Review the target ID, `previous_type`, `type`, and the GitHub comment counts in `github_comments`. Apply with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --expect-source SNAPSHOT`, substituting the preview's `source_snapshot`.
 
-For other mirrors, substitute the existing item's type and use its original comment options in both commands. Use `--comments-mode annotations` for native comments only, `--comments-mode both` for body and native comments, or omit both comment flags if the mirror was imported without comments. The import replaces the full mirrored body using the selected comment mode. The preview counts the GitHub comments selected for each destination. Native annotation writes deduplicate existing comments. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
+For other mirrors, substitute the existing item's type and replace the entire comment flag set in both commands.
 
-After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. A completed SDK journal cannot substitute for missing item files.
+| Original comment destination | Complete comment flags |
+| --- | --- |
+| Body only | `--with-comments --comments-mode body` |
+| Native annotations only | `--comments-mode annotations` |
+| Body and native annotations | `--comments-mode both` |
+| Without comments | Omit both flags |
+
+Remove `--with-comments` or its `--include-comments` alias for native annotations only. Combining it with `--comments-mode annotations` selects both destinations. The import replaces the full mirrored body using the selected comment mode. The preview counts the GitHub comments selected for each destination. Native annotation writes deduplicate existing comments. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
+
+After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. If the SDK journal already committed the exact plan and no side writes remain, recovery verifies the owners and retires only the operational plan. The publication check verifies the owners again and requires a readable Git diff. A completed SDK journal cannot substitute for missing item files.
 
 The `gate` receipt reports the verdict, scanned file count, findings, and allowlisted count. Each finding includes `match_offset` (the starting character offset of the hashed match within the scanned field value, or the serialized added line for tracker text) and `excerpt`. Host-path excerpts show only the root initial, such as `/h***/…`; other matches use `[redacted]`. Human-readable workflow diagnostics include the same evidence. Full paths and secrets never appear. Recognizable bare-root JavaScript regex literals immediately used with `.test()` or `.exec()` are distinguished from paths; quoted host paths and slash-separated host paths remain refused, including inside code and regex source. Ambiguous quote contexts remain refused. Whole JSON-serialized fields retain the same distinction after decoding; TOON wrappers are recognized only in tracker text.
 

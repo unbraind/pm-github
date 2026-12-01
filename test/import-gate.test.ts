@@ -319,13 +319,22 @@ test("gated preview discloses the effective type and comment projection across i
     await createImportMirror({ title: "Previous mirror", type: "Task", tags: "gh:acme/widgets#44" }, { pmRoot });
     const dependencies = { resolveToken: () => undefined, fetchIssues: async () => [source],
       fetchIssueComments: async () => [note], fetchIssueTimeline: async () => [] };
+    const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const modes = [
-      { flags: {}, embedded: 0, annotations: 0 },
-      { flags: { "with-comments": true, "comments-mode": "body" }, embedded: 1, annotations: 0 },
-      { flags: { "comments-mode": "annotations" }, embedded: 0, annotations: 1 },
-      { flags: { "comments-mode": "both" }, embedded: 1, annotations: 1 },
+      { destination: "Without comments", embedded: 0, annotations: 0 },
+      { destination: "Body only", embedded: 1, annotations: 0 },
+      { destination: "Native annotations only", embedded: 0, annotations: 1 },
+      { destination: "Body and native annotations", embedded: 1, annotations: 1 },
     ];
-    for (const atomic of [false, true]) for (const { flags, embedded, annotations } of modes) {
+    for (const atomic of [false, true]) for (const { destination, embedded, annotations } of modes) {
+      const row = readme.split("\n").find(line => line.startsWith(`| ${destination} | `));
+      assert.ok(row, `README must provide the complete option set for ${destination}`);
+      const tokens = (row.match(/`([^`]+)`/)?.[1] ?? "").split(" ");
+      const flags = {
+        ...(tokens.includes("--with-comments") ? { "with-comments": true } : {}),
+        ...(tokens.includes("--include-comments") ? { "include-comments": true } : {}),
+        ...(tokens.includes("--comments-mode") ? { "comments-mode": tokens[tokens.indexOf("--comments-mode") + 1] } : {}),
+      };
       const result = await runImport("acme/widgets", root, parseImportOptions({ gate: true, dryRun: true, atomic, type: "issue", ...flags }), dependencies);
       const [projection] = Reflect.get(result, "plan");
       assert.equal(projection.previous_type, "Task");

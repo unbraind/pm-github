@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T02:31:49.828Z"
+updated_at: "2026-12-01T03:53:00.383Z"
 author: codex-agent
-comments[13]{created_at,author,text}:
+comments[16]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -23,13 +23,16 @@ comments[13]{created_at,author,text}:
   "2026-12-01T02:23:58.901Z",codex-agent,"Re-review round 1 covers three rules: verify gate inputs before any mutating path, disclose and preserve the operator-selected type and comment projection, and run default preflight against the same recovery projection as staging. The PR contains current main. Scope is limited to files already in this PR."
   "2026-12-01T02:30:24.600Z",codex-agent,"Behavioral reverts used the previous PR head with the new regression tests. The non-Git route matrix failed because the prior replay changed the mirror and append-only history and removed the recovery plan before refusing. The default helper matrix failed the clean replacement with verdict fail. With the new implementation built in a disposable copy, reverting only the README recipe made the packed preview report Issue for a Task, failing the regression. Without the projection output the preview failed earlier on the missing type. The current recipe carries the same type and comment flags and source snapshot across preview and apply."
   "2026-12-01T02:31:43.453Z",codex-agent,"Re-review regressions passed 12/12 through pinned pm test (filtering the two tracked files). The initial link used a two-minute default and timed out during packed setup. The rerun used a 900-second harness timeout with the same assertions. A separate named compatibility run passed 21/21 across six files, including all five inventory checks, the interrupted refresh cases, direct and command annotation recovery, and legacy TOON in a plain tracker. Build, typecheck, test-source typecheck, lint and identity inventory passed. No matching defect was confirmed outside the files already changed. The earlier Cubic suggestion to remove the GitHub tag and URL conflicts with the required sync matching contract for the generated fallback item."
+  "2026-12-01T03:43:46.350Z",codex-agent,"Re-review round 2. Bound the Git prerequisite to routes that can write publishable state. For a terminal native journal with matching recovery data and no remaining side writes, validate current ownership and retire only the completed recovery receipt. Preserve the existing SDK side-data gate contract. Document complete comment flag sets for each mode and test the parsed destinations. Main is current and the existing PR file list stays in scope."
+  "2026-12-01T03:48:11.611Z",codex-agent,"Behavioral revert proofs in disposable copies. Reverting the terminal-receipt path blocked the publication-race test and left a verified terminal receipt behind. Restoring the pre-review SDK gate wiring also blocked the existing direct atomic preflight case. Reverting just the native-only README flag set to include with-comments made the documented preview embed one GitHub comment where zero were expected. The in-scope matrix tests retained plans for active, missing, mismatched, legacy, annotation, and dependency cases."
+  "2026-12-01T03:52:51.575Z",codex-agent,"Round 2 verification passed. The pinned linked run passed 12 of 12 with the unchanged 45-second per-command limit after one concurrent local run ended the packed Bun process. The final focused repeat passed 5 of 5 including the two unmodified prior CI failures. A separate four-file compatibility selection passed 19 of 19. Build, typecheck, test-source typecheck, lint and identity inventory passed. The CLI Git gate is separate from the SDK side-data completeness option. Terminal recovery reads a committed SDK journal with exact original mutation rows and no remaining side writes, verifies live ownership, and retires only the operational receipt. The command still checks ownership and the Git diff before publication. No fixture changes outside the existing PR scope are needed."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[4]:
+tests[5]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -63,6 +66,16 @@ tests[4]:
       source_ref: fix/import-preflight-stale-mirror
     updated_by: codex-agent
     updated_at: "2026-12-01T02:29:00.222Z"
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"gated import write routes|gated recovery retires|gated preview discloses|packed npm and Bun consumers refresh|released full-match snapshot|default preflight|recovery preflight refuses|a recovered target deleted|Round7 failed atomic preflight\" test/import-gate.test.ts test/review-round3-identity.test.ts test/round-seven.test.ts test/round-seventeen.test.ts"
+    scope: project
+    timeout_seconds: 900
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T03:45:14.219Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+    updated_by: codex-agent
+    updated_at: "2026-12-01T03:45:42.802Z"
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

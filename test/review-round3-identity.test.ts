@@ -171,14 +171,14 @@ test("gated import write routes leave items, history and recovery unchanged when
   const apply = (atomic: boolean, gate = true) => runImport(repo, root, parseImportOptions({ atomic, gate, type: "Task" }), { fetchIssues });
   // Reads may populate disposable SDK caches. Compare documents and durable journals byte for byte.
   const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([file]) => !file.startsWith("runtime/")));
-  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { gate: true, onTransition: context => {
     if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Retain before writing");
   } }), /interrupted/);
   const [pending] = await listUnfinishedGithubImports(root);
   const plan = (await readGithubImportPlan(root, pending!.transactionId))!;
   const interrupted = durable();
-  for (const run of [() => apply(false), () => apply(true), () => importGithubAtomic(root, repo, [entry], { gate: true }),
-    () => resumeGithubImport(root, plan, { gate: true })]) {
+  for (const run of [() => apply(false), () => apply(true), () => importGithubAtomic(root, repo, [entry], { gate: true, requireGitGate: true }),
+    () => resumeGithubImport(root, plan, { gate: true, requireGitGate: true })]) {
     await assert.rejects(run, /not inside a Git work tree/);
     assert.deepEqual(durable(), interrupted);
   }
@@ -186,10 +186,55 @@ test("gated import write routes leave items, history and recovery unchanged when
   assert.equal(Reflect.get(recovered, "replayedOriginalPlan"), true);
   assert.equal((await get(item.id, {}, { pmRoot: root })).item.body, source.body);
   const before = durable();
-  for (const run of [() => apply(false), () => apply(true), () => importGithubAtomic(root, repo, [entry], { gate: true })]) {
+  for (const run of [() => apply(false), () => apply(true), () => importGithubAtomic(root, repo, [entry], { gate: true, requireGitGate: true })]) {
     await assert.rejects(run, /not inside a Git work tree/);
     assert.deepEqual(durable(), before);
   }
+}));
+
+test("gated recovery retires a verified terminal receipt without replaying tracker writes", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const source = issue(repo);
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({}), undefined, undefined, undefined,
+    { items: [], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+    if (context.transition === "committed") throw new WorkspaceTransactionInterruptedError("Retain after the native commit");
+  } }), /committed journal/);
+  const [name] = readdirSync(join(root, "transactions/pm-github"));
+  const file = join(root, "transactions/pm-github", name!);
+  const record = (await readGithubImportPlan(root, name!.slice(0, -5)))!;
+  const journal = join(root, "transactions/sdk", name!);
+  const originalJournal = readFileSync(journal, "utf8");
+  const fetchIssues = async () => { throw new Error("Recovery must finish before fetching"); };
+  const recover = () => runImport(repo, root, parseImportOptions({ atomic: true, gate: true }), { fetchIssues });
+  const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([path]) => !path.startsWith("runtime/")));
+  const cases = [
+    { ...record, entries: [{ ...record.entries[0]!, syncAnnotations: true }] },
+    { ...record, linkDeps: true, dependencyIssues: [source] },
+    { ...record, finalization: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") },
+    { ...record, mutations: record.mutations.map(row => row.op === "update" ? { ...row, options: { ...row.options, title: "Different public row" } } : row) },
+  ];
+  for (const candidate of cases) {
+    writeFileSync(file, JSON.stringify(candidate));
+    const before = durable();
+    await assert.rejects(recover, /not inside a Git work tree/);
+    assert.deepEqual(durable(), before, "A plan with possible writes still needs Git");
+  }
+  writeFileSync(file, JSON.stringify(record));
+  writeFileSync(journal, JSON.stringify({ ...JSON.parse(originalJournal), transactionId: "another-transaction" }));
+  const mismatchedJournal = durable();
+  await assert.rejects(recover, /not inside a Git work tree/);
+  assert.deepEqual(durable(), mismatchedJournal);
+  rmSync(journal);
+  const withoutProof = durable();
+  await assert.rejects(recover, /not inside a Git work tree/);
+  assert.deepEqual(durable(), withoutProof);
+  writeFileSync(journal, originalJournal);
+  const before = durable();
+  await assert.rejects(recover, /not inside a Git work tree/);
+  const { [`transactions/pm-github/${name}`]: retired, ...documents } = before;
+  assert.ok(retired);
+  assert.deepEqual(durable(), documents, "The terminal path may retire only its own operational receipt");
 }));
 
 test("default preflight scans the same mirror projection as atomic staging", async () => tracker(async root => {
