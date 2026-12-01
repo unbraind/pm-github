@@ -145,5 +145,7 @@ test("Repository-wide refresh diagnoses foreign conflicts without selecting them
   assert.ok(stderr.some(line => line.includes("out_of_scope_github_owner_conflict") && line.includes(foreign.id!)));
   assert.throws(() => selectRefreshTargets([clean, foreign], "other/project"), { code: "github_import_owner_conflict" });
   assert.deepEqual(selectRefreshTargets([clean], " O/R/ ").map(target => target.id), [clean.id]);
+  assert.deepEqual(selectRefreshTargets([clean], " "), []);
+  assert.deepEqual(selectRefreshTargets([{ github_url: url }], "o/r"), []);
   assert.deepEqual([clean, foreign].map(value => bytes(root, value)), before);
 }));

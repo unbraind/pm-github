@@ -229,8 +229,8 @@ function citesIssue(item: PmItem, repo: string, number: number): "eligible" | Ci
   const assessment = inspectCitationReferences(normalized.flatMap(value => [value.source, value.text]), repo, number);
   if (!assessment.mentioned) return undefined;
   if (normalized.some(value => !value.stable)) return "normalization_limit";
-  if (assessment.unsafe) return "multiple_issues";
   const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
+  if (assessment.unsafe) return "multiple_issues";
   return intended ? "eligible" : "missing_intent";
 }
 

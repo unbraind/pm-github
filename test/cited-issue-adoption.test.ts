@@ -696,3 +696,13 @@ test("Citation inspection walks 100,000 bare references without rescanning prefi
     assert.deepEqual(qualified.citation_candidates, [{ id: "local", reason: "missing_intent" }]);
   } finally { String.prototype.lastIndexOf = original; }
 });
+
+
+test("Citation scan advances through multiple bare GitHub host positions", () => {
+  const local = { id: "local", body: `Related: github.com/${repo}/issues/30 github.com/${repo}/issues/30` };
+  const safe = resolveImportedIssue([local], issue, undefined, true);
+  assert.deepEqual(safe.citation_candidates, [{ id: local.id, reason: "missing_intent" }]);
+  const foreign = { ...local, body: local.body.replace(/github\.com\/[^ ]+$/, "github.com/other/project/issues/30") };
+  const unsafe = resolveImportedIssue([foreign], issue, undefined, true);
+  assert.deepEqual(unsafe.citation_candidates, [{ id: local.id, reason: "multiple_issues" }]);
+});

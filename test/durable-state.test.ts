@@ -24,6 +24,7 @@ for (const platform of ["win32", "linux", "darwin"] as const) test(`durable stat
     assert.equal(await readFile(file, "utf8"), '{"sequence":2}');
     assert.equal(githubStateSyncMode(false), "r+");
     assert.equal(githubStateSyncMode(true), process.platform === "win32" ? undefined : "r");
+    await syncGithubStatePath(join(root, "absent-directory"), true, "win32");
     await syncGithubStatePath(file, false);
     assert.equal(platformChecks, 2);
     await flushGithubWebhookState(file, options.platform);
