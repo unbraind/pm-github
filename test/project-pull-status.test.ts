@@ -46,14 +46,14 @@ function installPeerHook(root: string) {
 }
 
 /** Apply the registered source command with the same native peer as the packed hosts. */
-async function sourcePull(pmRoot: string) {
+async function sourcePull(pmRoot: string, ids?: string[]) {
   const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
   return withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
     PATH: join(repository, "node_modules/.bin") + delimiter + process.env.PATH }, () => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onRead: [], onIndex: [],
       onWrite: [{ layer: "project", name: "fixture-peer", run: ctx => editPullPeers(pmRoot, ctx) }] });
     const { result, stderr } = await captureStderr(() => harness.runCommand({ command: "github project sync",
-      args: ["acme/5"], options: { apply: true, pull: true }, pmRoot, global: { json: true } }));
+      args: ["acme/5"], options: { apply: true, pull: true, ...(ids && { ids: ids.join(",") }) }, pmRoot, global: { json: true } }));
     return { receipt: result.result, stderr: stderr.join("\n") };
   }));
 }
@@ -183,13 +183,13 @@ test("the locked history check reads only appended bytes regardless of prefix si
   try {
     writeFileSync(file, "");
     for (const prefixBytes of [0, 13, 4097, 100 * 1024 * 1024]) {
-      for (const patchPath of ["/metadata/title", "/metadata/status", "/metadata", ""]) {
+      for (const patchPath of ["/metadata/title", "/metadata/status", "/metadata/dependencies/0/id", "/metadata", ""]) {
         truncateSync(file, prefixBytes);
         const baseline = statSync(file, { bigint: true });
         const event = JSON.stringify({ patch: [{ op: "replace", path: patchPath, value: "München" }] }) + "\n";
         const bytes = Buffer.byteLength(event);
         appendFileSync(file, event);
-        assert.equal(projectStatusEditedSince(file, baseline), patchPath !== "/metadata/title");
+        assert.equal(projectStatusEditedSince(file, baseline, ["status", "dependencies"]), patchPath !== "/metadata/title");
         assert.deepEqual(ranges.splice(0), [[prefixBytes, bytes]]);
       }
     }
@@ -200,6 +200,24 @@ test("the locked history check reads only appended bytes regardless of prefix si
   } finally {
     fs.readSync = read;
     fs.readFileSync = readFile;
+  }
+});
+
+test("the Projects pull docs describe the append boundary for growing in-place rewrites", t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-prefix-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "row.jsonl");
+  for (const field of ["status", "blocked_by", "dependencies"]) {
+    const previous = `{"patch":[{"path":"/metadata/${field}","value":"before"}]}\n`;
+    writeFileSync(file, previous);
+    const baseline = statSync(file, { bigint: true });
+    writeFileSync(file, previous.replace("before", "edited") + '{"patch":[{"path":"/metadata/title"}]}\n');
+    assert.equal(statSync(file, { bigint: true }).ino, baseline.ino);
+    assert.ok(statSync(file, { bigint: true }).size > baseline.size);
+    if (!projectStatusEditedSince(file, baseline, [field])) {
+      const readme = readFileSync(join(repository, "README.md"), "utf8");
+      assert.match(readme, /An in-place rewrite that changes earlier bytes and grows the same file can escape this check/);
+    }
   }
 });
 
@@ -217,6 +235,54 @@ async function withPullBoard<T>(prefix: string, board: ReadonlyArray<readonly [s
     }
   }, run);
 }
+
+/** Set up one normal close with selected and unselected native dependents. */
+async function prepareFanout(pmRoot: string, prefix: string, peer: boolean) {
+  const context = { pmRoot, noExtensions: true };
+  const board = peer
+    ? [["seed", "In Progress"], ["blocker", "Done"], ["selected", "In Progress"], ["after", "In Progress"], ["working", "In Progress"]] as const
+    : [["retained", "Blocked"], ["blocker", "Done"], ["working", "In Progress"], ["reached", "Open"]] as const;
+  const dependents = peer ? ["selected", "unselected", "after", "trigger", "working", "reason", "rewired"] : ["retained", "working", "reached"];
+  const ids = board.map(([row]) => prefix + row);
+  for (const row of ["blocker", ...dependents, ...(peer ? ["seed"] : [])]) {
+    const id = prefix + row;
+    await create({ type: "Task", id, title: row, status: row === "retained" || !dependents.includes(row) ? "open" : "blocked",
+      ...(dependents.includes(row) ? { blockedBy: prefix + "blocker" } : {}),
+      ...(row === "reason" ? { blockedReason: "Original native reason" } : {}),
+      ...(ids.includes(id) ? { tags: projectItemTag(ref, id) } : {}) }, context);
+  }
+  return { board, ids, read: async (row: string) => (await get(prefix + row, { depth: "full" }, context)).item };
+}
+
+for (const peer of [true, false]) test(`Projects pull guards and advances native close fan-out (${peer ? "peer" : "single writer"})`,
+  { timeout: testTime(120_000) }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "project-pull-fanout-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, noExtensions: true });
+    const prefix = `fixture-fanout-${peer ? "peer" : "single"}-`;
+    const { board, ids, read } = await prepareFanout(root, prefix, peer);
+    const { receipt, stderr } = await withPullBoard(prefix, board, () => sourcePull(root, ids));
+    const counts = receipt as { pulled: number; pullFailed: number };
+    assert.equal((await read("blocker")).status, "closed");
+    if (peer) {
+      for (const row of ["selected", "unselected", "after"]) {
+        assert.equal((await read(row)).status, "canceled", row);
+      }
+      assert.equal((await read("trigger")).status, "open");
+      assert.equal((await read("working")).title, "Independent native title");
+      for (const row of ["new", "rewired", "reason"]) assert.equal((await read(row)).status, "blocked", row);
+      assert.equal((await read("rewired")).blocked_by, prefix + "seed");
+      assert.equal((await read("reason")).blocked_reason, "Original native reason");
+      assert.match(stderr, /auto_unblock_failed:.*-unselected/);
+      assert.deepEqual([counts.pulled, counts.pullFailed], [3, 2], stderr);
+    } else {
+      assert.equal((await read("retained")).status, "blocked");
+      assert.equal((await read("reached")).status, "open");
+      assert.match(stderr, /would undo a Status already pulled/);
+      assert.deepEqual([counts.pulled, counts.pullFailed], [4, 0], stderr);
+    }
+    assert.equal((await read("working")).status, "in_progress");
+  });
 
 test("standalone pull preserves intervening Status edits and reports mixed outcomes in packed npm and Bun hosts", { timeout: testTime(240_000) }, async () => {
   const base = mkdtempSync(join(tmpdir(), "project-pull-status-"));
@@ -293,6 +359,18 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
       assert.ok(rows[0]!.closed_at);
       assert.equal(rows[2]!.closed_at, undefined);
       assert.equal(rows[5]!.title, "Native title");
+    }
+
+    for (const [launcher, format, peer] of [["npx", "json", true], ["bunx", "toon", false]] as const) {
+      const prefix = `fixture-${launcher}-fanout-${peer ? "peer" : "single"}-`;
+      const { board, ids, read } = await prepareFanout(pmRoot, prefix, peer);
+      await withPullBoard(prefix, board, async server => {
+        const { receipt, stderr } = await packedPull(launcher, format, server.baseUrl, ["--ids", ids.join(",")]);
+        const counts = receipt as { pulled: number; pullFailed: number };
+        assert.deepEqual([counts.pulled, counts.pullFailed], peer ? [3, 2] : [4, 0], stderr);
+        assert.equal((await read("working")).status, "in_progress");
+        if (peer) assert.equal((await read("unselected")).status, "canceled");
+      });
     }
   });
 });

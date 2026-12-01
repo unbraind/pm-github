@@ -62,10 +62,12 @@ import https from "node:https";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { spawnSync } from "node:child_process";
 import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
+import type { GithubBoardMutationEffects } from "./import-ownership.ts";
 import {
   PmClient, createPmCliExpectedError,
   comments as pmCommentsFn,
@@ -7033,18 +7035,18 @@ export function projectPullHistoryIds(directory: string): string[] {
   }
 }
 
-/** Capture stream identity and append position before the tracker read used to plan the pull. */
-function projectPullHistoryBaselines(pmRoot: string, ids: readonly string[]): Map<string, fs.BigIntStats | undefined> {
-  const selected = new Set(ids);
-  const baselines = new Map<string, fs.BigIntStats | undefined>();
-  for (const id of projectPullHistoryIds(path.join(pmRoot, "history"))) {
-    if (!selected.size || selected.has(id)) baselines.set(id, fs.statSync(sdkGetHistoryPath(pmRoot, id), { bigint: true, throwIfNoEntry: false }));
-  }
-  return baselines;
+/** Snapshot native stream identity and cursor for the full potential write set of a pull. */
+function projectPullHistoryBaselines(pmRoot: string): Map<string, fs.BigIntStats | null> {
+  return new Map(projectPullHistoryIds(path.join(pmRoot, "history")).map(id => [id, projectPullHistoryRevision(pmRoot, id)]));
 }
 
-/** Check the locked stream for a Status edit or a rewrite that invalidates the plan. @internal */
-export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | null): boolean {
+/** Read the generation and cursor while planning or acknowledging a committed native write. */
+function projectPullHistoryRevision(pmRoot: string, id: string): fs.BigIntStats | null {
+  return fs.statSync(sdkGetHistoryPath(pmRoot, id), { bigint: true, throwIfNoEntry: false }) ?? null;
+}
+
+/** Check the locked stream for edits to protected fields or an invalidated stream cursor. @internal */
+export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | null, fields: readonly string[] = ["status"]): boolean {
   const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!current) return baseline !== null;
   const start = baseline?.size ?? 0n;
@@ -7063,11 +7065,58 @@ export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats 
     if (fs.readSync(fd, appended, 0, appended.length, Number(start)) !== appended.length) return true;
     return appended.toString("utf8").trimEnd().split("\n").some(line => {
       const event = z.object({ patch: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(line));
-      return event.patch.some(op => ["", "/metadata", "/metadata/status"].includes(op.path));
+      return event.patch.some(({ path }) => path === "" || path === "/metadata" ||
+        fields.some(field => path === `/metadata/${field}` || path.startsWith(`/metadata/${field}/`)));
     });
   } finally {
     fs.closeSync(fd);
   }
+}
+
+interface ProjectPullSnapshot {
+  item: PmItem;
+  history: fs.BigIntStats | null;
+  row?: PullPlanEntryLike;
+  fulfilled: boolean;
+}
+
+const STALE_PULL_STATUS = "Tracker Status changed after planning. Build a fresh Projects sync plan.";
+
+/** Fence each native dependent transition and acknowledge only writes committed by this SDK invocation. */
+function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | undefined,
+  snapshots: ReadonlyMap<string, ProjectPullSnapshot>, approved: Set<string>,
+): GithubBoardMutationEffects {
+  return {
+    related(context) {
+      const before = context.before!.metadata;
+      const after = context.after!.metadata;
+      const id = before.id;
+      const snapshot = snapshots.get(id);
+      const fields = context.changed_fields;
+      if (!snapshot || canonicalGithubStatus(before.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses) ||
+          fields.some(field => field !== "status" && !isDeepStrictEqual((before as PmItem)[field], snapshot.item[field])) ||
+          projectStatusEditedSince(sdkGetHistoryPath(pmRoot, id), snapshot.history, fields)) {
+        throw new CommandError("Tracker Status or unblock fields changed after planning. Build a fresh Projects sync plan.");
+      }
+      if (snapshot.fulfilled && canonicalGithubStatus(after.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses)) {
+        throw new CommandError("Automatic unblocking would undo a Status already pulled from the board.");
+      }
+      approved.add(id);
+      if (!snapshot.row) return;
+      const row = snapshot.row;
+      const binding = getProjectWriteBinding(row)!;
+      return { owners: binding.owners, check: (item, peers) => assertProjectWriteBinding(binding.scope, row.itemId, item, peers) };
+    },
+    committed(context) {
+      const id = context.item_id!;
+      if (!approved.delete(id)) return;
+      const snapshot = snapshots.get(id)!;
+      snapshot.history = projectPullHistoryRevision(pmRoot, id);
+      snapshot.item = structuredClone(context.after!.metadata);
+      snapshot.fulfilled = snapshot.row !== undefined &&
+        canonicalGithubStatus(snapshot.item.status, statuses) === canonicalGithubStatus(snapshot.row.toStatus, statuses);
+    },
+  };
 }
 
 // Pull a board status onto its pm item. `closed` goes through `pm close`
@@ -7076,14 +7125,17 @@ export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats 
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
 export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry,
-  historyBaseline?: fs.BigIntStats | null,
+  historyBaseline?: fs.BigIntStats | null, snapshots?: ReadonlyMap<string, ProjectPullSnapshot>,
 ): Promise<{ changed: boolean; error?: string }> {
   try {
     const binding = getProjectWriteBinding(entry);
     if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
     const reason = `GitHub project status → ${entry.toStatus}`;
     const toStatus = canonicalGithubStatus(entry.toStatus, statuses);
-    const stale = "Tracker Status changed after planning. Build a fresh Projects sync plan.";
+    const snapshot = snapshots?.get(entry.pmId);
+    const startingStatus = snapshot?.item.status ?? entry.fromStatus;
+    const history = snapshot ? snapshot.history : historyBaseline;
+    const approved = new Set<string>();
     const result = await withGithubItemConsistency(pmRoot, entry.pmId, binding.owners, () => {
       const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
       if (toStatus === (statuses?.close_status ?? "closed")) return client.close(entry.pmId, reason);
@@ -7091,13 +7143,17 @@ export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, s
         ...(githubStatusIsTerminal(toStatus, statuses) ? { closeReason: reason } : {}) });
     }, (item, peers, persisted) => {
       assertProjectWriteBinding(binding.scope, entry.itemId, item, peers);
-      if (persisted && (canonicalGithubStatus(item.status, statuses) !== canonicalGithubStatus(entry.fromStatus, statuses) ||
-          (historyBaseline !== undefined && projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), historyBaseline)))) {
-        throw new CommandError(stale);
+      if (persisted && (canonicalGithubStatus(item.status, statuses) !== canonicalGithubStatus(startingStatus, statuses) ||
+          (history !== undefined && projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), history)))) {
+        throw new CommandError(STALE_PULL_STATUS);
       }
-    });
+      if (!persisted) approved.add(entry.pmId);
+    }, snapshots && projectPullEffects(pmRoot, statuses, snapshots, approved));
+    for (const warning of result.warnings) {
+      if (warning.startsWith("auto_unblock_failed:")) console.error(`  pull ${entry.pmId}: ${warning}`);
+    }
     // The SDK can skip mutation hooks when a peer already applied the target status.
-    return result.changed_fields.includes("status") ? { changed: true } : { changed: false, error: stale };
+    return result.changed_fields.includes("status") ? { changed: true } : { changed: false, error: STALE_PULL_STATUS };
   } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
 }
 
@@ -7155,7 +7211,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const pullHistory = applyPull ? projectPullHistoryBaselines(workspace.pmRoot, scopedIds) : undefined;
+  const pullHistory = applyPull ? projectPullHistoryBaselines(workspace.pmRoot) : undefined;
   const allPm = readPmItems(ctx.pm_root);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
@@ -7230,9 +7286,16 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   let pulled = 0;
   let pullFailed = 0;
   if (applyPull && pullPlan) {
-    for (const e of pullActionable) {
-      if (prefer === "pm" && pushItemIds.has(e.itemId)) continue; // push wins
-      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, pullHistory!.get(e.pmId) ?? null);
+    const rows = pullActionable.filter(e => prefer !== "pm" || !pushItemIds.has(e.itemId));
+    const byId = new Map(rows.map(row => [row.pmId, row]));
+    const snapshots = new Map<string, ProjectPullSnapshot>();
+    for (const item of allPm) {
+      const id = item.id!;
+      snapshots.set(id, { item, history: pullHistory!.get(id) ?? null, row: byId.get(id), fulfilled: false });
+    }
+    for (const e of rows) {
+      if (snapshots.get(e.pmId)!.fulfilled) { pulled++; continue; }
+      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, snapshots);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

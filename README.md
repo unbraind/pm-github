@@ -825,7 +825,7 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm) syncs only the status of each linked item. Pull preserves native Status edits made after planning, including edits that restored the starting status, and continues with other rows. A history rewrite also refuses the affected row because it invalidates the plan. For mixed outcomes, JSON and TOON report successful transitions in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
+- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull checks each dependent before writing it and uses its own committed changes when applying later rows. For mixed outcomes, JSON and TOON report successful rows in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
@@ -843,6 +843,8 @@ For a tracker with items and no history directory, the `history-missing-stream-p
 ```bash
 pm config project set history-missing-stream-policy --policy auto_create
 ```
+
+The history check detects native stream replacements, truncation, and changes to guarded fields in appended events. It assumes that an existing stream grows by append. An in-place rewrite that changes earlier bytes and grows the same file can escape this check.
 
 > The GitHub Projects v2 item node id is case-sensitive but pm normalizes tag values to lowercase, so the node id is hex-encoded inside the provenance tag to round-trip losslessly. This is what makes re-sync idempotent instead of silently double-adding.
 
