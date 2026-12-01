@@ -109,3 +109,5 @@ across 13 authored modules (10026 lines and statements, 254 functions,
 **100/100/100/100** coverage with the same source counts. Both release gates
 passed type checking, build, docstrings, lint, duplication, privacy, production
 audit, packing, changelog and publish-attestation checks.
+
+If closing a blocker would automatically unblock an item with conflicting or foreign GitHub ownership, closeout reports that dependent item for review. The blocker close can succeed while the dependent item and its history stay unchanged.

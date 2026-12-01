@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { create, get, update, close, comments, docs, deleteItem, runWithActiveExtensions, setActiveExtensionServices, runWithReproducibleProcessEnvironment, PmCliError } from "@unbrained/pm-cli/sdk";
-import { runCloseout, type CloseoutApi, type CloseoutObserver } from "../closeout.ts";
+import { create, get, update, close, comments, docs, deleteItem, mutateItem, readSettings, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionServices, runWithReproducibleProcessEnvironment, PmCliError } from "@unbrained/pm-cli/sdk";
+import { runCloseout, compactCloseoutReport, type CloseoutApi, type CloseoutObserver } from "../closeout.ts";
 
 const repo = "fixture/project";
 const prUrl = (number: number) => `https://github.com/${repo}/pull/${number}`;
@@ -140,7 +140,7 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "handled") {
+async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "handled" | "foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -151,6 +151,15 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
     const other = (await create({ title: "Peer prerequisite", type: "Issue", author: "fixture" }, sdk)).item.id;
     await update(blocker, { status: "in_progress" }, sdk);
     await update(dependent, { status: "blocked", blockedBy: blocker }, sdk);
+    if (mode === "foreign") await mutateItem({
+      pmRoot: root, id: dependent, settings: await readSettings(root), author: "fixture", op: "update",
+      mutate: document => {
+        document.metadata.github_url = "https://github.com/other/project/issues/7";
+        return { changedFields: ["github_url"] };
+      },
+    });
+    const files = [getItemPath(root, "Issue", dependent), getHistoryPath(root, dependent)];
+    const before = files.map(file => readFileSync(file, "utf8"));
     let locks = 0;
     let attempts = 0;
     const api: CloseoutApi = { base: "https://api.github.com", next: () => undefined, get: async endpoint => {
@@ -181,11 +190,19 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       assert.equal(held.action, "needs_review");
       assert.match(held.reason, mode === "changed" ? /no delivery evidence/ : /automatic unblock held/);
     }
+    if (mode === "foreign") {
+      const row = compactCloseoutReport(report).plan.find(entry => entry.item === dependent);
+      assert.equal(row?.code, "github_import_owner_conflict");
+      assert.equal(row?.action, "needs_review");
+      assert.equal(row?.pr, 1);
+      assert.match(row.reason, /Automatic unblock refused/);
+      assert.deepEqual(files.map(file => readFileSync(file, "utf8")), before);
+    }
     assert.equal(report.plan.filter(row => row.action === "close").length, report.closed);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "changed", "retry_changed", "handled"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "changed", "retry_changed", "handled", "foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 

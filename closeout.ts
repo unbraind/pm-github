@@ -733,6 +733,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   let failed = 0;
   const handled = new Set<string>();
   const dependentConflicts = new Map<string, number>();
+  const refusedUnblocks = new Map<string, CloseoutRow>();
   /** Replace stale decisions with one fresh selection, retaining a reason when linkage disappeared. */
   async function reselect(id: string, pr: number): Promise<void> {
     handled.add(id);
@@ -750,6 +751,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   if (apply) {
     for (const entry of closures) {
       if (entry.row.action !== "close" || (onlyItem !== undefined && entry.row.item !== onlyItem)) continue;
+      const refusedForClose = new Map<string, CloseoutRow>();
       try {
         await observer?.("before_close");
         // The pinned SDK has no public close(expectedRevision). Its transactional hook runs
@@ -760,8 +762,16 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
               await observer?.("locked");
               // SDK close may also auto-unblock dependents. Every resulting write needs its own snapshot.
               const before = context.before!;
-              assertCloseoutGithubOwner(before.metadata, repo, await context.sdk.list());
               const id = before.metadata.id;
+              const peers = await context.sdk.list();
+              try { assertCloseoutGithubOwner(before.metadata, repo, peers); }
+              catch (error: unknown) {
+                if (id !== entry.row.item && error instanceof GithubImportOwnershipError) {
+                  refusedForClose.set(id, { item: id, pr: entry.row.pr, action: "needs_review", code: error.code,
+                    candidates: [entry.row.pr], reason: `Automatic unblock refused. ${error.message}` });
+                }
+                throw error;
+              }
               if (hashDocument(before) !== snapshots.get(id)) {
                 if (id !== entry.row.item) dependentConflicts.set(id, entry.row.pr);
                 throw new PmCliError("Closeout item revision changed.", 1, { code: "closeout_revision_changed" });
@@ -774,6 +784,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
         }));
         closed++;
         handled.add(entry.row.item);
+        for (const [id, row] of refusedForClose) refusedUnblocks.set(id, row);
       } catch (error: unknown) {
         if (error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) {
           entry.row.action = "skip"; entry.row.code = error.code; entry.row.reason = error.message;
@@ -811,8 +822,9 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
         reason: "Dependent item revision changed during re-selection; automatic unblock held for review." });
     }
   }
+  plan.push(...refusedUnblocks.values());
   return { command: "github closeout", repo, dry_run: !apply,
-    plan: onlyItem === undefined ? plan : plan.filter(row => row.item === onlyItem || dependentConflicts.has(row.item)), checks, closed, failed };
+    plan: onlyItem === undefined ? plan : plan.filter(row => row.item === onlyItem || dependentConflicts.has(row.item) || refusedUnblocks.has(row.item)), checks, closed, failed };
 }
 
 /** Keep actionable decisions and their checks while counting routine skips by stable code. */

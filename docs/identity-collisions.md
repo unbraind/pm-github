@@ -61,7 +61,7 @@ pm github identity --identity 'gh:example/project#7' \
 
 Preview validates the mutation through the SDK in a disposable tracker. Apply
 removes only the matching GitHub tag on the
-one selected duplicate through the SDK tag-removal operation. Retained stored tags,
+one selected duplicate through the SDK tag-removal operation. A prose mention alone cannot authorize a tag repair. Retained stored tags,
 including literal commas, are preserved byte-identical. It preserves provider identities, content,
 status, timestamps and release, except the SDK's normal mutation clock. It
 never edits GitHub or closes/deletes an item. A unique owner must independently

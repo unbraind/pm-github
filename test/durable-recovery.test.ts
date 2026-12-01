@@ -71,6 +71,19 @@ test("crash after plan fsync and before publication leaves zero-item imports usa
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
 }));
 
+/** Surface publication errors even if the staged callback never ran. */
+async function waitForStaging(staged: Promise<void>, settled: Promise<Error | undefined>): Promise<void> {
+  await Promise.race([staged, settled.then(error => { throw error ?? new Error("Publisher finished before staging"); })]);
+}
+
+test("A publisher that fails before staging gives the reader fixture its original error", async () => tracker(async root => {
+  const parent = join(root, "regular-file");
+  writeFileSync(parent, "This path cannot contain a directory");
+  const staged = new Promise<void>(() => {});
+  const settled = writeGithubStateAtomic(join(parent, "lease"), "candidate").then(() => undefined, error => error as Error);
+  await assert.rejects(waitForStaging(staged, settled), { code: "EEXIST" });
+}));
+
 for (const outcome of ["publish", "failure", "interruption"] as const) test(`concurrent state readers see only complete previous or published bytes (${outcome})`, async () => tracker(async root => {
   const file = join(root, "reader-state.json");
   const previous = { sequence: 1, text: "Previous receipt" };
@@ -90,11 +103,24 @@ for (const outcome of ["publish", "failure", "interruption"] as const) test(`con
     const handle = await fs.promises.open(staged, "r+");
     try { await handle.sync(); } finally { await handle.close(); }
   } });
-  const settled = publishing.then(() => undefined, error => error as Error);
+  let finished = false;
+  const settled = publishing.then(() => undefined, error => error as Error).finally(() => { finished = true; });
   try {
-    await paused;
+    await waitForStaging(paused, settled);
     const reads = await Promise.all(Array.from({ length: 32 }, () => fs.promises.readFile(file, "utf8")));
-    assert.ok(reads.every(text => text === JSON.stringify(previous)), "A concurrent reader observed unpublished or partial state");
+    const oldBytes = JSON.stringify(previous);
+    const newBytes = JSON.stringify(next);
+    assert.ok(reads.every(text => text === oldBytes), "A concurrent reader observed unpublished or partial state");
+    const readers = Array.from({ length: 4 }, async () => {
+      for (;;) {
+        const observed = await fs.promises.readFile(file, "utf8");
+        assert.ok(observed === oldBytes || observed === newBytes, "A reader active during publication observed partial state");
+        if (finished) return;
+      }
+    });
+    release();
+    const results = await Promise.allSettled(readers);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   } finally { release(); await settled; }
   const error = await settled;
   assert.equal(Boolean(error), outcome !== "publish");

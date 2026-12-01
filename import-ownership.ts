@@ -4,7 +4,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
   PmClient, acquireLockLease, listAllComplete, certifyCompleteListResult, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
   setActiveExtensionRegistrations, runActiveBeforeMutationHooks, runActiveOnReadHooks,
-  runActiveOnWriteHooks, runActiveOnIndexHooks,
+  runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr,
 } from "@unbrained/pm-cli/sdk";
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
 import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem } from "./import-fidelity.ts";
@@ -336,6 +336,11 @@ export function preserveGithubMutationGuardFailure(name: string, run: GithubOwne
   };
 }
 
+/** Emit the host's structured hook warnings through its diagnostic stream. */
+async function forwardGithubHookWarnings(result: Promise<string[]>): Promise<void> {
+  for (const warning of await result) writeStderr(`Warning: ${warning}\n`);
+}
+
 /** Preserve ambient delegates and registrations while installing one native ownership check. */
 async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegateName: string, check: GithubOwnershipMutationHook, run: () => Promise<T>): Promise<T> {
   const prior = AsyncResource.bind(runActiveBeforeMutationHooks);
@@ -344,9 +349,9 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
   return runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionRegistrations(registrations);
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
-      onRead: [{ layer: "project", name: delegateName, run: async context => { await onRead(context); } }],
-      onWrite: [{ layer: "project", name: delegateName, run: async context => { await onWrite(context); } }],
-      onIndex: [{ layer: "project", name: delegateName, run: async context => { await onIndex(context); } }],
+      onRead: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onRead(context)) }],
+      onWrite: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onWrite(context)) }],
+      onIndex: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onIndex(context)) }],
       beforeMutation: [{ layer: "project", name, run: preserveGithubMutationGuardFailure(name, async context => {
         // The current SDK derives the actor from the history author and the
         // caller's identity scope. The original scope is bound above.

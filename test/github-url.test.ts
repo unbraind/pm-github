@@ -171,3 +171,13 @@ for (const path of ["8\\..\\7", "8/..\\7", "8\\../7", "8\\7", "8%5c..%5c7"]) tes
   assert.equal(parseGithubIssueUrl("https://github.com/o/r/pull/7/")?.number, 7);
   assert.equal(parseGithubIssueUrl("https://github.com/o/r/issues/8/../7"), undefined);
 });
+
+test("Only URL path dot segments affect GitHub identity", () => {
+  for (const suffix of ["?template=/../patch", "#anchor/%2e%2e/item", "?route=%2f.%2f#other"]) {
+    assert.equal(parseGithubIssueUrl(first + suffix)?.key, "o/r#1");
+  }
+  for (const segment of ["..", "%2e%2e", ".%2e", "%2e."]) {
+    assert.equal(parseGithubIssueUrl(`https://github.com/o/r/issues/8/${segment}/1?view=all`), undefined);
+  }
+  assert.equal(parseGithubIssueUrl("https://github.com/o/r/issues/8/..  "), undefined);
+});

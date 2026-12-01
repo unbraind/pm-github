@@ -135,3 +135,15 @@ for (const number of ["9007199254740993", "9007199254740991"]) test(`external_re
   const outcome = await captureStderr(async () => warnGithubOwnershipScope(buildGithubOwnershipIndex([value]), [value]));
   assert.equal(outcome.stderr.some(line => line.includes("invalid_github_identity_number")), !safe);
 }));
+
+test("Repository-wide refresh diagnoses foreign conflicts without selecting them", async () => tracker(async root => {
+  const clean = await item(root, { github_url: url });
+  const foreign = await item(root, { github_url: "https://github.com/other/project/issues/7", external_ref: "gh:other/project#8" });
+  const before = [clean, foreign].map(value => bytes(root, value));
+  const { result, stderr } = await captureStderr(async () => selectRefreshTargets([clean, foreign], "o/r"));
+  assert.deepEqual(result.map(target => target.id), [clean.id]);
+  assert.ok(stderr.some(line => line.includes("out_of_scope_github_owner_conflict") && line.includes(foreign.id!)));
+  assert.throws(() => selectRefreshTargets([clean, foreign], "other/project"), { code: "github_import_owner_conflict" });
+  assert.deepEqual(selectRefreshTargets([clean], " O/R/ ").map(target => target.id), [clean.id]);
+  assert.deepEqual([clean, foreign].map(value => bytes(root, value)), before);
+}));

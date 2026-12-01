@@ -5,6 +5,7 @@ import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { parse } from "yaml";
 
 test("sync PR includes title/state conflicts from the pre-apply plan without quoting titles", () => {
   const workflow = readFileSync(new URL("../.github/workflows/pm-github-sync.yml", import.meta.url), "utf8");
@@ -28,5 +29,34 @@ test("sync PR includes title/state conflicts from the pre-apply plan without quo
     assert.doesNotMatch(output, /Issue #4|Do not publish/);
     assert.match(output, /ambiguous_legacy_github_identity: 1 item\(s\).*preserved/);
     assert.match(workflow, /cat "\$\{RUNNER_TEMP\}\/pm-github-import-conflicts.md"/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("No-diff sync reports safe preview conflicts without a review PR", () => {
+  const workflow = parse(readFileSync(new URL("../.github/workflows/pm-github-sync.yml", import.meta.url), "utf8")) as {
+    jobs: { sync: { steps: { name: string; run: string }[] } };
+  };
+  const script = Object.values(workflow.jobs).flatMap(job => job.steps).find(step => step.name === "Commit gated sync changes and open review PR")!.run;
+  const directory = mkdtempSync(join(tmpdir(), "import-conflicts-summary-"));
+  try {
+    const summary = join(directory, "summary");
+    writeFileSync(summary, "");
+    writeFileSync(join(directory, "pm-github-sync-scope.sh"), `
+tracker_scope=(tracker)
+verify_changelog_policy() { :; }
+gate_sync_change() { :; }
+restore_sync_setup() { :; }
+git() { [[ "$*" == "diff --cached --quiet -- tracker" || "$*" == "diff --cached --quiet -- CHANGELOG.md" ]]; }
+gh() { [[ "$1 $2" == "pr list" ]] && printf '[]'; }
+`);
+    const scope = { ...process.env, RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: summary, REPOSITORY: "o/r", SYNC_BRANCH: "sync", DEFAULT_BRANCH: "main" };
+    const conflicts = join(directory, "pm-github-import-conflicts.md");
+    for (const text of ["", "- Issue #7: title differs (curated title preserved)\n"]) {
+      writeFileSync(conflicts, text);
+      const result = spawnSync("bash", ["-euc", script], { env: scope, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /no PR is needed/);
+      assert.equal(readFileSync(summary, "utf8"), text ? `\n### Import conflicts for review\n\n${text}` : "");
+    }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

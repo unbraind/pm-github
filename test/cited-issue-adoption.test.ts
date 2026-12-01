@@ -669,8 +669,30 @@ test("citation adoption never overwrites an item that already carries structured
   assert.equal(matchImportedIssue([linkedReference], issue).item, linkedReference, "generic links do not establish another owner");
   const reference = { id: "upper-tag", title: `${repo}#30`, description: `Fixes ${repo}#30`, tags: ["GH:other/widgets#31"] };
   assert.equal(matchImportedIssue([reference], issue).item, reference, "reference tags do not establish another owner");
+  const canonical = { ...reference, id: "canonical-tag", tags: ["gh:other/widgets#31"] };
+  assert.equal(matchImportedIssue([canonical], issue).item, canonical, "canonical reference tags also grant no ownership");
   const native = { id: "native", description: "GitHub issue https://github.com/acme/widgets/issues/31", title: `Fix ${repo}#30` };
   assert.equal(matchImportedIssue([native], issue).item, undefined);
   const docs = { id: "docs", description: `Fixes ${repo}#30`, links: ["https://example.com/design"] };
   assert.equal(matchImportedIssue([docs], issue).item, docs);
+});
+
+test("Citation inspection walks 100,000 bare references without rescanning prefixes", () => {
+  const body = "issues 30 ".repeat(100_000);
+  const original = String.prototype.lastIndexOf;
+  let longLineLookups = 0;
+  try {
+    String.prototype.lastIndexOf = function (search: string, start?: number) {
+      assert.ok(search !== "github.com/" || this.length < body.length, "do not scan backwards for a host for each reference");
+      if (search === "\n" && this.length >= 100_000) assert.ok(++longLineLookups <= 2, "examine each line once");
+      return original.call(this, search, start);
+    };
+    for (const adopt of [false, true]) {
+      const match = resolveImportedIssue([{ id: "local", body }], issue, undefined, adopt);
+      assert.equal(match.item, undefined);
+      assert.deepEqual(match.citation_candidates, [{ id: "local", reason: "multiple_issues" }]);
+    }
+    const qualified = resolveImportedIssue([{ id: "local", body: `${repo}#30 `.repeat(100_000) }], issue);
+    assert.deepEqual(qualified.citation_candidates, [{ id: "local", reason: "missing_intent" }]);
+  } finally { String.prototype.lastIndexOf = original; }
 });

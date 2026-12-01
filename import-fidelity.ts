@@ -145,14 +145,8 @@ function hasOtherGithubUrl(text: string, repo: string, number: number): boolean 
   return false;
 }
 
-/** Read the immediately preceding repository without making every character a regex start position. */
-function citationRepositoryBefore(text: string, index: number, hash: boolean, lowered: string): string | undefined {
-  if (!hash) {
-    const start = lowered.lastIndexOf("github.com/", index);
-    if (start < 0) return undefined;
-    const token = /^[^\s<>"'`]+/.exec(text.slice(start))?.[0];
-    return token ? parseGithubIssueUrl(`https://${trimLocatorPunctuation(token)}`)?.repo : undefined;
-  }
+/** Read the repository immediately preceding a hash reference. */
+function citationRepositoryBeforeHash(text: string, index: number): string | undefined {
   const end = index;
   let repoStart = end;
   while (repoStart > 0 && /[\w.-]/.test(text[repoStart - 1]!)) repoStart--;
@@ -180,9 +174,18 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
         const suffix = raw.search(/[?#]/);
         return suffix < 0 ? " ".repeat(raw.length) : " ".repeat(suffix) + raw.slice(suffix);
       });
-      const loweredNonPath = nonPath.toLowerCase();
+      const hosts = nonPath.matchAll(/github\.com\//gi);
+      const urlToken = /^[^\s<>"'`]+/;
+      let nextHost = hosts.next();
+      let previousUrlRepo: string | undefined;
       for (const reference of nonPath.matchAll(/(?:issues[\s/:]*|pull[\s/:]*|#)([0-9]+)/gi)) {
-        const sourceRepo = citationRepositoryBefore(nonPath, reference.index, reference[0].startsWith("#"), loweredNonPath);
+        while (!nextHost.done && nextHost.value.index <= reference.index) {
+          const start = nextHost.value.index;
+          nextHost = hosts.next();
+          const token = urlToken.exec(nonPath.slice(start, nextHost.value?.index))![0];
+          previousUrlRepo = parseGithubIssueUrl(`https://${trimLocatorPunctuation(token)}`)?.repo;
+        }
+        const sourceRepo = reference[0].startsWith("#") ? citationRepositoryBeforeHash(nonPath, reference.index) : previousUrlRepo;
         const sourceNumber = reference[1];
         if (sourceNumber === String(number) && (sourceRepo === repo || sourceRepo === undefined)) mentioned = true;
         if (sourceRepo !== repo || sourceNumber !== String(number)) unsafe = true;
@@ -194,24 +197,28 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
 
 /** Permit only title references, leading description closing words, or whole body issue-label lines. */
 function hasAnchoredCitationIntent(text: string, field: number, repo: string, number: number): boolean {
+  const key = `${repo}#${number}`;
+  let checkedThrough = -1;
   for (const reference of citationReferences(text, repo)) {
-    if (reference.key !== `${repo}#${number}` || !reference.ownsIssue) continue;
+    if (reference.key !== key || !reference.ownsIssue) continue;
     if (field === 0) return true;
-    const prefix = text.slice(0, reference.index);
-    if (field === 1 && /^(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)[ \t]+$/i.test(prefix)) return true;
-    if (field === 2 && /^(?:Issue|Tracks):[ \t]*<?$/i.test(prefix.slice(prefix.lastIndexOf("\n") + 1))) {
-      const line = text.slice(reference.index).split("\n")[0]!;
-      // Trim the allowed tail (`>`, then `.`/`)`, then spaces/tabs) by hand: a regex tail that can also match the
-      // query's last characters backtracks polynomially on a run of `)`.
-      let end = line.length;
-      while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
-      while (end > 0 && (line[end - 1] === "." || line[end - 1] === ")")) end--;
-      if (end > 0 && line[end - 1] === ">") end--;
-      const locator = line.slice(0, end);
-      if (/[\s<>]/.test(locator)) continue;
-      const target = parseGithubIssueUrl(locator);
-      if (target && !target.api && target.url.protocol === "https:" && target.kind === "issues") return true;
-    }
+    if (field === 1) return /^(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)[ \t]+$/i.test(text.slice(0, reference.index));
+    // A second reference on the same line cannot be the whole labeled value.
+    if (reference.index < checkedThrough) continue;
+    const lineStart = text.lastIndexOf("\n", reference.index) + 1;
+    const lineEnd = text.indexOf("\n", reference.index);
+    checkedThrough = lineEnd < 0 ? text.length : lineEnd;
+    if (!/^(?:Issue|Tracks):[ \t]*<?$/i.test(text.slice(lineStart, reference.index))) continue;
+    const line = text.slice(reference.index, checkedThrough);
+    // Trim the allowed tail by hand to avoid backtracking on a run of closing parentheses.
+    let end = line.length;
+    while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+    while (end > 0 && (line[end - 1] === "." || line[end - 1] === ")")) end--;
+    if (end > 0 && line[end - 1] === ">") end--;
+    const locator = line.slice(0, end);
+    if (/[\s<>]/.test(locator)) continue;
+    const target = parseGithubIssueUrl(locator);
+    if (target && !target.api && target.url.protocol === "https:" && target.kind === "issues") return true;
   }
   return false;
 }
@@ -222,8 +229,8 @@ function citesIssue(item: PmItem, repo: string, number: number): "eligible" | Ci
   const assessment = inspectCitationReferences(normalized.flatMap(value => [value.source, value.text]), repo, number);
   if (!assessment.mentioned) return undefined;
   if (normalized.some(value => !value.stable)) return "normalization_limit";
-  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   if (assessment.unsafe) return "multiple_issues";
+  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   return intended ? "eligible" : "missing_intent";
 }
 
