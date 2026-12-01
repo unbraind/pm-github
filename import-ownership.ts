@@ -437,7 +437,8 @@ type GithubBoardDocumentCheck = (item: PmItem, peers: readonly PmItem[], persist
 
 /** Judge native writes initiated by the operation and observe commits before calling ambient hooks. */
 export interface GithubBoardMutationEffects {
-  related(context: BeforeMutationHookContext): { owners: readonly string[]; check: GithubBoardDocumentCheck } | undefined;
+  related(context: BeforeMutationHookContext, peers: Awaited<ReturnType<BeforeMutationHookContext["sdk"]["list"]>>):
+    { owners: readonly string[]; check: GithubBoardDocumentCheck } | undefined;
   committed: OnWriteHook;
 }
 
@@ -448,9 +449,11 @@ export async function withGithubItemConsistency<T>(
 ): Promise<T> {
   return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
     const direct = id === undefined ? context.operation === "create" : (context.before ?? context.after)?.metadata.id === id;
-    const target = direct ? { owners: expected, check } : effects?.related(context);
+    if (!direct && !effects) return;
+    const items = await context.sdk.list();
+    const target = direct ? { owners: expected, check } : effects!.related(context, items);
     if (!target) return;
-    const peers = buildGithubOwnershipIndex(await context.sdk.list(), target.owners.map(key => key.split("#")[0]!));
+    const peers = buildGithubOwnershipIndex(items, target.owners.map(key => key.split("#")[0]!));
     for (const document of [context.before, context.after]) if (document) {
       const item = { ...document.metadata, body: document.body };
       const keys = assertGithubOwnershipConsistency(item, undefined, peers);

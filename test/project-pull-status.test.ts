@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { decode } from "@toon-format/toon";
-import { create, get, getHistoryPath, init, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
+import { close, create, get, getHistoryPath, init, mutateItem, readSettings, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPullEntry, projectPullHistoryIds, projectStatusEditedSince } from "../index.ts";
 import { readGithubWorkspace } from "../workspace.ts";
@@ -46,14 +46,15 @@ function installPeerHook(root: string) {
 }
 
 /** Apply the registered source command with the same native peer as the packed hosts. */
-async function sourcePull(pmRoot: string, ids?: string[]) {
+async function sourcePull(pmRoot: string, ids?: string[], statusMap?: string) {
   const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
   return withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
     PATH: join(repository, "node_modules/.bin") + delimiter + process.env.PATH }, () => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onRead: [], onIndex: [],
       onWrite: [{ layer: "project", name: "fixture-peer", run: ctx => editPullPeers(pmRoot, ctx) }] });
     const { result, stderr } = await captureStderr(() => harness.runCommand({ command: "github project sync",
-      args: ["acme/5"], options: { apply: true, pull: true, ...(ids && { ids: ids.join(",") }) }, pmRoot, global: { json: true } }));
+      args: ["acme/5"], options: { apply: true, pull: true, ...(ids && { ids: ids.join(",") }), ...(statusMap && { "status-map": statusMap }) },
+      pmRoot, global: { json: true } }));
     return { receipt: result.result, stderr: stderr.join("\n") };
   }));
 }
@@ -250,15 +251,16 @@ test("the Projects pull docs describe the append boundary for growing in-place r
 });
 
 /** Present a fixed Projects board with no remote write endpoint. */
-async function withPullBoard<T>(prefix: string, board: ReadonlyArray<readonly [string, string]>,
+async function withPullBoard<T>(prefix: string, board: ReadonlyArray<readonly [string, string, number?]>,
   run: Parameters<typeof withMockGithub<T>>[1],
 ) {
   return withMockGithub<T>((_req, res, body) => {
     if (body.includes("projectV2(number:")) jsonResponse(res, 200, { data: { organization: { projectV2: { id: "board", title: "Fixture" } } } });
     else {
       assert.match(body, /items\(first:/);
-      const nodes = board.map(([id, name]) => ({ id: prefix + id, fieldValueByName: { name, optionId: name },
-        content: { __typename: "DraftIssue", title: id } }));
+      const nodes = board.map(([id, name, number]) => ({ id: prefix + id, fieldValueByName: { name, optionId: name },
+        content: number === undefined ? { __typename: "DraftIssue", title: id } :
+          { __typename: "Issue", title: id, number, repository: { nameWithOwner: "acme/widgets" } } }));
       jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     }
   }, run);
@@ -281,6 +283,95 @@ async function prepareFanout(pmRoot: string, prefix: string, peer: boolean) {
   }
   return { board, ids, read: async (row: string) => (await get(prefix + row, { depth: "full" }, context)).item };
 }
+
+/** Give one close both unchanged and concurrently changing prerequisites. */
+async function prepareTerminalFanout(pmRoot: string, prefix: string) {
+  const context = { pmRoot, noExtensions: true };
+  const settings = await readSettings(pmRoot);
+  for (const row of ["first", "peer", "late", "vanished", "namesake"]) {
+    const id = prefix + row;
+    await create({ id, type: "Task", title: row,
+      ...(row === "first" ? { tags: projectItemTag(ref, id) } : {}) }, context);
+  }
+  for (const row of ["direct", "inverse", "added", "missing", "ready", "foreign-global", "foreign-external"]) {
+    const id = prefix + row;
+    await create({ id, type: "Task", title: row, status: "blocked",
+      ...(row === "ready" ? {} : { blockedBy: prefix + "first" }),
+      ...(row === "direct" ? { dep: [`id=${prefix}peer,kind=depends_on`, `id=${prefix}late,kind=related`] } : {}) }, context);
+    if (row === "foreign-global" || row === "foreign-external") {
+      await mutateItem({ pmRoot, settings, id, op: "update", author: "fixture", mutate(document) {
+        const source = row === "foreign-global" ? "global" : "external";
+        document.metadata.dependencies = [...document.metadata.dependencies ?? [],
+          { id: prefix + "namesake", kind: "blocked_by", source_kind: source }];
+        return { changedFields: ["dependencies"] };
+      } });
+    }
+  }
+  await update(prefix + "first", { dep: [`id=${prefix}ready,kind=blocks`] }, context);
+  await update(prefix + "peer", { dep: [`id=${prefix}inverse,kind=blocks`] }, context);
+  await update(prefix + "vanished", { dep: [`id=${prefix}missing,kind=blocks`] }, context);
+  await close(prefix + "peer", "Terminal before Projects planning", {}, context);
+  await close(prefix + "vanished", "Terminal before Projects planning", {}, context);
+  await close(prefix + "namesake", "Local namesake is terminal", {}, context);
+  return async (row: string) => (await get(prefix + row, { depth: "full" }, context)).item;
+}
+
+test("Projects pull revalidates terminal prerequisites for each dependent update", { timeout: testTime(120_000) }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-terminal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, noExtensions: true });
+  const prefix = "fixture-terminal-";
+  const read = await prepareTerminalFanout(root, prefix);
+  const { receipt, stderr } = await withPullBoard(prefix, [["first", "Done"]], () => sourcePull(root, [prefix + "first"]));
+  assert.ok(receipt, stderr);
+  assert.equal((await read("first")).status, "closed");
+  assert.equal((await read("peer")).status, "open");
+  assert.equal((await read("ready")).status, "open");
+  for (const row of ["direct", "inverse", "added", "missing", "foreign-global", "foreign-external"]) {
+    assert.equal((await read(row)).status, "blocked", row);
+  }
+  assert.ok((await read("direct")).dependencies?.some(edge => edge.id === prefix + "peer"));
+  assert.match(stderr, /auto_unblock_failed:.*-direct/);
+  assert.match(stderr, /auto_unblock_failed:.*-foreign-global/);
+  assert.match(stderr, /auto_unblock_failed:.*-foreign-external/);
+});
+
+/** Give selected and unselected cards Status that already agrees with the tracker. */
+async function prepareAlignedFanout(pmRoot: string, prefix: string) {
+  const context = { pmRoot, noExtensions: true };
+  for (const row of ["first", "selected", "unselected", "pending"]) {
+    const id = prefix + row;
+    await create({ id, type: "Task", title: row, ...(row === "unselected" ? {} : { tags: projectItemTag(ref, id) }),
+      ...(row === "first" ? { status: "open" } : { status: "blocked", blockedBy: prefix + "first" }) }, context);
+  }
+  await mutateItem({ pmRoot, settings: await readSettings(pmRoot), id: prefix + "unselected", author: "fixture", op: "update",
+    mutate(document) {
+      document.metadata.github_url = "https://github.com/acme/widgets/issues/57";
+      return { changedFields: ["github_url"] };
+    } });
+  const board = [["first", "Done"], ["selected", "Blocked"], ["unselected", "Frozen Queue", 57], ["pending", "In Progress"]] as const;
+  return { board, ids: [prefix + "first", prefix + "selected"], read: async (row: string) => (await get(prefix + row, { depth: "full" }, context)).item };
+}
+
+test("Projects pull protects aligned board targets absent from the write plan", { timeout: testTime(120_000) }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-aligned-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, noExtensions: true });
+  const prefix = "fixture-aligned-";
+  const { board, ids, read } = await prepareAlignedFanout(root, prefix);
+  const { receipt, stderr } = await withPullBoard(prefix, board, () => sourcePull(root, ids, "blocked=Frozen Queue"));
+  assert.ok(receipt, stderr);
+  assert.equal((await read("first")).status, "closed");
+  for (const row of ["selected", "unselected"]) {
+    const item = await read(row);
+    assert.equal(item.status, "blocked", row);
+    assert.equal(item.blocked_by, prefix + "first");
+  }
+  const counts = receipt as { pulled: number; pullFailed: number };
+  assert.deepEqual([counts.pulled, counts.pullFailed], [1, 0], stderr);
+  assert.equal((await read("pending")).status, "open");
+  assert.match(stderr, /auto_unblock_failed:.*-selected/);
+});
 
 test("Projects pull tolerates an absent stream discovered during history enumeration", async t => {
   const root = mkdtempSync(join(tmpdir(), "project-pull-enumeration-"));
@@ -431,5 +522,25 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
         if (peer) assert.equal((await read("unselected")).status, "canceled");
       });
     }
+
+    const terminalPrefix = "fixture-packed-terminal-";
+    const terminal = await prepareTerminalFanout(pmRoot, terminalPrefix);
+    await withPullBoard(terminalPrefix, [["first", "Done"]], async server => {
+      const { receipt } = await packedPull("npx", "json", server.baseUrl, ["--ids", terminalPrefix + "first"]);
+      assert.equal((receipt as { pulled: number }).pulled, 1);
+      assert.equal((await terminal("direct")).status, "blocked");
+      assert.equal((await terminal("inverse")).status, "blocked");
+      assert.equal((await terminal("ready")).status, "open");
+    });
+
+    const alignedPrefix = "fixture-packed-aligned-";
+    const aligned = await prepareAlignedFanout(pmRoot, alignedPrefix);
+    await withPullBoard(alignedPrefix, aligned.board, async server => {
+      const { receipt } = await packedPull("bunx", "toon", server.baseUrl,
+        ["--ids", aligned.ids.join(","), "--status-map", "blocked=Frozen Queue"]);
+      assert.equal((receipt as { pulled: number }).pulled, 1);
+      assert.equal((await aligned.read("selected")).status, "blocked");
+      assert.equal((await aligned.read("unselected")).status, "blocked");
+    });
   });
 });

@@ -1,11 +1,18 @@
 /** A second native writer inside the first Projects transition of a packed consumer test. */
 import { resolve } from "node:path";
-import { create, update } from "@unbrained/pm-cli/sdk";
+import { create, deleteItem, reopen, update } from "@unbrained/pm-cli/sdk";
 import type { ExtensionModule, OnWriteHookContext } from "@unbrained/pm-cli/sdk/authoring";
 
 /** Interleave edits after a real close for both the registered source command and the installed package. */
 export async function editPullPeers(pmRoot: string, ctx: OnWriteHookContext) {
   const options = { pmRoot, noExtensions: true };
+  if (ctx.op === "close" && ctx.item_id?.endsWith("-terminal-first")) {
+    const prefix = ctx.item_id.slice(0, -"first".length);
+    await reopen(prefix + "peer", "Native prerequisite reopened", {}, options);
+    await deleteItem(prefix + "vanished", {}, options);
+    await update(prefix + "late", { dep: [`id=${prefix}added,kind=blocks`] }, options);
+    return;
+  }
   if (ctx.op === "update" && ctx.item_id?.endsWith("-fanout-peer-seed")) {
     const prefix = ctx.item_id.slice(0, -"seed".length);
     await create({ id: prefix + "new", title: "Native dependent after planning", type: "Task",

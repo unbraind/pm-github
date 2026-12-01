@@ -7087,18 +7087,64 @@ interface ProjectPullSnapshot {
   fulfilled: boolean;
 }
 
+interface ProjectPullRun {
+  snapshots: ReadonlyMap<string, ProjectPullSnapshot>;
+  plannedItems: readonly PmItem[];
+  preservesBoardStatus(item: PmItem, nextStatus: string): boolean;
+}
+
 const STALE_PULL_STATUS = "Tracker Status changed after planning. Build a fresh Projects sync plan.";
+
+/** Normalize relationship spelling used by native blocker records, including legacy separators. */
+function projectPullDependencyKind(kind: string): string {
+  return kind.trim().toLowerCase().replaceAll("-", "_");
+}
+
+/** Recheck the declared and incoming blockers of a dependent before the SDK clears its blocking state. */
+function assertProjectPullBlockersTerminal(item: ItemMetadata, peers: readonly ItemMetadata[],
+  plannedItems: readonly PmItem[], statuses?: GithubStatusRegistry,
+): void {
+  const blockers = new Set<string>();
+  const external = new Set<string>();
+  if (item.blocked_by) blockers.add(item.blocked_by.trim().toLowerCase());
+  for (const edge of item.dependencies ?? []) {
+    const kind = projectPullDependencyKind(edge.kind);
+    if (!["blocked_by", "depends_on"].includes(kind)) continue;
+    const id = edge.id.trim().toLowerCase();
+    blockers.add(id);
+    const source = edge.source_kind?.trim().toLowerCase();
+    if (source === "global" || source === "external") external.add(id);
+  }
+  // Use both snapshots for reverse declarations. A missing former blocker
+  // cannot authorize dropping a prerequisite, and a new edge can block now.
+  const id = item.id.trim().toLowerCase();
+  for (const peer of [...plannedItems, ...peers]) {
+    const edges = (peer.dependencies as ItemMetadata["dependencies"]) ?? [];
+    if (edges.some(edge => projectPullDependencyKind(edge.kind) === "blocks" && edge.id.trim().toLowerCase() === id)) {
+      blockers.add(peer.id!.trim().toLowerCase());
+    }
+  }
+  const current = new Map(peers.map(peer => [peer.id.trim().toLowerCase(), peer]));
+  blockers.delete("");
+  blockers.delete("no-active-blocker");
+  for (const blocker of blockers) {
+    const peer = current.get(blocker);
+    if (!peer || external.has(blocker) || !githubStatusIsTerminal(canonicalGithubStatus(peer.status, statuses), statuses)) {
+      throw new CommandError(`Automatic unblocking requires a current terminal Status for prerequisite ${blocker}.`);
+    }
+  }
+}
 
 /** Fence each native dependent transition and acknowledge only writes committed by this SDK invocation. */
 function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | undefined,
-  snapshots: ReadonlyMap<string, ProjectPullSnapshot>, approved: Set<string>,
+  run: ProjectPullRun, approved: Set<string>,
 ): GithubBoardMutationEffects {
   return {
-    related(context) {
+    related(context, peers) {
       const before = context.before!.metadata;
       const after = context.after!.metadata;
       const id = before.id;
-      const snapshot = snapshots.get(id);
+      const snapshot = run.snapshots.get(id);
       const fields = context.changed_fields;
       if (!snapshot || canonicalGithubStatus(before.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses) ||
           fields.some(field => field !== "status" && !isDeepStrictEqual((before as PmItem)[field], snapshot.item[field])) ||
@@ -7108,6 +7154,10 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
       if (snapshot.fulfilled && canonicalGithubStatus(after.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses)) {
         throw new CommandError("Automatic unblocking would undo a Status already pulled from the board.");
       }
+      if (!snapshot.row && run.preservesBoardStatus(snapshot.item, after.status)) {
+        throw new CommandError("Automatic unblocking would change a Status that already matches the board.");
+      }
+      assertProjectPullBlockersTerminal(before, peers, run.plannedItems, statuses);
       approved.add(id);
       if (!snapshot.row) return;
       const row = snapshot.row;
@@ -7117,7 +7167,7 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
     committed(context) {
       const id = context.item_id!;
       if (!approved.delete(id)) return;
-      const snapshot = snapshots.get(id)!;
+      const snapshot = run.snapshots.get(id)!;
       snapshot.history = projectPullHistoryRevision(pmRoot, id);
       snapshot.item = structuredClone(context.after!.metadata);
       snapshot.fulfilled = snapshot.row !== undefined &&
@@ -7132,14 +7182,14 @@ function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | und
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
 export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry,
-  historyBaseline?: fs.BigIntStats | null, snapshots?: ReadonlyMap<string, ProjectPullSnapshot>,
+  historyBaseline?: fs.BigIntStats | null, pullRun?: ProjectPullRun,
 ): Promise<{ changed: boolean; error?: string }> {
   try {
     const binding = getProjectWriteBinding(entry);
     if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
     const reason = `GitHub project status → ${entry.toStatus}`;
     const toStatus = canonicalGithubStatus(entry.toStatus, statuses);
-    const snapshot = snapshots?.get(entry.pmId);
+    const snapshot = pullRun?.snapshots.get(entry.pmId);
     const startingStatus = snapshot?.item.status ?? entry.fromStatus;
     const history = snapshot ? snapshot.history : historyBaseline;
     const approved = new Set<string>();
@@ -7155,7 +7205,7 @@ export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, s
         throw new CommandError(STALE_PULL_STATUS);
       }
       if (!persisted) approved.add(entry.pmId);
-    }, snapshots && projectPullEffects(pmRoot, statuses, snapshots, approved));
+    }, pullRun && projectPullEffects(pmRoot, statuses, pullRun, approved));
     for (const warning of result.warnings) {
       if (warning.startsWith("auto_unblock_failed:")) console.error(`  pull ${entry.pmId}: ${warning}`);
     }
@@ -7300,9 +7350,19 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       const id = item.id!;
       snapshots.set(id, { item, history: pullHistory!.get(id) ?? null, row: byId.get(id), fulfilled: false });
     }
+    const pullRun: ProjectPullRun = {
+      snapshots, plannedItems: allPm,
+      preservesBoardStatus(item, nextStatus) {
+        // The planner omits aligned rows. Test the proposed native Status
+        // against the same board, mapping and ownership snapshot.
+        const [projected] = buildProjectPullPlan([{ ...item, status: nextStatus }],
+          ref, projectItems, statusMap, workspace.statuses, allPm).entries;
+        return projected?.toStatus === canonicalGithubStatus(item.status, workspace.statuses);
+      },
+    };
     for (const e of rows) {
       if (snapshots.get(e.pmId)!.fulfilled) { pulled++; continue; }
-      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, snapshots);
+      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, pullRun);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }
