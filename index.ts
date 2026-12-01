@@ -2015,7 +2015,7 @@ function recoveryEntry(entry: PreparedGithubImport): PreparedGithubImport {
   // Retain the original normalized claim in a form understood by released readers.
   // The write guard still checks the live item and its creation provenance.
   const [owner] = githubOwnedIdentityKeys(entry.match);
-  return { ...entry, match: { id: entry.match.id, closed_at: entry.match.closed_at,
+  return { ...entry, match: { id: entry.match.id, type: entry.match.type, closed_at: entry.match.closed_at,
     ...(owner ? { external_ref: `gh:${owner}` } : {}) } };
 }
 
