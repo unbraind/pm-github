@@ -2,15 +2,13 @@ id: pm-github-github-ee4d59c27b67-320
 title: Projects pull-only sync overwrites native Status edits made after planning
 description: "GH issue #320: https://github.com/unbraind/pm-github/issues/320 · author @unbraind · created 2026-11-30T18:46:27Z · updated 2026-11-30T18:46:27Z"
 type: Issue
-status: in_progress
+status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-01T23:53:44.809Z"
-assignee: codex-agent
-claim_principal: codex-agent
+updated_at: "2026-12-01T23:59:34.862Z"
 author: pm-github
-comments[46]{created_at,author,text}:
+comments[48]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -57,6 +55,8 @@ comments[46]{created_at,author,text}:
   "2026-12-01T11:06:39.552Z",codex-agent,"The isolated timeout-cleanup toggle failed with only the native lock-release cleanup removed. The first dependent timed out and stayed blocked in both runs. With cleanup, the sibling acquired its native lock with zero wait. Reverting the callback made that lock attempt fail with owner pm-github:pull-graph. The final targeted replay uses the repository binary directory on PATH so fixtures that spawn pm exercise the pinned CLI."
   "2026-12-01T23:53:39.325Z",pi-glm,"Round six closes the reverse-declaration review thread. A foreign-scoped blocks row on an existing peer names a cross-workspace target, so the reverse prerequisite loop now skips it through the same normalized source test as the own-edge loop. The new named regression builds a dependent whose only local blocker closes while two peers holding foreign global and external blocks rows are terminal for the close fan-out and reopened by the native commit fixture. An isolated behavioral revert of only that reverse filter failed the regression with the external namesake added as a prerequisite and the dependent left blocked. Restoring the filter let the fan-out publish the dependent while the reopened foreign namesakes stayed out of the prerequisite set. The full covering file passed twenty-seven cases after the merge of the identity-diagnostics head."
   "2026-12-01T23:53:44.808Z",pi-glm,"The unquoted-row review thread is factually wrong. The flagged comment row's text contains no comma, a decode of the generated TOON issue returns every comment intact, and the same encoder quotes each comma-bearing text field in the adjacent rows. The unquoted form is the writer's correct output for comma-free text, so no tracker data was rewritten. The fulfilled-row, cleanup and README threads stay fixed by the receipt commit and the coverage thread by the already certified fence commit at exact one hundred percent."
+  "2026-12-01T23:59:23.061Z",pi-glm,"Round six identity verification. The local privacy gate still reports the seven pre-existing identity findings, but all four flagged objects are unreachable from every ref: dangling commits left in the shared object store by earlier local work. A fresh file-transport single-branch clone of this delivery audits five thousand one hundred eight objects with all identities approved and no secret or host-path matches, so the pushed branch is clean for CI. Typecheck, lint, docstrings, duplication and the ownership inventory also passed on the merged head."
+  "2026-12-01T23:59:29.218Z",pi-glm,"Round six thread ledger. Fulfilled-row revalidation, cleanup swallowing and the README terminal requirement ride in 02f6823 with the regressions and isolated reverts recorded earlier. The coverage thread is already fixed by the pushed fence commit e965a0d, which the exact-head release gate certified at one hundred percent across all four metrics. The foreign reverse-declaration thread is fixed by d1bbf50 with its named regression and the isolated filter revert recorded above. The unquoted-row thread is refuted: the flagged text has no comma and the generated issue decodes intact. The identity-diagnostics main head was merged with warning forwarding preserved beside the committed-callback forwarding, and the source fences from the interrupted prior round were certified, committed and covered."
 files[4]{path,scope}:
   import-ownership.ts,project
   index.ts,project
