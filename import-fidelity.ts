@@ -611,10 +611,19 @@ export function normalizeImportValue(field: string, value: unknown, types = defa
 /** Project the same source lifecycle in plain writes and transaction finalization. */
 export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
   current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
+  const previousDate = ownValue(current, "github_closed_at");
+  const previousClosure = parseSourceTimestamp(previousDate);
+  const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
+  // A different source closure can follow a reopen that happened between polls.
+  const retireResolution = fidelity.github_state === "open"
+    ? ownValue(current, "github_state") === "closed" || githubStatusIsTerminal(current?.status, statuses)
+    : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
   return {
     ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
+    ...(fidelity.github_state === "closed" && !fidelity.github_closed_at && Number.isFinite(previousClosure)
+      ? { github_closed_at: previousDate } : {}),
     ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
-    ...(!linkOnly && fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses) ? { resolution: undefined } : {}),
+    ...(!linkOnly && retireResolution ? { resolution: undefined } : {}),
     ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }

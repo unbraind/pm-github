@@ -44,6 +44,11 @@ function snapshot(root: string) {
     .sort().map(file => [relative(root, file), readFileSync(file, "utf8")]);
 }
 
+/** Source authority excludes the SDK's derived read caches. */
+function durableSnapshot(root: string) {
+  return snapshot(root).filter(([file]) => !file!.startsWith("runtime/") && !file!.startsWith("search/"));
+}
+
 for (const atomic of [true, false]) {
   test(`${atomic ? "atomic" : "plain"} import preserves source lifecycle under a native close policy`, async t => {
     const { pmRoot } = await tracker(t, ["close"]);
@@ -249,7 +254,7 @@ test("review: source reopen retires closure evidence before another closure in b
       resolveToken: () => undefined, fetchIssues: async () => [source],
     });
     await run();
-    const [row] = (await listAllComplete({}, { pmRoot })).items;
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
     await update(row!.id, { resolution: "This evidence only applies to the first closure" }, { pmRoot });
     source = issue(1, "closed");
     await run();
@@ -271,7 +276,7 @@ test("review: source unassignment clears a full mirror and repeats are byte-iden
       resolveToken: () => undefined, fetchIssues: async () => [source],
     });
     await run();
-    const [row] = (await listAllComplete({}, { pmRoot })).items;
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
     for (const state of ["closed", "open"] as const) {
       source = { ...issue(1, state), assignee: { login: "release-bot" } };
       await run();
@@ -298,7 +303,8 @@ test("review: active mutation guards decide staged create with the source actor 
     const { pmRoot } = await tracker(t, ["close"], true);
     rmSync(join(pmRoot, "schema/policies.json"));
     const before = snapshot(pmRoot);
-    const run = (dryRun: boolean) => runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true, dryRun }), {
+    const beforeApply = durableSnapshot(pmRoot);
+    const run = (dryRun: boolean, gate = true) => runImport(repo, pmRoot, parseImportOptions({ atomic, gate, dryRun }), {
       resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open")],
     });
     await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
@@ -317,10 +323,122 @@ test("review: active mutation guards decide staged create with the source actor 
       assert.deepEqual(snapshot(pmRoot), before);
       assert.equal(notifications, 0);
       await assert.rejects(run(false), /Fixture gate refused the create|1 planned write|Imported 0 issue\(s\); 1 failed/);
-      assert.deepEqual(decisions.map(([dry]) => dry), [true, false]);
-      assert.equal(decisions[0]![1], decisions[1]![1]);
+      if (!atomic) {
+        assert.deepEqual(durableSnapshot(pmRoot), beforeApply);
+        assert.equal(notifications, 0);
+        await assert.rejects(run(false, false), /Fixture gate refused the create|Imported 0 issue\(s\); 1 failed/);
+      }
+      assert.deepEqual(decisions.map(([dry]) => dry), atomic ? [true, false] : [true, true, false]);
+      for (const [, author] of decisions) assert.equal(author, decisions[0]![1]);
     });
   }
+});
+
+for (const atomic of [false, true]) {
+  const mode = atomic ? "atomic" : "plain";
+
+  test(`round two: ${mode} gates finalization without a policy file`, async t => {
+    const { pmRoot } = await tracker(t, undefined, true);
+    rmSync(join(pmRoot, "schema/policies.json"));
+    const sources = [issue(1, "open"), issue(2, "closed")];
+    const run = (dryRun: boolean) => runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true, dryRun }), {
+      resolveToken: () => undefined, fetchIssues: async () => sources,
+    });
+    const before = durableSnapshot(pmRoot);
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      const decisions: boolean[] = [];
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+        beforeMutation: [{ layer: "project", name: "fixture-refuse-finalization", run: context => {
+          if (context.operation !== "import" || context.after?.metadata.status !== "closed") return;
+          decisions.push(context.dry_run);
+          return { allow: false, code: "fixture_closure_refused", message: "Guard refused the closure", remediation: "Use a permitted transition." };
+        } }] });
+      await assert.rejects(run(true), /Guard refused the closure/);
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+      await assert.rejects(run(false), error => {
+        if (!atomic) assert.deepEqual(durableSnapshot(pmRoot), before, "plain preflight leaves no item, history, or transaction plan");
+        assert.match(String(error), /Guard refused the closure/);
+        return true;
+      });
+      assert.equal((await listAllComplete({}, { pmRoot, noExtensions: true })).items.length, 0);
+      assert.deepEqual(decisions, [true, !atomic]);
+    });
+  });
+
+  test(`round two: ${mode} staged guards see source identity and staged SDK reads`, async t => {
+    const { pmRoot } = await tracker(t, undefined, true);
+    rmSync(join(pmRoot, "schema/policies.json"));
+    const sources = [issue(1, "open"), issue(2, "open")];
+    const run = (dryRun: boolean) => runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true, dryRun }), {
+      resolveToken: () => undefined, fetchIssues: async () => sources,
+    });
+    const before = snapshot(pmRoot);
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      const observed: boolean[] = [];
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+        beforeMutation: [{ layer: "project", name: "fixture-scoped-create", run: async context => {
+          if (context.pm_root !== pmRoot || context.operation !== "create" || context.after?.metadata.title !== "Issue 2") return;
+          assert.ok((await context.sdk.list()).some(item => item.title === "Issue 1"));
+          observed.push(context.dry_run);
+          return { allow: false, code: "fixture_scoped_create_refused", message: "Source tracker forbids this create", remediation: "Use a permitted issue." };
+        } }] });
+      await assert.rejects(run(true), /Source tracker forbids this create/);
+      assert.deepEqual(snapshot(pmRoot), before);
+      await assert.rejects(run(false), /Source tracker forbids this create/);
+      assert.equal((await listAllComplete({}, { pmRoot, noExtensions: true })).items.length, 0);
+      assert.deepEqual(observed, [true, !atomic]);
+    });
+  });
+
+  test(`round two: ${mode} retires evidence on a different source closure without observing reopen`, async t => {
+    const { pmRoot } = await tracker(t, undefined, true);
+    let source = issue(1, "open");
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic, ...options }), {
+      resolveToken: () => undefined, fetchIssues: async () => [source],
+    });
+    await run();
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+    await update(row!.id, { resolution: "Evidence for the first closure" }, { pmRoot });
+    source = issue(1, "closed");
+    await run();
+    // A changed title and a different offset can refer to the same closure instant.
+    source = { ...source, title: "Edited after closing", closed_at: "2026-02-02T11:00:00+01:00" };
+    await run({ gate: true, dryRun: true });
+    await run({ gate: true });
+    assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, "Evidence for the first closure");
+    // A missing date supplies no new closure identity and cannot erase the known instant.
+    source = { ...source, closed_at: null };
+    await run({ gate: true });
+    const undated = (await get(row!.id, {}, { pmRoot })).item;
+    assert.equal(Date.parse(String(undated.github_closed_at)), Date.parse("2026-02-02T10:00:00Z"));
+    assert.equal(undated.resolution, "Evidence for the first closure");
+
+    const before = snapshot(pmRoot);
+    source = { ...source, closed_at: "2026-04-01T10:00:00Z", updated_at: "2026-04-01T10:00:00Z" };
+    await assert.rejects(run({ gate: true, dryRun: true }), { code: "workflow_policy_refused" });
+    assert.deepEqual(snapshot(pmRoot), before);
+    await assert.rejects(run({ gate: true }), { code: "workflow_policy_refused" });
+    assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, "Evidence for the first closure");
+    rmSync(join(pmRoot, "schema/policies.json"));
+    await run();
+    const { item } = await get(row!.id, {}, { pmRoot });
+    assert.equal(item.resolution, undefined);
+    assert.equal(item.github_closed_at, source.closed_at);
+  });
+}
+
+test("round two: the SDK normalizes primitive guard failures at the staged boundary", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const before = snapshot(pmRoot);
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+      beforeMutation: [{ layer: "project", name: "fixture-primitive-rejection", run: () => Promise.reject("fixture guard rejected") }] });
+    await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true, dryRun: true }), {
+      resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open")],
+    }), /Extension mutation guard fixture-primitive-rejection failed/);
+  });
+  assert.deepEqual(snapshot(pmRoot), before);
 });
 
 test("review: requested dependency edges cannot hide an active guard denial", async t => {
@@ -368,7 +486,7 @@ test("review: configured schemas in excluded tracker directories still resolve i
     assert.deepEqual(snapshot(pmRoot), before);
     await run({ atomic }, index + 1);
   }
-  assert.deepEqual((await listAllComplete({}, { pmRoot })).items.map(row => row.type), ["Investigation", "Investigation"]);
+  assert.deepEqual((await listAllComplete({}, { pmRoot, noExtensions: true })).items.map(row => row.type), ["Investigation", "Investigation"]);
   assert.deepEqual(readFileSync(join(pmRoot, selected)), schema);
 });
 
@@ -499,6 +617,35 @@ test("comment-only repeats validate each pending annotation before reporting an 
     timestamp = "invalid";
     await assert.rejects(preview(), /1 planned write\(s\) failed/);
     assert.deepEqual(snapshot(pmRoot), before);
+  }
+});
+
+test("round two: previews refuse denied annotations while policy-free applies retain the finalized mirror for retry", async t => {
+  for (const atomic of [true, false]) {
+    const { pmRoot } = await tracker(t, undefined, true);
+    rmSync(join(pmRoot, "schema/policies.json"));
+    const source = { ...issue(1, "closed"), comments: 1 };
+    const run = (dryRun: boolean) => runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true, dryRun, "comments-mode": "annotations" }), {
+      resolveToken: () => undefined, fetchIssues: async () => [source],
+      fetchIssueComments: async () => [{ id: 21, body: "Native annotation", user: { login: "fixture" }, created_at: source.updated_at }],
+    });
+    const before = snapshot(pmRoot);
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      const attempts: boolean[] = [];
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+        beforeMutation: [{ layer: "project", name: "fixture-annotation-refusal", run: context => {
+          if (context.operation !== "comment_add") return;
+          attempts.push(context.dry_run);
+          return { allow: false, code: "fixture_annotation_refused", remediation: "Retry the annotation when the guard permits it." };
+        } }] });
+      await assert.rejects(run(true), /1 planned write\(s\) failed/);
+      assert.deepEqual(snapshot(pmRoot), before);
+      await assert.rejects(run(false), /1 planned write\(s\) failed/);
+      const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+      assert.equal(items.length, 1);
+      assert.equal(items[0]!.status, "closed");
+      assert.deepEqual(attempts, [true, false]);
+    });
   }
 });
 

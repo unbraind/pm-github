@@ -4179,6 +4179,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   const adoptionCount = gatePlan!.filter(entry => entry.identity?.via === "citation").length;
   const planFields = { ...identityConflictFields, ...curationReceipt, ...sourceFields, ...(opts.gate || adoptionCount > 0 || citationCandidates.length > 0 ? { plan: fidelityPlan() } : {}), ...citationReceipt };
   const gatePlanFields = { ...planFields, ...(opts.gate ? { gate: { completeness: gateCompleteness, idempotency: gateIdempotency, scan: opts.dryRun ? "plan" : "post-write" } } : {}) };
+  const validateWorkflowPolicy = opts.dryRun || hasWorkflowPolicy(pmRoot);
 
   /** Report verification only after every applicable pre-write check has passed. */
   const reportVerifiedPlan = () => {
@@ -4219,7 +4220,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     const changedAdoptions = changed.filter(entry => entry.identity?.via === "citation").length;
     const transaction = withImportReferences(changed, prepared, referencePlan);
     const transactionOptions = { gate: opts.gate, requireFreshSource: opts.expectSource !== undefined, linkDeps: opts.linkDeps, dependencyIssues: filtered };
-    if (opts.gate && (transaction.length || opts.linkDeps || prepared.some(entry => entry.syncAnnotations && entry.comments.length)) && (opts.dryRun || hasWorkflowPolicy(pmRoot))) {
+    if (opts.gate && validateWorkflowPolicy && (transaction.length || opts.linkDeps || prepared.some(entry => entry.syncAnnotations && entry.comments.length))) {
       const validate = async (root: string) => {
         if (transaction.length) {
           const result = await previewGithubTransaction(root, repo, transaction, transactionOptions, sourceRoot);
@@ -4332,7 +4333,9 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     };
   }
 
-  if ((opts.dryRun ? opts.gate : hasWorkflowPolicy(pmRoot)) &&
+  // Plain apply cannot roll back a partially applied item batch. Gated writes
+  // validate it even when the only restrictions come from mutation guards.
+  if ((opts.gate || (!opts.dryRun && validateWorkflowPolicy)) &&
       (referencePlan.length || opts.linkDeps || gatePlan!.some(entry => !isUnchanged(entry) || (entry.syncAnnotations && entry.comments.length)))) {
     const validate = async (root: string) => {
       for (const entry of gatePlan!) {
@@ -4341,11 +4344,13 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
           try {
             id = await applyPlainImportEntry(root, repo, entry, workspace, true);
           } catch (error) {
-            if (!opts.gate && error instanceof PlainImportStepError) continue;
-            throw error;
+            if (!(error instanceof PlainImportStepError)) throw error;
+            if (!opts.gate) continue;
+            throw new CommandError(`pm github gate: 1 planned write(s) failed during preflight. ${error.message}`);
           }
         }
-        if (entry.syncAnnotations) {
+        // Without workflow policy, native annotation writes are attempted once on apply.
+        if (validateWorkflowPolicy && entry.syncAnnotations) {
           const receipt = await syncEntryComments(root, entry, id!, true);
           failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
         }

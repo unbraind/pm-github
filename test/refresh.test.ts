@@ -82,18 +82,18 @@ test("review: refresh previews enforce active mutation guards even without decla
   const before = snapshot(pmRoot);
   await withMockGithub(transport({ i1: node() }), async () => {
     await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
-      const flags: boolean[] = [];
+      const guards: Array<{ dry: boolean; tracker: string }> = [];
       setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
         beforeMutation: [{ layer: "project", name: "fixture-refresh-update", run: context => {
           if (context.after?.metadata.title !== "Upstream 1") return;
-          flags.push(context.dry_run);
+          guards.push({ dry: context.dry_run, tracker: context.pm_root });
           return { allow: false, code: "fixture_refresh_refused", message: "Fixture gate refused the refresh", remediation: "Use a permitted title." };
         } }] });
       for (const atomic of [false, true]) {
         await assert.rejects(runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }), /Fixture gate refused the refresh/);
         assert.deepEqual(snapshot(pmRoot), before);
       }
-      assert.deepEqual(flags, [true, true]);
+      assert.deepEqual(guards, [{ dry: true, tracker: pmRoot }, { dry: true, tracker: pmRoot }]);
     });
   });
 }));
@@ -120,6 +120,51 @@ test("review: refresh reopens with a cleared resolution and the previous local a
       assert.equal(item.assignee, "maintainer");
     });
   }
+}));
+
+test("round two: refresh retires resolution when the source recloses between observations", async () => tracker(async (_directory, pmRoot) => {
+  const mirror = (await createImportMirror({ title: "Existing mirror", type: "Issue", tags: "gh:fixture/repo#1" }, { pmRoot })).item;
+  const first = node(1, "CLOSED", "COMPLETED");
+  await withMockGithub(transport({ i1: first }), () => runRefresh("fixture/repo", pmRoot, {}));
+  await update(mirror.id, { resolution: "Evidence for the first closure" }, { pmRoot });
+  const next = { ...first, closedAt: "2026-03-01T10:00:00Z", updatedAt: "2026-03-02T10:00:00Z" };
+  const path = join(pmRoot, "schema/policies.json");
+  writeFileSync(path, JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+    id: "latest-closure-evidence", subject: { operations: ["import"], statuses: ["closed"] },
+    effect: "refuse", rule: { kind: "require_fields", fields: ["resolution"] },
+  }] }));
+  const before = snapshot(pmRoot);
+  await withMockGithub(transport({ i1: next }), async () => {
+    for (const atomic of [false, true]) {
+      await assert.rejects(runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }), { code: "workflow_policy_refused" });
+      assert.deepEqual(snapshot(pmRoot), before);
+    }
+    rmSync(path);
+    await runRefresh("fixture/repo", pmRoot, { atomic: true });
+    const { item } = await get(mirror.id, {}, { pmRoot });
+    assert.equal(item.resolution, undefined);
+    assert.equal(item.github_closed_at, next.closedAt);
+  });
+}));
+
+test("round two: refreshing a source reopen retires evidence even if the mirror is already locally open", async () => tracker(async (_directory, pmRoot) => {
+  const mirror = (await createImportMirror({ title: "Existing mirror", type: "Issue", tags: "gh:fixture/repo#1" }, { pmRoot })).item;
+  await withMockGithub(transport({ i1: node(1, "CLOSED", "COMPLETED") }), () => runRefresh("fixture/repo", pmRoot, {}));
+  await update(mirror.id, { status: "open" }, { pmRoot });
+  await update(mirror.id, { resolution: "Stale evidence" }, { pmRoot });
+  const previous = (await get(mirror.id, {}, { pmRoot })).item;
+  assert.deepEqual([previous.status, previous.github_state, previous.resolution], ["open", "closed", "Stale evidence"]);
+  await withMockGithub(transport({ i1: node() }), async () => {
+    const before = snapshot(pmRoot);
+    for (const atomic of [false, true]) {
+      const { plan } = await runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true });
+      assert.deepEqual(plan[0]!.changes.find(change => change.field === "resolution"),
+        { field: "resolution", old: "Stale evidence", new: null });
+      assert.deepEqual(snapshot(pmRoot), before);
+    }
+    await runRefresh("fixture/repo", pmRoot, { atomic: true });
+    assert.equal((await get(mirror.id, {}, { pmRoot })).item.resolution, undefined);
+  });
 }));
 
 test("review: refresh citation refusals distinguish staged and durable audit effects", async () => tracker(async (_directory, pmRoot) => {
@@ -682,14 +727,34 @@ for (const boundary of ["step_applied", "committing"]) {
 }
 
 /** Leave a real SDK journal applying and return its complete original plan. */
-function interruptedPlan(pmRoot: string, number = 1, mode = "current"): GithubImportPlanRecord {
-  const crash = spawnSync(process.execPath, [join(packageRoot, "test/fixtures/refresh-crash.ts"), pmRoot, "committing", String(number), mode], { cwd: packageRoot, encoding: "utf8" });
+function interruptedPlan(pmRoot: string, number = 1, mode = "current", boundary = "committing"): GithubImportPlanRecord {
+  const crash = spawnSync(process.execPath, [join(packageRoot, "test/fixtures/refresh-crash.ts"), pmRoot, boundary, String(number), mode], { cwd: packageRoot, encoding: "utf8" });
   assert.equal(crash.status, 9, crash.stderr);
   rmSync(join(pmRoot, "locks"), { recursive: true, force: true });
   const plans = readdirSync(join(pmRoot, "transactions/pm-github")).map(file =>
     JSON.parse(readFileSync(join(pmRoot, "transactions/pm-github", file), "utf8")) as GithubImportPlanRecord);
   return plans.find(plan => plan.entries[0]!.issueNumber === number)!;
 }
+
+test("round two: recovery preflight lets source-scoped guards reject the entire replay set", async () => tracker(async (_directory, pmRoot) => {
+  interruptedPlan(pmRoot, 1, "current", "prepared");
+  interruptedPlan(pmRoot, 2, "current", "prepared");
+  const pending = await listUnfinishedGithubImports(pmRoot);
+  const last = await readGithubImportPlan(pmRoot, pending[1]!.transactionId);
+  assert.ok(last);
+  const blockedId = last.entries[0]!.match!.id;
+  const before = snapshot(pmRoot);
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-scoped-recovery", run: context => {
+        if (context.pm_root === pmRoot && context.after?.metadata.id === blockedId)
+          return { allow: false, code: "fixture_recovery_denied", message: "Recovery refused for the selected tracker", remediation: "Use a permitted issue." };
+      } }] });
+    await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }),
+      /its persisted plan cannot resume the durable journal; nothing was refreshed/);
+  });
+  assert.deepEqual(snapshot(pmRoot), before, "the admitted journal must remain pending when a later replay is refused");
+}));
 
 test("every recovery plan is validated before any journal writes", async () => tracker(async (_directory, pmRoot) => {
   interruptedPlan(pmRoot);

@@ -178,6 +178,29 @@ export function isStagedGuardRefusal(error: unknown): boolean {
   return stagedGuardRefusals.has(error as object);
 }
 
+/** Preserve source identity and registrations while evaluating staged mutations. */
+function withSourceMutationGuards<T>(pmRoot: string, stagedRoot: string, run: () => Promise<T>): Promise<T> {
+  const registrations = getActiveExtensionRegistrations();
+  // Capture the caller's guard dispatch before opening an extension-free scope.
+  const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
+  return runWithActiveExtensions({ path: stagedRoot, noExtensions: true }, async () => {
+    setActiveExtensionRegistrations(registrations);
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ name: "pm-github-preview", layer: "project",
+        run: context => {
+          // Older SDKs supply the mutation document but have no actor field.
+          const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
+          // The SDK's read-only view remains bound to the staged copy.
+          const input = { ...context, pm_root: pmRoot, author, dry_run: true };
+          return sourceGuard(input).catch((error: Error) => {
+            stagedGuardRefusals.add(error);
+            throw error;
+          });
+        } }] });
+    return run();
+  });
+}
+
 /** Isolate SDK-derived cache writes for offline diagnostics, previews and no-op applies. @internal */
 export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: string) => Promise<T>): Promise<T> {
   pmRoot = resolvePmRoot(process.cwd(), pmRoot);
@@ -193,27 +216,9 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
       await chmod(join(entry.parentPath, entry.name), entry.isDirectory() ? 0o700 : 0o600);
     }
     await isolateSchemaPaths(pmRoot, root);
-    const registrations = getActiveExtensionRegistrations();
-    // Reuse the caller's guard dispatch without activating packages in the copy.
-    // The guard receives the staged document and the SDK's read-only view of that copy.
-    const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
-    return await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
-      setActiveExtensionRegistrations(registrations);
-      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
-        beforeMutation: [{ name: "pm-github-preview", layer: "project",
-          run: context => {
-            // Older SDKs supply the mutation document but have no actor field.
-            const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
-            const input = { ...context, author, dry_run: true };
-            return sourceGuard(input).catch((error: Error) => {
-              stagedGuardRefusals.add(error);
-              throw error;
-            });
-          } }] });
-      return run(root).catch(error => {
-        rethrowImportPolicy(error, true);
-        throw error;
-      });
+    return await withSourceMutationGuards(pmRoot, root, () => run(root)).catch(error => {
+      rethrowImportPolicy(error, true);
+      throw error;
     });
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -315,7 +320,8 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       }
       const mutations = githubImportSdkMutations(record);
       try {
-        await previewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations });
+        await withSourceMutationGuards(pmRoot, pmRoot,
+          () => previewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations }));
       } catch {
         throw new CommandError(`Refresh cannot replay unfinished GitHub transaction ${journal.transactionId}: its persisted plan cannot resume the durable journal; nothing was refreshed.`);
       }
