@@ -146,7 +146,7 @@ test("the history guard distinguishes replacements and in-place rewrites from ap
   utimesSync(file, 100, 100);
   const baseline = statSync(file, { bigint: true });
   assert.equal(projectStatusEditedSince(file, baseline), false);
-  for (const field of ["dev", "birthtimeNs", "ctimeNs", "mtimeNs"] as const) {
+  for (const field of ["dev", "ctimeNs", "mtimeNs"] as const) {
     assert.equal(projectStatusEditedSince(file, { ...baseline, [field]: baseline[field] + 1n }), true, field);
   }
   writeFileSync(file, old.replace("patch", "other"));
@@ -161,6 +161,33 @@ test("the history guard distinguishes replacements and in-place rewrites from ap
   assert.equal(projectStatusEditedSince(file, null), true);
   unlinkSync(file);
   assert.equal(projectStatusEditedSince(file, null), false);
+});
+
+test("the history guard accepts an unrelated append when the filesystem substitutes change time for birth time", t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-birthtime-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "row.jsonl");
+  writeFileSync(file, '{"patch":[]}\n');
+  const planned = { ...statSync(file, { bigint: true }), ctimeNs: 400n };
+  appendFileSync(file, '{"patch":[{"path":"/metadata/title"}]}\n');
+  const written = { ...statSync(file, { bigint: true }), ctimeNs: 500n };
+  const stat = fs.statSync;
+  for (const [beforeBirth, afterBirth, replaced] of [
+    [400n, 500n, false], [0n, 0n, false], [200n, 200n, false], [200n, 300n, true],
+    [400n, 200n, false], [200n, 500n, false], [0n, 200n, false], [200n, 0n, false],
+  ] as const) {
+    fs.statSync = new Proxy(stat, {
+      apply(target, receiver, args) {
+        return args[0] === file ? { ...written, birthtimeNs: afterBirth } : Reflect.apply(target, receiver, args);
+      },
+    });
+    try {
+      assert.equal(projectStatusEditedSince(file, { ...planned, birthtimeNs: beforeBirth }), replaced,
+        `reported birth times ${beforeBirth} and ${afterBirth}`);
+    } finally {
+      fs.statSync = stat;
+    }
+  }
 });
 
 test("the locked history check reads only appended bytes regardless of prefix size", t => {
@@ -214,11 +241,12 @@ test("the Projects pull docs describe the append boundary for growing in-place r
     writeFileSync(file, previous.replace("before", "edited") + '{"patch":[{"path":"/metadata/title"}]}\n');
     assert.equal(statSync(file, { bigint: true }).ino, baseline.ino);
     assert.ok(statSync(file, { bigint: true }).size > baseline.size);
-    if (!projectStatusEditedSince(file, baseline, [field])) {
-      const readme = readFileSync(join(repository, "README.md"), "utf8");
-      assert.match(readme, /An in-place rewrite that changes earlier bytes and grows the same file can escape this check/);
-    }
+    assert.equal(projectStatusEditedSince(file, baseline, [field]), false, field);
   }
+  const readme = readFileSync(join(repository, "README.md"), "utf8");
+  assert.match(readme, /An in-place rewrite that changes earlier bytes and grows the same file can escape this check/);
+  const inventory = readFileSync(join(repository, "docs/identity-ownership-inventory.md"), "utf8");
+  assert.match(inventory, /applyPullEntry[^\n]*compares persisted Status[^\n]*only appended events/);
 });
 
 /** Present a fixed Projects board with no remote write endpoint. */

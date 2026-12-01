@@ -7045,6 +7045,11 @@ function projectPullHistoryRevision(pmRoot: string, id: string): fs.BigIntStats 
   return fs.statSync(sdkGetHistoryPath(pmRoot, id), { bigint: true, throwIfNoEntry: false }) ?? null;
 }
 
+/** Use creation time only when it can be distinguished from the platform's fallbacks. */
+function historyBirthtime(stat: fs.BigIntStats): bigint | undefined {
+  return stat.birthtimeNs === stat.ctimeNs || stat.birthtimeNs === 0n ? undefined : stat.birthtimeNs;
+}
+
 /** Check the locked stream for edits to protected fields or an invalidated stream cursor. @internal */
 export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | null, fields: readonly string[] = ["status"]): boolean {
   const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -7053,8 +7058,10 @@ export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats 
   if (baseline !== null) {
     // The SDK compacts and repairs by atomically replacing the stream. Its new
     // length can be smaller, equal, or larger than the planning position.
-    if (current.dev !== baseline.dev || current.ino !== baseline.ino ||
-        current.birthtimeNs !== baseline.birthtimeNs || current.size < start) return true;
+    const beforeBirth = historyBirthtime(baseline);
+    const afterBirth = historyBirthtime(current);
+    if (current.dev !== baseline.dev || current.ino !== baseline.ino || current.size < start ||
+        (beforeBirth !== undefined && afterBirth !== undefined && beforeBirth !== afterBirth)) return true;
     if (current.size === start) return current.ctimeNs !== baseline.ctimeNs || current.mtimeNs !== baseline.mtimeNs;
   }
   if (current.size === 0n) return false;
