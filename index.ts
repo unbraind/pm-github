@@ -7424,17 +7424,22 @@ function projectStatusHistorySize(file: string): number {
 }
 
 /** Snapshot every plan-usable item's history append position before the pm Status read that builds a pull plan. */
-async function capturePullHistoryBaselines(pmRoot: string, scopedIds: readonly string[], pullHistory: Map<string, number>): Promise<boolean> {
+async function capturePullHistoryBaselines(pmRoot: string, scopedIds: readonly string[], pullHistory: Map<string, number>): Promise<void> {
   const wanted = scopedIds.length > 0 ? new Set(scopedIds) : undefined;
-  const names = await fs.promises.readdir(path.join(pmRoot, "history")).catch(() => undefined);
-  if (!names) return false;
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(path.join(pmRoot, "history"));
+  } catch (error) {
+    // A missing directory simply holds no baselines; an unreadable one must not silently disable the pull guard.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new CommandError("Could not read the tracker history directory for the Projects pull guard. Verify the tracker storage before syncing.");
+  }
   for (const name of names) {
     if (!name.endsWith(".jsonl")) continue;
     const id = name.slice(0, -".jsonl".length);
     if (wanted && !wanted.has(id)) continue;
     pullHistory.set(id, projectStatusHistorySize(sdkGetHistoryPath(pmRoot, id)));
   }
-  return true;
 }
 
 /** Check Status edits since planning under the native item lock, including edits that restored the old value. */
@@ -7536,9 +7541,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   // Bind the pull guard to a baseline that predates the pm Status read building the plan, so a
   // native edit that restores the planned value inside the planning window is still counted.
   const pullHistory = new Map<string, number>();
-  const pullHistoryBound = applyPull
-    ? await capturePullHistoryBaselines(sdkResolvePmRoot(process.cwd(), ctx.pm_root), scopedIds, pullHistory)
-    : false;
+  if (applyPull) await capturePullHistoryBaselines(sdkResolvePmRoot(process.cwd(), ctx.pm_root), scopedIds, pullHistory);
   const allPm = readPmItems(ctx.pm_root);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
@@ -7559,7 +7562,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       if (!pullHistory.has(entry.pmId)) pullHistory.set(entry.pmId, 0);
     }
   }
-  if (applyPull && pullHistoryBound) capturePullHistory(pullPlan!.entries);
+  if (applyPull) capturePullHistory(pullPlan!.entries);
 
   // Start with the planned conflicts. Push updates its claims as fresh Status
   // decisions become available, before pull consumes the preference.

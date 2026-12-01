@@ -2418,3 +2418,34 @@ test("a pull refuses a native Status edit that restores the planned value inside
     assert.ok(server.requests.every(request => !request.body.includes("mutation")));
   });
 });
+
+test("an unreadable history directory refuses the pull instead of skipping its Status guard", async t => {
+  const root = await tracker(t);
+  const cardId = "guarded-history";
+  const id = await create(root, "Guarded pull", [projectItemTag(REF, cardId)], "blocked");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cards = [{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  const historyDirectory = path.join(resolvePmRoot(root, root), "history");
+  const readdir = fs.promises.readdir;
+  /** Fail only the guard's history-directory read, leaving every other native read untouched. */
+  fs.promises.readdir = (async (...args: Parameters<typeof readdir>) => {
+    if (args[0] === historyDirectory) {
+      const failure = new Error("permission denied") as NodeJS.ErrnoException;
+      failure.code = "EACCES";
+      throw failure;
+    }
+    return readdir(...args);
+  }) as typeof readdir;
+  try {
+    await withMockGithub(board(cards), async () => {
+      await assert.rejects(
+        sync(root, { push: true, pull: true, apply: true, prefer: "github", ids: id }),
+        /Could not read the tracker history directory for the Projects pull guard/,
+      );
+    });
+  } finally {
+    fs.promises.readdir = readdir;
+  }
+  assert.equal((await items(root))[0]?.status, "blocked",
+    "no pull may run while the history guard baseline is unavailable");
+});
