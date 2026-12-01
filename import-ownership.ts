@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { BeforeMutationHookContext, OnWriteHook } from "@unbrained/pm-cli/sdk/authoring";
 import {
   PmClient, acquireLockLease, listAllComplete, certifyCompleteListResult, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
   setActiveExtensionRegistrations, runActiveBeforeMutationHooks, runActiveOnReadHooks,
-  runActiveOnWriteHooks, runActiveOnIndexHooks,
+  runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr,
 } from "@unbrained/pm-cli/sdk";
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
-import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem } from "./import-fidelity.ts";
+import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem, GithubIdentityConflictError } from "./import-fidelity.ts";
 import { readGithubWorkspace } from "./workspace.ts";
-import type { PmItem } from "./index.ts";
+import { syncGithubImportPlanDirectory } from "./durable-state.ts";
+import { listUnfinishedGithubImports, type PmItem } from "./index.ts";
 
 const OWNER_REMEDY = "Restore the intended GitHub provenance only if this item belongs to that issue; otherwise use a different configured ID prefix or tracker. Keep the existing item and history. Reference tags do not grant ownership.";
 
@@ -296,21 +299,59 @@ export async function readGithubImportOwner(pmRoot: string, target: GithubOwnedT
 const ownershipLeaseScope = new AsyncLocalStorage<ReadonlyMap<string, { active: boolean }>>();
 
 /** Serialize the tracker ownership namespace before SDK workspace/item locks; nested writes reuse the lease while it is held. */
-export async function withGithubOwnershipLock<T>(pmRoot: string, run: () => Promise<T>): Promise<T> {
+export async function withGithubOwnershipLock<T>(pmRoot: string, run: (root: string) => Promise<T>): Promise<T> {
   const { pmRoot: root, settings } = await readGithubWorkspace(pmRoot);
   const active = ownershipLeaseScope.getStore();
-  if (active?.get(root)?.active) return run();
+  if (active?.get(root)?.active) return run(root);
   const lease = await acquireLockLease(root, "github-ownership", settings.locks.ttl_seconds, "pm-github:ownership", false, false, settings.locks.wait_ms);
   const held = { active: true };
   const scope = new Map([...(active ?? [])].filter(([, marker]) => marker.active));
   scope.set(root, held);
-  try { return await lease.fence(() => ownershipLeaseScope.run(scope, run)); }
+  try { return await lease.fence(() => ownershipLeaseScope.run(scope, () => run(root))); }
   finally { held.active = false; await lease.release(); }
 }
 
-/** Coordinate all ownership-changing paths before entering their native mutation guards. */
+/** Confirm that the native cleanup already preserves every visible plan in this namespace. */
+async function allVisiblePlansHavePendingJournals(root: string): Promise<boolean> {
+  const names = await readdir(join(root, "transactions", "pm-github")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const journals = await listUnfinishedGithubImports(root);
+  const pending = new Set(journals.map(journal => `${journal.transactionId}.json`));
+  return names.filter(name => name.endsWith(".json")).every(name => pending.has(name));
+}
+
+/** Coordinate ownership changes and preserve retained plans when the SDK write has not started. */
 export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
-  return withGithubOwnershipLock(pmRoot, () => withGithubImportOwnersUnderLease(pmRoot, targets, run, work));
+  let tracker = pmRoot;
+  let enteredWrite = false;
+  let syncingPlan = false;
+  try {
+    return await withGithubOwnershipLock(pmRoot, async root => {
+      tracker = root;
+      // A peer may have linked a complete plan without flushing its directory.
+      // Finish that persistence before any guarded SDK journal can start.
+      syncingPlan = true;
+      await syncGithubImportPlanDirectory(root);
+      syncingPlan = false;
+      return withGithubImportOwnersUnderLease(root, targets, () => {
+        enteredWrite = true;
+        return run();
+      }, work);
+    });
+  } catch (error: unknown) {
+    // Definitive ownership refusals and errors from the SDK write keep their
+    // existing compensation and reporting contract.
+    if (enteredWrite || error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) throw error;
+    if (await allVisiblePlansHavePendingJournals(tracker).catch(() => false)) throw error;
+    const boundary = syncingPlan ? "could not sync the plan directory" : "could not start the guarded tracker write";
+    const message = `GitHub import ${boundary}. Keep the original plan and retry when this step can succeed.`;
+    writeStderr(`${message}\n`);
+    // This refusal is the transaction adapter's preserve-plan outcome. The
+    // separate diagnostic above distinguishes a transient pre-write failure.
+    throw new PmCliError(message, EXIT_CODE.CONFLICT, { code: "transaction_plan_mismatch" });
+  }
 }
 
 /** Infer the mutation callback from the public SDK so the declared minimum remains supported. */
@@ -337,6 +378,11 @@ export function preserveGithubMutationGuardFailure(name: string, run: GithubOwne
   };
 }
 
+/** Emit the host's structured hook warnings through its diagnostic stream. */
+async function forwardGithubHookWarnings(result: Promise<string[]>): Promise<void> {
+  for (const warning of await result) writeStderr(`Warning: ${warning}\n`);
+}
+
 /** Preserve ambient delegates and registrations while installing one native ownership check. */
 async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegateName: string,
   check: GithubOwnershipMutationHook, run: () => Promise<T>, committed?: OnWriteHook,
@@ -347,12 +393,12 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
   return runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionRegistrations(registrations);
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
-      onRead: [{ layer: "project", name: delegateName, run: async context => { await onRead(context); } }],
+      onRead: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onRead(context)) }],
       onWrite: [{ layer: "project", name: delegateName, run: async context => {
         try { await committed?.(context); }
-        finally { await onWrite(context); }
+        finally { await forwardGithubHookWarnings(onWrite(context)); }
       } }],
-      onIndex: [{ layer: "project", name: delegateName, run: async context => { await onIndex(context); } }],
+      onIndex: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onIndex(context)) }],
       beforeMutation: [{ layer: "project", name, run: preserveGithubMutationGuardFailure(name, async context => {
         // The current SDK derives the actor from the history author and the
         // caller's identity scope. The original scope is bound above.
