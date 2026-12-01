@@ -4310,9 +4310,17 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
       (referencePlan.length || opts.linkDeps || gatePlan!.some(entry => !isUnchanged(entry) || (entry.syncAnnotations && entry.comments.length)))) {
     const validate = async (root: string) => {
       for (const entry of gatePlan!) {
-        const id = isUnchanged(entry) ? entry.match!.id! : await applyPlainImportEntry(root, repo, entry, workspace);
+        let id = entry.match?.id;
+        if (!isUnchanged(entry)) {
+          try {
+            id = await applyPlainImportEntry(root, repo, entry, workspace);
+          } catch (error) {
+            if (!opts.gate && error instanceof PlainImportStepError) continue;
+            throw error;
+          }
+        }
         if (entry.syncAnnotations) {
-          const receipt = await syncEntryComments(root, entry, id, opts.gate);
+          const receipt = await syncEntryComments(root, entry, id!, opts.gate);
           failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
         }
       }

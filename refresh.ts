@@ -152,7 +152,7 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
         const info = await stat(configured).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
         });
-        if (info && !info.isFile()) throw new CommandError("Workflow preview requires ordinary schema files.");
+        if (info && !info.isFile()) throw new CommandError("Isolated tracker reads require ordinary schema files.");
         if (info) await copyFile(configured, copy);
         external.set(configured, copy);
       }

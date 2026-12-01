@@ -86,12 +86,30 @@ test("plain import preflights the entire selection before creating a partial mir
   assert.deepEqual(authoritative(snapshot(pmRoot)), authoritative(before));
 });
 
+test("ordinary preflight preserves a recoverable per-issue skip and still applies the valid update", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const existing = issue(1, "open");
+  const fetch = (sources: GhIssue[]) => ({ resolveToken: () => undefined, fetchIssues: async () => sources });
+  await runImport(repo, pmRoot, parseImportOptions({}), fetch([existing]));
+  const options = { type: "UnsupportedFixtureType" };
+  const batch = fetch([issue(2, "open"), { ...existing, title: "Accepted update" }]);
+  const before = snapshot(pmRoot);
+  await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ ...options, gate: true, dryRun: true }), batch), /create failed|planned write/);
+  assert.deepEqual(snapshot(pmRoot), before);
+  const result = await runImport(repo, pmRoot, parseImportOptions(options), batch);
+  assert.ok("updated" in result && result.updated === 1 && result.skipped === 1 && result.imported === 0);
+  const rows = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+  assert.deepEqual(rows.map(row => row.title), ["Accepted update"]);
+});
+
 test("gated preview and independent SDK apply agree for generated source states and policy selectors", async t => {
   let seed = 291;
+  const stateCounts: number[] = [];
   const sample = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
   for (const operations of [undefined, ["close"], ["import"]]) {
     const { pmRoot } = await tracker(t, operations);
-    const sources = Array.from({ length: 3 }, (_, i) => issue(i + 1, (sample() & 1) ? "closed" : "open"));
+    const sources = Array.from({ length: 3 }, (_, i) => issue(i + 1, (sample() >>> 31) ? "closed" : "open"));
+    stateCounts.push(new Set(sources.map(source => source.state)).size);
     const deps = { resolveToken: () => undefined, fetchIssues: async () => sources };
     const allows = async (options: Record<string, boolean>) => {
       try { await runImport(repo, pmRoot, parseImportOptions(options), deps); return true; }
@@ -106,8 +124,9 @@ test("gated preview and independent SDK apply agree for generated source states 
     assert.deepEqual(snapshot(pmRoot), before);
     assert.equal(plain, atomic);
     assert.equal(await allows({ atomic: true }), atomic);
-    assert.equal(atomic, operations?.[0] === "close");
+    assert.equal(atomic, !sources.some(source => source.state === "closed") || operations?.[0] === "close");
   }
+  assert.ok(stateCounts.includes(1) && stateCounts.includes(2), "exercise both single-state and mixed-state batches");
 });
 
 test("plain and atomic reopen existing mirrors under import policy", async t => {
@@ -143,10 +162,14 @@ test("an existing documented resolution admits source closure and survives a no-
   const [owner] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
   await update(owner!.id, { resolution: "Verified by the maintainer." }, { pmRoot });
   source = issue(1, "closed");
-  for (const options of [{ dryRun: true, gate: true }, {}, {}]) {
-    const result = await runImport(repo, pmRoot, parseImportOptions(options), deps);
-    assert.ok("wouldUpdate" in result ? result.wouldUpdate === 1 : "updated" in result);
-  }
+  const preview = await runImport(repo, pmRoot, parseImportOptions({ dryRun: true, gate: true }), deps);
+  assert.ok("wouldUpdate" in preview && preview.wouldUpdate === 1);
+  const applied = await runImport(repo, pmRoot, parseImportOptions({}), deps);
+  assert.ok("updated" in applied && applied.updated === 1 && applied.imported === 0);
+  const beforeRepeat = snapshot(pmRoot);
+  const repeat = await runImport(repo, pmRoot, parseImportOptions({}), deps);
+  assert.ok("updated" in repeat && repeat.updated === 0 && repeat.imported === 0);
+  assert.deepEqual(snapshot(pmRoot), beforeRepeat);
   const { item } = await get(owner!.id, {}, { pmRoot });
   assert.equal(item.resolution, "Verified by the maintainer.");
   assert.equal(item.closed_at, source.closed_at);
@@ -182,7 +205,7 @@ test("gated previews isolate absolute schema inputs and SDK scaffolding", async 
   assert.equal(readFileSync(external, "utf8"), schema);
   settings.schema.files.fields = directory;
   writeFileSync(file, JSON.stringify(settings));
-  await assert.rejects(preview(), /ordinary schema files/);
+  await assert.rejects(preview(), /tracker reads require ordinary schema files/i);
 });
 
 test("comment-only repeats validate each pending annotation before reporting an unchanged mirror", async t => {
