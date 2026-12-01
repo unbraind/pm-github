@@ -365,7 +365,7 @@ with `github gate` requires a git repository; otherwise pass an explicit diff.
 Gated applies (`github import --gate`, including the scheduled sync workflow)
 also require a git repository so the proposed publication can be checked. They
 refuse before writing when the tracker is outside one; plain imports still work.
-`github import --gate --dry-run` scans the rendered plan and exercises its item mutations in a disposable tracker. It also works in a non-git tracker and leaves the selected tracker untouched.
+`github import --gate --dry-run` scans the rendered plan and exercises its item mutations in a disposable tracker. The copy uses the selected schema inputs and runs active mutation guards with the SDK dry-run flag. Preview refusals report the total rule count and any omitted details. Live refusals identify an audit event when the SDK appended one. Preview also works in a non-git tracker and leaves the selected tracker untouched.
 
 Import lifecycle finalization uses the pm SDK's item mutation boundary, retaining
 GitHub source dates and both import write hooks. Tracker ownership, workflow,
@@ -496,8 +496,8 @@ Closure evidence uses the importer's timeline reader; label pages are fetched in
 full. API retries and rate limits use the shared transport.
 
 Refresh reuses import's title, labels and source lifecycle mapping, including
-real closure/completion dates and reopening. Body, local item type, assignee and
-milestone are preserved. A `release` already present on the item is only replaced
+real closure/completion dates and reopening. Reopening clears the prior closure’s
+resolution. Refresh preserves the body, local item type, assignee and milestone. A `release` already present on the item is only replaced
 when GitHub supplies calendar-tag attribution for a closure; open issues and
 closures without a matching tag keep the existing release, so user- or tool-set
 attribution survives. Existing cross-provider link-only owners retain their
@@ -519,7 +519,7 @@ detects unfinished journals for the selected items, validates every saved plan
 before any replay, and refuses recovery from another repository. It replays the original
 plan — committing the journal without duplicating the audit comment — before
 unchanged items are skipped, and reports it in `resumed`. A preview
-(`--dry-run`) validates fresh changes against configured workflow policy in a disposable tracker. It refuses while such a journal is open; a missing plan fails closed
+(`--dry-run`) validates fresh changes against configured workflow policy and active mutation guards in a disposable tracker. It refuses while such a journal is open; a missing plan fails closed
 naming the transaction id instead of silently reporting a no-op. Review the preview before publishing tracker changes and
 apply the existing privacy gate to any proposed commit.
 
@@ -680,8 +680,8 @@ issues will be admitted with deferrals. A gated sync lists each newly deferred
 mirror, its GitHub issue number, and its deferred fields under **Needs curation**
 in the sync PR body and job summary.
 
-The importer supplies a mapped source assignee subject to the tracker's
-ownership checks. If a strict tracker refuses that assignee, the atomic import
+Full issue imports mirror the GitHub assignee, including explicit unassignment,
+subject to the tracker’s ownership checks. If a strict tracker refuses that assignee, the atomic import
 fails and compensation rolls back linked updates from the same batch. This
 limitation is tracked in [pm-github-s6xa](.agents/pm/issues/pm-github-s6xa.toon).
 Updates to existing items still follow the tracker's normal mutation policy.

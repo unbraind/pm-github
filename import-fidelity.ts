@@ -1,6 +1,6 @@
 import { normalizeGithubRepository, normalizeGithubClaim, parseGithubUrl, parseGithubIssueUrl } from "./github-url.ts";
 import { parseSourceTimestamp } from "./source-time.ts";
-import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
+import { githubStatusIsTerminal, readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue, setOwnValue } from "./own-record.ts";
 import { buildGithubOwnershipIndex, githubOwnedIdentityKeys, assertGithubImportOwner, GithubImportOwnershipError, assertGithubOwnershipConsistency, githubOwnershipClaims, withGithubImportOwners, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 /** Source lifecycle, release-window and cross-provider identity rules for issue imports. */
@@ -609,10 +609,12 @@ export function normalizeImportValue(field: string, value: unknown, types = defa
 }
 
 /** Project the same source lifecycle in plain writes and transaction finalization. */
-export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry, curated?: PmItem, sourceAssignee?: string) {
+export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
+  current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
   return {
-    ...importFidelityFields(fidelity, linkOnly, curated),
-    ...(!linkOnly && !curated && sourceAssignee ? { assignee: sourceAssignee } : {}),
+    ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
+    ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
+    ...(!linkOnly && fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses) ? { resolution: undefined } : {}),
     ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }
@@ -622,9 +624,9 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
  * High-level create/update reserve native timestamps. This import adapter appends a real
  * before/after event instead of editing past history; retrying identical metadata is a no-op.
  * Cross-provider owners retain their creation/completion dates, content and release.
- * Plain imports retain the supplied GitHub assignee across lifecycle changes on full, importer-managed mirrors.
+ * Full imports mirror the supplied GitHub assignment, including an explicit unassignment.
  */
-export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
+export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
   const { settings } = workspace;
@@ -637,7 +639,7 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
       const source = parseGithubIssueUrl(fidelity.github_url)!;
       assertGithubImportOwner({ ...document.metadata, body: document.body }, { ...ownership, id, repo: source.repo, number: fidelity.github_number });
       const before = canonicalDocument(document);
-      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, preserveContent ? document.metadata : undefined, sourceAssignee);
+      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {
         const current = ownValue(document.metadata, field);
         if (Object.is(current, value) || (normalizeFields && JSON.stringify(normalizeImportValue(field, current, undefined, workspace.statuses)) === JSON.stringify(normalizeImportValue(field, value, undefined, workspace.statuses)))) continue;

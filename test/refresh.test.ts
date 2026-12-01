@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, cpSync, copy
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
-import { WorkspaceTransactionInterruptedError, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem } from "@unbrained/pm-cli/sdk";
+import { WorkspaceTransactionInterruptedError, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem, runWithActiveExtensions, setActiveExtensionHooks, type PmCliError } from "@unbrained/pm-cli/sdk";
 import extension, {
   buildAtomicImportMutations, deriveAtomicItemId, importGithubAtomic, listUnfinishedGithubImports,
   parseImportOptions, prepareGithubImport, readGithubImportPlan, resumeGithubImport,
@@ -74,6 +74,89 @@ test("refresh previews enforce import policy on the linked source transition", a
       await assert.rejects(runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }), /workflow_policy_refused.*resolution/);
       assert.deepEqual(snapshot(pmRoot), before);
     }
+  });
+}));
+
+test("review: refresh previews enforce active mutation guards even without declarative policy", async () => tracker(async (_directory, pmRoot) => {
+  await createImportMirror({ title: "Existing mirror", type: "Issue", tags: "gh:fixture/repo#1" }, { pmRoot });
+  const before = snapshot(pmRoot);
+  await withMockGithub(transport({ i1: node() }), async () => {
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      const flags: boolean[] = [];
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+        beforeMutation: [{ layer: "project", name: "fixture-refresh-update", run: context => {
+          if (context.after?.metadata.title !== "Upstream 1") return;
+          flags.push(context.dry_run);
+          return { allow: false, code: "fixture_refresh_refused", message: "Fixture gate refused the refresh", remediation: "Use a permitted title." };
+        } }] });
+      for (const atomic of [false, true]) {
+        await assert.rejects(runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }), /Fixture gate refused the refresh/);
+        assert.deepEqual(snapshot(pmRoot), before);
+      }
+      assert.deepEqual(flags, [true, true]);
+    });
+  });
+}));
+
+test("review: refresh reopens with a cleared resolution and the previous local assignee", async () => tracker(async (_directory, pmRoot) => {
+  for (const atomic of [false, true]) {
+    const number = atomic ? 2 : 1;
+    const mirror = (await createImportMirror({ title: "Existing mirror", type: "Issue", tags: `gh:fixture/repo#${number}` }, { pmRoot })).item;
+    await withMockGithub(transport({ [`i${number}`]: node(number, "CLOSED", "COMPLETED") }), async () => {
+      await runRefresh("fixture/repo", pmRoot, { atomic }, { numbers: [number] });
+    });
+    await update(mirror.id, { assignee: "maintainer", resolution: "First closure evidence" }, { pmRoot });
+    const native = (await get(mirror.id, {}, { pmRoot })).item;
+    assert.equal(native.resolution, "First closure evidence");
+    await withMockGithub(transport({ [`i${number}`]: node(number) }), async () => {
+      const before = snapshot(pmRoot);
+      const preview = await runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }, { numbers: [number] });
+      assert.deepEqual(preview.plan[0]!.changes.find(change => change.field === "resolution"),
+        { field: "resolution", old: "First closure evidence", new: null });
+      assert.deepEqual(snapshot(pmRoot), before);
+      await runRefresh("fixture/repo", pmRoot, { atomic }, { numbers: [number] });
+      const { item } = await get(mirror.id, {}, { pmRoot });
+      assert.equal(item.resolution, undefined);
+      assert.equal(item.assignee, "maintainer");
+    });
+  }
+}));
+
+test("review: refresh citation refusals distinguish staged and durable audit effects", async () => tracker(async (_directory, pmRoot) => {
+  const mirror = (await createImportMirror({ title: "Existing mirror", type: "Issue", tags: "gh:fixture/repo#1" }, { pmRoot })).item;
+  await withMockGithub(transport({ i1: node() }), async () => {
+    await runRefresh("fixture/repo", pmRoot, {});
+    await create({ title: "Delivery", type: "Chore", tags: "gh:fixture/repo#1" }, { pmRoot });
+    const path = join(pmRoot, "schema/policies.json");
+    writeFileSync(path, JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+      id: "refresh-citation", subject: { operations: ["update"], dependency: { kind: "related" } },
+      effect: "refuse", rule: { kind: "require_fields", fields: ["resolution"] },
+    }] }));
+    const before = snapshot(pmRoot);
+    await assert.rejects(runRefresh("fixture/repo", pmRoot, { "dry-run": true }), (error: PmCliError) => {
+      assert.equal(error.code, "workflow_policy_refused");
+      assert.equal(error.context.side_effects, undefined);
+      return true;
+    });
+    assert.deepEqual(snapshot(pmRoot), before);
+    await assert.rejects(runRefresh("fixture/repo", pmRoot, {}), (error: PmCliError) => {
+      const audit = error.context.side_effects?.[0];
+      assert.equal(audit?.op, "policy_refused");
+      assert.ok(audit.record_hash);
+      assert.match(readFileSync(join(pmRoot, audit.path), "utf8"), new RegExp(audit.record_hash));
+      return true;
+    });
+    rmSync(path);
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+        beforeMutation: [{ layer: "project", name: "fixture-citation", run: context => {
+          if (context.after?.metadata.dependencies?.some(edge => edge.kind === "related")) {
+            return { allow: false, code: "fixture_citation_refused", message: "Fixture gate refused the citation", remediation: "Use a permitted edge." };
+          }
+        } }] });
+      await assert.rejects(runRefresh("fixture/repo", pmRoot, {}), { code: "fixture_citation_refused" });
+    });
+    assert.equal((await get(mirror.id, {}, { pmRoot })).item.dependencies?.some(edge => edge.kind === "related") ?? false, false);
   });
 }));
 
