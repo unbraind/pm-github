@@ -118,7 +118,8 @@ test("closeout body budget keeps all 84 review items and retries create and edit
   assert.deepEqual(report.counts, { close: 0, refuse: 0, skip: 0, needs_review: 84 });
   assert.deepEqual(report.skipped, { duplicate_selection: 1 });
   assert.deepEqual(report.skipped_evidence, [{ item: f.id, pr: 17, action: "skip", code: "duplicate_selection",
-    candidates: routine.candidates, missing_evidence: [gap], check_evidence: checkEvidence }]);
+    candidates: routine.candidates, missing_evidence: [gap], check_evidence: checkEvidence,
+    commit_evidence: { selection: "unreported", recheck: "unavailable" } }]);
   assert.doesNotMatch(body, /"skipped_evidence"/);
   const review = JSON.parse(f.git("show", "HEAD:" + reviewPath)) as { needs_review: unknown[] };
   assert.deepEqual(review.needs_review, [...rows].sort((a, b) => a.item < b.item ? -1 : Number(a.item > b.item))

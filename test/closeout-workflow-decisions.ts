@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { get } from "@unbrained/pm-cli/sdk";
 import type { runCloseout } from "../closeout.ts";
-import { branch, claimKinds, fixture, preparePublication, setup, verifyPreparedTracker } from "./helpers/closeout-workflow.ts";
+import { branch, claimKinds, finish, fixture, preparePublication, setup, verifyPreparedTracker } from "./helpers/closeout-workflow.ts";
 import type { DecisionCase, WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 /** Reuse immutable input baselines; the workflow resets Git and tracker state before every cell. */
@@ -207,7 +207,8 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
       assert.deepEqual(summary.skipped_evidence ?? [], report.plan.filter(row => row.code === "duplicate_selection").map(row => {
         const check = report.checks.find(entry => entry.pr === row.pr);
         return { item: row.item, pr: row.pr, action: row.action, code: row.code,
-          ...(check ? { check_evidence: { code: check.code, rule: check.rule, reason: check.reason } } : {}) };
+          ...(check ? { check_evidence: { code: check.code, rule: check.rule, reason: check.reason } } : {}),
+          commit_evidence: { selection: "unreported", recheck: competitor === "failed evidence fetch" ? "unavailable" : "readable" } };
       }));
       assert.doesNotMatch(body, /"action": "needs_review"|"action": "refuse"/);
       assert.equal(f.git("ls-tree", "--name-only", published, ".agents/pm/closeout-review.json"), "");
@@ -226,4 +227,30 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
     }
     if (!closes) assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge .*--auto/);
   });
+}
+
+for (const [competitor, recheck] of [
+  ["failed commit fetch", "unavailable"],
+  ["truncated commits", "unavailable"],
+  ["commit fetch recovered", "readable"],
+] as const) {
+  test(`superseded attribution evidence survives ${competitor} with passing head checks`, async () => fixture(async f => {
+    const result = await f.run([...setup, ...finish]);
+    assert.equal(result.code, 0, result.out);
+    assert.doesNotMatch(result.out, /Private commit response body/);
+    if (competitor !== "truncated commits") assert.equal(f.env.COMPETITOR_COMMIT_REQUESTED, "true");
+    const report = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as Awaited<ReturnType<typeof runCloseout>>;
+    assert.equal(report.closed, 1);
+    assert.ok(report.plan.some(row => row.pr === 1 && row.code === "duplicate_selection"));
+    assert.equal(report.checks.find(check => check.pr === 1)?.code, "head_checks_passed");
+    const body = readFileSync(f.env.PR_BODY!, "utf8");
+    assert.doesNotMatch(body, /Private commit response body|Automatic merge is disabled/);
+    assert.match(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge 7 .*--auto --squash/);
+    const published = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { skipped_evidence?: {
+      pr: number; check_evidence: { code: string }; commit_evidence: { selection: string; recheck: string };
+    }[] };
+    const superseded = published.skipped_evidence?.find(row => row.pr === 1);
+    assert.equal(superseded?.check_evidence.code, "head_checks_passed");
+    assert.deepEqual(superseded?.commit_evidence, { selection: "unreported", recheck });
+  }, { selection: "explicit delivery tag", competitor, peer: "none", primaryClaim: "closing keyword", competitorClaim: "commit claim" }));
 }

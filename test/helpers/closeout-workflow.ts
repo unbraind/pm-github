@@ -69,7 +69,8 @@ export interface DecisionCase {
   selection: "explicit delivery tag" | "single post-criteria claim" | "ambiguous" | "claim kinds";
   primaryClaim: ClaimKind;
   competitorClaim: ClaimKind;
-  competitor: "none" | "valid" | "missing merge SHA" | "failed evidence fetch" | "failed checks" | "pagination cut";
+  competitor: "none" | "valid" | "missing merge SHA" | "failed evidence fetch" | "failed checks" | "pagination cut"
+    | "failed commit fetch" | "truncated commits" | "commit fetch recovered";
   peer: "none" | "retag mid-run";
 }
 
@@ -83,7 +84,14 @@ async function decisionEvidence(url: string, res: ServerResponse, cell: Decision
     jsonResponse(res, 200, (cell.competitor === "none" ? [2] : [2, 1]).map(n => ({ number: n, merged_at: at(n === 2 ? 8 : 4), updated_at: at(8) })));
   } else if (url.includes("/commits?")) {
     const kind = number === 2 ? cell.primaryClaim : cell.competitorClaim;
-    jsonResponse(res, 200, kind === "commit claim" ? [{ commit: { message: `PM item: ${id}` } }] : []);
+    if (number === 1 && (cell.competitor === "failed commit fetch" ||
+        (cell.competitor === "commit fetch recovered" && env.COMPETITOR_COMMIT_REQUESTED !== "true"))) {
+      env.COMPETITOR_COMMIT_REQUESTED = "true";
+      jsonResponse(res, 403, { message: "Private commit response body" });
+      return;
+    }
+    const commits = kind === "commit claim" ? [{ commit: { message: `PM item: ${id}` } }] : [];
+    jsonResponse(res, 200, commits);
   }
   else if (number) {
     if (number === 1 && cell.competitor === "failed evidence fetch") { jsonResponse(res, 403, {}); return; }
@@ -95,7 +103,7 @@ async function decisionEvidence(url: string, res: ServerResponse, cell: Decision
     const link = `https://github.com/acme/widgets/blob/main/.agents/pm/tasks/${id}.toon`;
     const body = kind === "closing keyword" ? `Closes ${link}` : kind === "mention-only" ? `See ${link}` : kind === "link-only" ? link : "Routine work";
     jsonResponse(res, 200, { number, body,
-      commits: kind === "commit claim" ? 1 : 0, merged: true, merged_at: at(number === 2 ? 8 : 4),
+      commits: number === 1 && cell.competitor === "truncated commits" ? 2 : kind === "commit claim" ? 1 : 0, merged: true, merged_at: at(number === 2 ? 8 : 4),
       merge_commit_sha: number === 1 && cell.competitor === "missing merge SHA" ? null : (number === 1 ? "a" : "b").repeat(40),
       html_url: `https://github.com/acme/widgets/pull/${number}`, head: { sha: String(number).repeat(40) }, base: { ref: "trunk", repo: { full_name: "acme/widgets" } } });
   } else if (url.includes("/protection/")) jsonResponse(res, 200, { contexts: ["CI"], checks: [] });
@@ -193,6 +201,7 @@ case "$1 $2" in
   "api graphql") printf true ;;
   "api repos/acme/widgets/branches/"*) printf '{"protected":true,"protection":{"required_status_checks":{"contexts":["CI"],"checks":[]}}}' ;;
   "api repos/acme/widgets/rules/branches/"*) printf '[[]]' ;;
+  "api repos/acme/widgets/pulls/"*) curl --fail-with-body --silent --show-error -- "$PM_GITHUB_API_BASE/$2" ;;
   "auth setup-git") ;;
   "pr list")
     if [[ -f "$PR_STATE" ]]; then

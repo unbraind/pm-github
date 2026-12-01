@@ -13,7 +13,10 @@ interface PublishedSummary {
   plan: { item: string; pr: number; action: string; code: string }[];
   counts: { close: number; refuse: number; skip: number; needs_review: number };
   skipped: Record<string, number>;
-  skipped_evidence?: (PlanRow & { check_evidence?: { code: string; rule: string; reason: string } })[];
+  skipped_evidence?: (PlanRow & {
+    check_evidence?: { code: string; rule: string; reason: string };
+    commit_evidence?: { selection: string; recheck: string };
+  })[];
 }
 
 /** Every plan row as the closeout command's JSON receipt writes it. */
@@ -100,6 +103,13 @@ test("a plan with at least one close action keeps the closure title, summary and
   assert.equal(summary.skipped["other_repository"], 1);
 }));
 
+test("attribution documentation ties review rows to unresolved attribution", () => {
+  const guide = readFileSync(new URL("../docs/explicit-closeout-attribution.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert.match(guide, /When attribution is unresolved, all candidates for that item appear in `needs_review` plan rows/);
+  assert.match(guide, /superseded candidates remain `duplicate_selection` skips/);
+  assert.match(guide, /A policy refusal uses `refuse` rows/);
+});
+
 /** Deterministic linear-congruential generator so the property corpus is reproducible. */
 function seeded(seed: number): () => number {
   let state = seed >>> 0;
@@ -108,7 +118,7 @@ function seeded(seed: number): () => number {
 
 test("for random action mixes the workflow's real title, summary and counts always agree with the plan", () => {
   const publication = shell(preparePublication);
-  const filter = /jq '(\.plan as \$all[\s\S]*?)' "\$\{RUNNER_TEMP\}\/pm-github-closeout\.json" > "\$\{summary_file\}"/.exec(publication);
+  const filter = /jq --slurpfile commit_reads "\$\{commit_reads\}" '(\.plan as \$all[\s\S]*?)' "\$\{RUNNER_TEMP\}\/pm-github-closeout\.json" > "\$\{summary_file\}"/.exec(publication);
   assert.ok(filter, "the publication step derives the summary from the run's plan JSON");
   const derivation = /^closeout_publication_text\(\) \{[\s\S]*?^\}/m.exec(publication);
   assert.ok(derivation, "the publication step derives its title and summary sentence from the counts");
@@ -120,6 +130,7 @@ test("for random action mixes the workflow's real title, summary and counts alwa
   const random = seeded(20261122);
   const check = { pr: 42, code: "incomplete_merge", rule: "unavailable", reason: "Missing merge commit SHA." };
   const { pr: _pr, ...checkEvidence } = check;
+  const commitReads = [{ pr: 42, status: "unavailable" }, { pr: 43, status: "readable" }];
   const explicit: PlanRow[][] = [
     [],
     [{ item: "a", pr: 42, action: "skip", code: "duplicate_selection", candidates: [42, 43],
@@ -140,7 +151,9 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       const closeoutFile = join(root, "pm-github-closeout.json");
       const summaryFile = join(root, "pm-github-closeout-summary.json");
       writeFileSync(closeoutFile, JSON.stringify({ command: "github closeout", repo: "acme/widgets", dry_run: false, plan: rows, checks: [check], closed: 0, failed: 0 }));
-      const projection: SpawnSyncReturns<string> = spawnSync("jq", [filter[1]!, closeoutFile], { encoding: "utf8" });
+      const readsFile = join(root, "commit-reads.jsonl");
+      writeFileSync(readsFile, commitReads.map(read => JSON.stringify(read)).join("\n"));
+      const projection: SpawnSyncReturns<string> = spawnSync("jq", ["--slurpfile", "commit_reads", readsFile, filter[1]!, closeoutFile], { encoding: "utf8" });
       assert.equal(projection.status, 0, projection.stderr);
       writeFileSync(summaryFile, projection.stdout);
       const summary = JSON.parse(projection.stdout) as PublishedSummary;
@@ -153,7 +166,11 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       assert.deepEqual(summary.skipped, expectedSkipped);
       const expectedEvidence = rows.filter(row => routineCodes.some(code => code === row.code) &&
         (row.code === "duplicate_selection" || row.candidates || row.missing_evidence))
-        .map(row => row.code === "duplicate_selection" && row.pr === check.pr ? { ...row, check_evidence: checkEvidence } : row);
+        .map(row => row.code === "duplicate_selection" ? {
+          ...row,
+          ...(row.pr === check.pr ? { check_evidence: checkEvidence } : {}),
+          commit_evidence: { selection: "unreported", recheck: commitReads.find(read => read.pr === row.pr)?.status ?? "not_checked" },
+        } : row);
       assert.deepEqual(summary.skipped_evidence ?? [], expectedEvidence, JSON.stringify(rows));
       // The real workflow function picks title and summary wording from those counts.
       const text: SpawnSyncReturns<string> = spawnSync("bash", ["-c", `${derivation[0]}\ncloseout_publication_text`],

@@ -810,6 +810,8 @@ jobs:
           printf 'CLOSEOUT_CLOSED=%s\n' "$(jq -r '.closed' "${RUNNER_TEMP}/pm-github-closeout.json")" >> "${GITHUB_ENV}"
 
       - name: Prepare bounded closeout publication
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -844,13 +846,38 @@ jobs:
             echo "::error::Closeout changed tracker state but no item link could be generated."
             exit 1
           fi
-          # Publish only actionable decisions and counts, with no API prose.
+          # The receipt retains head checks after selection but omits the
+          # original commit read for superseded candidates. Report a separate,
+          # bounded recheck without publishing any GitHub response content.
+          commit_reads="${RUNNER_TEMP}/pm-github-closeout-commit-reads.jsonl"
+          : > "${commit_reads}"
+          recheck_deadline=$((SECONDS + 30))
+          while IFS= read -r pr; do
+            (( SECONDS < recheck_deadline )) || break
+            endpoint="repos/${REPOSITORY}/pulls/${pr}"
+            status=unavailable
+            if expected="$(timeout -k 1s 5s gh api "${endpoint}" 2>/dev/null |
+              jq -ser --argjson pr "${pr}" --arg repo "${REPOSITORY}" '
+                select(length == 1) | .[0] | select(.number == $pr and .merged == true
+                  and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
+                | .commits | select(type == "number" and . >= 0 and floor == .)' 2>/dev/null)" &&
+              timeout -k 1s 5s gh api "${endpoint}/commits?per_page=100" --paginate 2>/dev/null |
+                jq -se --argjson expected "${expected}" '
+                  length > 0 and all(.[]; type == "array") and
+                  (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))' >/dev/null 2>&1; then
+              status=readable
+            fi
+            jq -nc --argjson pr "${pr}" --arg status "${status}" '{$pr, $status}' >> "${commit_reads}"
+          done < <(jq -r '[.plan[] | select(.code == "duplicate_selection") | .pr] | unique[]' "${RUNNER_TEMP}/pm-github-closeout.json")
+
+          # Keep actionable decisions, informational candidate evidence, and counts.
           summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
-          jq '.plan as $all
+          jq --slurpfile commit_reads "${commit_reads}" '.plan as $all
             | def routine: .code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged";
               def decision_fields: {item, pr, action, code} + (if has("candidates") then {candidates} else {} end)
                 + (if has("missing_evidence") then {missing_evidence} else {} end);
               INDEX(.checks[]?; .pr | tostring) as $checks
+            | INDEX($commit_reads[]; .pr | tostring) as $reads
             | [$all[] | select(routine | not) | decision_fields
                 | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end] as $plan
             | {plan: $plan,
@@ -860,8 +887,11 @@ jobs:
                         needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
                skipped: ([$all[] | select(routine)] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}
               + ([$all[] | select(routine and (.code == "duplicate_selection" or has("candidates") or has("missing_evidence")))
-                  | decision_fields | $checks[.pr | tostring] as $check
-                  | if .code == "duplicate_selection" and $check != null then . + {check_evidence: ($check | {code, rule, reason})} else . end]
+                  | decision_fields | (.pr | tostring) as $pr
+                  | if .code == "duplicate_selection" then
+                      . + {commit_evidence: {selection: "unreported", recheck: ($reads[$pr].status // "not_checked")}}
+                        + (if $checks[$pr] then {check_evidence: ($checks[$pr] | {code, rule, reason})} else {} end)
+                    else . end]
                  | if length == 0 then {} else {skipped_evidence: .} end)' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
           # The PR title, summary sentence and commit message all come from the
           # per-action counts the projection above derived from the same plan

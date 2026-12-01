@@ -20,17 +20,23 @@ The complete selected PR set is evaluated before SDK writes. A `delivery-pr:` ta
 
 Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently.
 
-All candidates appear in `needs_review` plan rows and the item stays open. The
-closeout PR presents those rows inline when they fit. An oversized plan is
+When attribution is unresolved, all candidates for that item appear in
+`needs_review` plan rows and the item stays open. The closeout PR presents those
+rows inline when they fit. An oversized plan is
 available through the PR’s link to the complete privacy-gated report at the
 proposed commit. The workflow preserves existing files and tries a filename
 with the report's SHA-256 digest when the standard path contains different
 bytes or Git ignores the untracked path. It scans the staged tracker before
 the caller generator runs and scans generated changes before the caller
-policy runs. When one PR wins attribution, the publication keeps superseded PRs
-and their reported check evidence alongside the routine skip counts. For an
-all-held run, the separate review report provides a reviewable
-diff without changing any item or item history.
+policy runs. When one PR wins attribution, superseded candidates remain
+`duplicate_selection` skips. The publication keeps their reported gaps and
+head-check results. The legacy receipt omits the original commit read for these
+candidates, so `commit_evidence.selection` is `unreported`. The workflow rechecks
+the PR metadata and complete commit list within a shared time budget and records
+`readable`, `unavailable`, or `not_checked` as `commit_evidence.recheck`.
+A readable recheck describes current access to the commit list. A policy refusal
+uses `refuse` rows and also keeps the item open for review. The separate review
+report provides a diff for held and refused items.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
 
@@ -114,7 +120,7 @@ Candidate evidence and item decisions have different roles. `CheckGate` retains 
 | Final item decision | Candidate role | Report action / code | Publication |
 | --- | --- | --- | --- |
 | Chosen, with complete passing evidence | Chosen PR | `close` / `head_checks_passed` | Closed item and its chosen provenance |
-| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count, without a refusal or review hold |
+| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count and informational candidate evidence |
 | Blocking hold | Every candidate | `needs_review` / `needs_review`, all candidate numbers and applicable evidence gaps | Open item and review artifact |
 | Close-policy refusal (`workflow_policy_refused`) | Every candidate | `refuse` / `close_refused`, the sanitized SDK reason and missing-field evidence | Open item; the refusal is published in the review artifact and PR summary while the remaining plan still closes |
 
