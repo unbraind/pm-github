@@ -115,3 +115,5 @@ The candidate's gated previews passed for all three. The released dry run did no
 | pm-rl | [run](https://github.com/unbraind/pm-rl/actions/runs/40833288273) | Gate tracker and regenerated changelog |
 
 When the tracker diff is empty, the job summary still lists the safe title and lifecycle conflict receipts from preview. Review runs with tracker changes include those receipts in the PR body.
+
+A complete import plan can become visible before its directory flush completes. If the flush fails, the writer reports the error and retains the published plan because another importer may already depend on it. On success, the directory flush includes removal of the staging name. Live comment-sync leases return their release handle once published, even if a directory flush fails.

@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs, { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { join, delimiter } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { init, listAllComplete } from "@unbrained/pm-cli/sdk";
-import { importGithubAtomic, runImport, parseImportOptions, readGithubImportPlan, type PreparedGithubImport } from "../index.ts";
+import { init, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { importGithubAtomic, runImport, parseImportOptions, readGithubImportPlan, listUnfinishedGithubImports, acquireImportLock, type PreparedGithubImport } from "../index.ts";
 import { writeGithubStateAtomic } from "../durable-state.ts";
 import { withEnv, captureStderr } from "./helpers/mock-github-server.ts";
 
@@ -149,4 +149,54 @@ for (const body of ["", "{", "null", "[]", "{}", '{"transactionId":"github-impor
   rmSync(file);
   await emptyImport(root);
   assert.equal(existsSync(file), false);
+}));
+
+test("a visible plan survives a flush failure after a peer starts replaying it", async () => tracker(async root => {
+  let original: { file: string; bytes: string } | undefined;
+  await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
+    onPlanStaged: ({ file, staged }) => {
+      original = { file, bytes: readFileSync(staged, "utf8") };
+      throw new Error("Capture the verified plan without starting its journal");
+    },
+  }), { code: "github_import_plan_write_failed" });
+  assert.ok(original);
+  const { file, bytes } = original;
+  const flushError = new Error("Injected directory flush failure");
+  await assert.rejects(writeGithubStateAtomic(file, bytes, {
+    exclusive: true,
+    syncDirectory: async () => {
+      await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
+        onTransition: ({ transition }) => {
+          if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Peer interrupted after applying one step");
+        },
+      }), /interrupted/);
+      assert.equal((await listUnfinishedGithubImports(root))[0]?.status, "applying");
+      throw flushError;
+    },
+  }), error => error === flushError);
+  const journal = (await listUnfinishedGithubImports(root))[0]!;
+  assert.ok(await readGithubImportPlan(root, journal.transactionId), "the peer's applying journal still needs the original plan");
+  assert.equal(readFileSync(file, "utf8"), bytes);
+  await importGithubAtomic(root, "fixture/repo", [entry()]);
+  assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
+}));
+
+test("comment-sync can release a live lease after a directory flush fails", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => tracker(async root => {
+  let directory = "";
+  try {
+    const first = await acquireImportLock(root, "fixture-lease", { waitMs: 0, onStaged: ({ file }) => {
+      directory = dirname(file);
+      fs.chmodSync(directory, 0o300);
+    } });
+    assert.equal(first.status, "acquired");
+    assert.equal((await acquireImportLock(root, "fixture-lease", { waitMs: 0 })).status, "contended");
+    first.lock.release();
+    fs.chmodSync(directory, 0o700);
+    const retry = await acquireImportLock(root, "fixture-lease", { waitMs: 0 });
+    assert.equal(retry.status, "acquired");
+    retry.lock.release();
+  } finally { if (directory) fs.chmodSync(directory, 0o700); }
 }));

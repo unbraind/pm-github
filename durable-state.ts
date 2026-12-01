@@ -1,5 +1,4 @@
 /** Durable package-owned state uses the SDK's sibling-file writer before publication. */
-import { lstatSync, unlinkSync } from "node:fs";
 import { writeFileAtomic } from "@unbrained/pm-cli/sdk";
 import { mkdir, open, link, rename, unlink, lstat } from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
@@ -35,57 +34,59 @@ export async function syncGithubStatePath(target: string, directory: boolean, pl
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-/** Remove the failed publication only while it still names our staged inode. */
-function removeFailedExclusivePublication(file: string, staged: string): void {
+/** Remove the staging name before flushing that removal and any newly created ancestors. */
+async function finishGithubState(staged: string, created: string | undefined, platform: NodeJS.Platform,
+  syncDirectory: GithubStateWriteOptions["syncDirectory"]): Promise<void> {
+  const directory = dirname(staged);
   try {
-    const candidate = lstatSync(staged, { bigint: true });
-    const current = lstatSync(file, { bigint: true });
-    if (`${candidate.dev}:${candidate.ino}` === `${current.dev}:${current.ino}`) unlinkSync(file);
-  } catch {
-    // Cleanup is best effort. Preserve the error that made publication fail.
+    await unlink(staged).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  } finally {
+    const last = created ? dirname(created) : directory;
+    for (let current = directory; ; current = dirname(current)) {
+      if (syncDirectory) await syncDirectory(current, platform);
+      else await syncGithubStatePath(current, true, platform);
+      if (current === last || current === dirname(current)) break;
+    }
   }
 }
 
-/** Publish only complete fsynced bytes; atomic link preserves exclusive-create semantics. */
+/** Publish complete fsynced bytes without revoking a name another process can already use. */
 export async function writeGithubStateAtomic(file: string, contents: string, options: GithubStateWriteOptions = {}): Promise<void> {
   const platform = (options.platform ?? (() => process.platform))();
   const directory = dirname(file);
   const created = await mkdir(directory, { recursive: true });
   const staged = join(directory, `.${basename(file)}.${randomUUID()}.stage`);
-  let linked = false;
+  let publishedLease = false;
+  let exclusiveRefused = false;
   try {
-    try {
-      if (options.exclusive) {
-        // Match O_EXCL even when an existing owner's directory is read-only.
-        // This is an early contention hint; link() remains the race-safe authority.
-        const exists = await lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return false;
-          throw error;
-        });
-        if (exists) throw Object.assign(new Error("Durable state already exists"), { code: "EEXIST" });
-      }
-      await writeFileAtomic(staged, contents, { createParentDirectories: false });
-      await syncGithubStatePath(staged, false, platform);
-      await options.onStaged?.({ file, staged });
-      if (options.exclusive) {
-        await link(staged, file);
-        linked = true;
-      } else await rename(staged, file);
-    } finally {
-      // The new directory's parent entry needs a flush even if staging failed.
-      const last = created ? dirname(created) : directory;
-      for (let current = directory; ; current = dirname(current)) {
-        if (options.syncDirectory) await options.syncDirectory(current, platform);
-        else await syncGithubStatePath(current, true, platform);
-        if (current === last || current === dirname(current)) break;
-      }
+    if (options.exclusive) {
+      // Preserve O_EXCL semantics even when an existing owner's directory is read-only.
+      // The early check is a hint. link() remains the race-safe authority.
+      const exists = await lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      });
+      if (exists) throw Object.assign(new Error("Durable state already exists"), { code: "EEXIST" });
     }
+    await writeFileAtomic(staged, contents, { createParentDirectories: false });
+    await syncGithubStatePath(staged, false, platform);
+    await options.onStaged?.({ file, staged });
+    if (options.exclusive) {
+      await link(staged, file);
+      // Comment-sync leases coordinate live processes. Their caller must receive
+      // the release handle after link succeeds, even if directory flushing fails.
+      publishedLease = basename(directory) === "locks" && /^pm-github\.comment-sync\..*\.lock(?:\.break)?$/.test(basename(file));
+    } else await rename(staged, file);
   } catch (error: unknown) {
-    // The staged name pins the original inode even if a successor took over.
-    if (linked) removeFailedExclusivePublication(file, staged);
+    exclusiveRefused = options.exclusive === true;
     throw error;
   } finally {
-    // An interrupted process can leave an invisible stage on disk.
-    await unlink(staged).catch(() => undefined);
+    await finishGithubState(staged, created, platform, options.syncDirectory).catch(error => {
+      // Keep the original refusal, including EEXIST when a peer won. A
+      // visible plan is retained even when its directory flush fails.
+      if (!exclusiveRefused && !publishedLease) throw error;
+    });
   }
 }

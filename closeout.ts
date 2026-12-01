@@ -25,6 +25,11 @@ export interface CloseoutRow {
   code: CloseoutCode;
 }
 
+/** Preserve the trigger PR and its evidence without nominating it as the dependent's delivery. */
+function automaticUnblockDecision(item: string, pr: number, action: "refuse" | "needs_review", code: CloseoutCode, reason: string): CloseoutRow {
+  return { item, pr, action, code, reason, missing_evidence: [{ pr, code, reason }] };
+}
+
 /** Stable decisions used by automation and compact skip counts. */
 export type CloseoutCode = "already_terminal" | "other_repository" | "duplicate_selection" | "explicit_skip"
   | "github_import_owner_conflict" | "github_identity_conflict"
@@ -735,14 +740,18 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   const dependentConflicts = new Map<string, number>();
   const refusedUnblocks = new Map<string, CloseoutRow>();
   /** Replace stale decisions with one fresh selection, retaining a reason when linkage disappeared. */
-  async function reselect(id: string, pr: number): Promise<void> {
+  async function reselect(id: string, pr: number, automaticUnblock = false): Promise<void> {
     handled.add(id);
     const fresh = await closeoutAttempt(pmRoot, repo, options, api, false, observer, id);
     checks.splice(0, checks.length, ...fresh.checks);
     const replacement = fresh.plan;
-    if (!replacement.some(row => row.item === id)) replacement.push({ item: id, pr, action: "needs_review", code: "needs_review",
-      candidates: [pr], reason: "Item revision changed; fresh selection found no delivery evidence. Hold for review." });
+    if (!replacement.some(row => row.item === id)) {
+      const reason = "Item revision changed; fresh selection found no delivery evidence. Hold for review.";
+      replacement.push(automaticUnblock ? automaticUnblockDecision(id, pr, "needs_review", "needs_review", reason)
+        : { item: id, pr, action: "needs_review", code: "needs_review", candidates: [pr], reason });
+    }
     const replaced = new Set(replacement.map(row => row.item));
+    for (const id of replaced) handled.add(id);
     const retained = plan.filter(row => !replaced.has(row.item));
     plan.splice(0, plan.length, ...retained, ...replacement);
     closed += fresh.closed;
@@ -750,7 +759,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   if (apply) {
     for (const entry of closures) {
-      if (entry.row.action !== "close" || (onlyItem !== undefined && entry.row.item !== onlyItem)) continue;
+      if (entry.row.action !== "close" || handled.has(entry.row.item) || (onlyItem !== undefined && entry.row.item !== onlyItem)) continue;
       const refusedForClose = new Map<string, CloseoutRow>();
       try {
         await observer?.("before_close");
@@ -767,8 +776,8 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
               try { assertCloseoutGithubOwner(before.metadata, repo, peers); }
               catch (error: unknown) {
                 if (id !== entry.row.item && error instanceof GithubImportOwnershipError) {
-                  refusedForClose.set(id, { item: id, pr: entry.row.pr, action: "needs_review", code: error.code,
-                    candidates: [entry.row.pr], reason: `Automatic unblock refused. ${error.message}` });
+                  const reason = "Automatic unblock refused because the dependent has conflicting or foreign GitHub ownership.";
+                  refusedForClose.set(id, automaticUnblockDecision(id, entry.row.pr, "refuse", error.code, reason));
                 }
                 throw error;
               }
@@ -784,7 +793,10 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
         }));
         closed++;
         handled.add(entry.row.item);
-        for (const [id, row] of refusedForClose) refusedUnblocks.set(id, row);
+        for (const [id, row] of refusedForClose) {
+          refusedUnblocks.set(id, row);
+          handled.add(id);
+        }
       } catch (error: unknown) {
         if (error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) {
           entry.row.action = "skip"; entry.row.code = error.code; entry.row.reason = error.message;
@@ -817,14 +829,14 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     }
     for (const [id, pr] of dependentConflicts) {
       if (handled.has(id)) continue;
-      if (retry) await reselect(id, pr);
-      else plan.push({ item: id, pr, action: "needs_review", code: "needs_review", candidates: [pr],
-        reason: "Dependent item revision changed during re-selection; automatic unblock held for review." });
+      if (retry) await reselect(id, pr, true);
+      else plan.push(automaticUnblockDecision(id, pr, "needs_review", "needs_review",
+        "Dependent item revision changed during re-selection; automatic unblock held for review."));
     }
   }
-  plan.push(...refusedUnblocks.values());
-  return { command: "github closeout", repo, dry_run: !apply,
-    plan: onlyItem === undefined ? plan : plan.filter(row => row.item === onlyItem || dependentConflicts.has(row.item) || refusedUnblocks.has(row.item)), checks, closed, failed };
+  const finalPlan = [...plan.filter(row => !refusedUnblocks.has(row.item) &&
+    (onlyItem === undefined || row.item === onlyItem || dependentConflicts.has(row.item))), ...refusedUnblocks.values()];
+  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, closed, failed };
 }
 
 /** Keep actionable decisions and their checks while counting routine skips by stable code. */

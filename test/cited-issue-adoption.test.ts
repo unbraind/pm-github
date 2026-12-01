@@ -2,7 +2,7 @@ import { testDepth } from "./support/depth.ts";
 /** Citation adoption exercises real initialized trackers, including a PATH without git. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -705,4 +705,41 @@ test("Citation scan advances through multiple bare GitHub host positions", () =>
   const foreign = { ...local, body: local.body.replace(/github\.com\/[^ ]+$/, "github.com/other/project/issues/30") };
   const unsafe = resolveImportedIssue([foreign], issue, undefined, true);
   assert.deepEqual(unsafe.citation_candidates, [{ id: local.id, reason: "multiple_issues" }]);
+});
+
+
+test("adoption refuses fused GitHub locators across normalized representations", () => {
+  const bare = `github.com/${repo}/issues/30`;
+  const local = { id: "local", title: `Fix ${repo}#30` };
+  const fused = [bare + bare, bare + "https://" + bare, bare + "&#103;" + bare.slice(1), bare + "\n" + bare,
+    bare + "?redirect=" + bare, bare + "#" + bare];
+  for (const body of fused) {
+    const result = resolveImportedIssue([{ ...local, body }], issue, undefined, true);
+    assert.equal(result.item, undefined, body);
+    assert.deepEqual(result.citation_candidates, [{ id: local.id, reason: "multiple_issues" }], body);
+  }
+  for (const separator of [" ", " | ", " ; "]) {
+    const result = resolveImportedIssue([{ ...local, body: bare + separator + bare }], issue, undefined, true);
+    assert.equal(result.item?.id, local.id, separator);
+  }
+});
+
+
+test("unsafe mentions skip the separate anchored-intent scan", () => {
+  const body = "issues 30 ".repeat(100_000);
+  const original = String.prototype.matchAll;
+  try {
+    String.prototype.matchAll = function (pattern: RegExp) {
+      if (String(this) === body) assert.doesNotMatch(pattern.source, /\?<!/, "unsafe body must not enter the anchored-intent lexer");
+      return original.call(String(this), pattern);
+    };
+    const result = resolveImportedIssue([{ id: "local", body }], issue, undefined, true);
+    assert.deepEqual(result.citation_candidates, [{ id: "local", reason: "multiple_issues" }]);
+  } finally { String.prototype.matchAll = original; }
+});
+
+test("the ownership inventory records the qualified hash reference helper", () => {
+  const inventory = readFileSync(new URL("../docs/identity-ownership-inventory.md", import.meta.url), "utf8");
+  const citation = inventory.split("\n").find(row => row.startsWith("| `import-fidelity.ts` / `inspectCitationReferences`"));
+  assert.match(citation ?? "", /citationRepositoryBeforeHash\(\)/);
 });

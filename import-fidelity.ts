@@ -83,17 +83,16 @@ export class AmbiguousCitationError extends Error {
 }
 
 /** Parse strict issue/PR identities and source positions for positive ownership checks. */
-function citationReferences(text: string, repoHint: string): { key: string; index: number; ownsIssue: boolean }[] {
+function citationReferences(text: string): { key: string; index: number; ownsIssue: boolean }[] {
   const references: { key: string; index: number; ownsIssue: boolean }[] = [];
-  const tokens = text.matchAll(/(?<![\w./#-])(?:https?:\/\/[^\s<>"'`\])}]+|(?:[\w.-]+\/[\w.-]+)?#[1-9]\d*(?![\w/=&%-]|\.\w))/gi);
+  const tokens = text.matchAll(/(?<![\w./#-])(?:https?:\/\/[^\s<>"'`\])}]+|[\w.-]+\/[\w.-]+#[1-9]\d*(?![\w/=&%-]|\.\w))/gi);
   for (const token of tokens) {
     const raw = token[0];
     if (/^https?:/i.test(raw)) {
       const target = parseGithubIssueUrl(trimLocatorPunctuation(raw, "),.;:!]}"));
       if (target && !target.api) references.push({ key: target.key, index: token.index, ownsIssue: target.kind === "issues" });
     } else {
-      const [repo, number] = raw.split("#");
-      references.push({ key: `${repo || repoHint}#${number}`.toLowerCase(), index: token.index, ownsIssue: repo !== "" });
+      references.push({ key: raw.toLowerCase(), index: token.index, ownsIssue: true });
     }
   }
   return references;
@@ -134,10 +133,10 @@ function citationDisplayText(source: string): string {
 
 /** Refuse every GitHub URL except a complete issue locator for this target, including embedded URLs. */
 function hasOtherGithubUrl(text: string, repo: string, number: number): boolean {
-  const sites = [...text.matchAll(/github\.com/gi)];
-  for (const [index, site] of sites.entries()) {
-    const segment = text.slice(site.index, sites[index + 1]?.index);
-    const token = /^github\.com[^\s<>"'`[\]()*{}]*/i.exec(segment)![0];
+  for (const [token] of text.matchAll(/github\.com[^\s<>"'`[\]()*{}]*/gi)) {
+    // Additional hosts inside the same token are ambiguous even when the
+    // outer locator could parse a nested host as query or fragment data.
+    if (/github\.com/i.test(token.slice("github.com".length))) return true;
     const locator = trimLocatorPunctuation(token, "),.;:!*_~]}");
     const reference = parseGithubIssueUrl(`https://${locator}`);
     if (!reference || reference.kind !== "issues" || reference.repo !== repo || reference.number !== number) return true;
@@ -174,16 +173,13 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
         const suffix = raw.search(/[?#]/);
         return suffix < 0 ? " ".repeat(raw.length) : " ".repeat(suffix) + raw.slice(suffix);
       });
-      const hosts = nonPath.matchAll(/github\.com\//gi);
-      const urlToken = /^[^\s<>"'`]+/;
+      const hosts = nonPath.matchAll(/github\.com\/[^\s<>"'`]*/gi);
       let nextHost = hosts.next();
       let previousUrlRepo: string | undefined;
       for (const reference of nonPath.matchAll(/(?:issues[\s/:]*|pull[\s/:]*|#)([0-9]+)/gi)) {
         while (!nextHost.done && nextHost.value.index <= reference.index) {
-          const start = nextHost.value.index;
+          previousUrlRepo = parseGithubIssueUrl(`https://${trimLocatorPunctuation(nextHost.value[0])}`)?.repo;
           nextHost = hosts.next();
-          const token = urlToken.exec(nonPath.slice(start, nextHost.value?.index))![0];
-          previousUrlRepo = parseGithubIssueUrl(`https://${trimLocatorPunctuation(token)}`)?.repo;
         }
         const sourceRepo = reference[0].startsWith("#") ? citationRepositoryBeforeHash(nonPath, reference.index) : previousUrlRepo;
         const sourceNumber = reference[1];
@@ -199,8 +195,7 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
 function hasAnchoredCitationIntent(text: string, field: number, repo: string, number: number): boolean {
   const key = `${repo}#${number}`;
   let checkedThrough = -1;
-  for (const reference of citationReferences(text, repo)) {
-    if (reference.key !== key || !reference.ownsIssue) continue;
+  for (const reference of citationReferences(text).filter(reference => reference.key === key && reference.ownsIssue)) {
     if (field === 0) return true;
     if (field === 1) return /^(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)[ \t]+$/i.test(text.slice(0, reference.index));
     // A second reference on the same line cannot be the whole labeled value.
@@ -229,8 +224,8 @@ function citesIssue(item: PmItem, repo: string, number: number): "eligible" | Ci
   const assessment = inspectCitationReferences(normalized.flatMap(value => [value.source, value.text]), repo, number);
   if (!assessment.mentioned) return undefined;
   if (normalized.some(value => !value.stable)) return "normalization_limit";
-  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   if (assessment.unsafe) return "multiple_issues";
+  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   return intended ? "eligible" : "missing_intent";
 }
 

@@ -110,4 +110,4 @@ across 13 authored modules (10026 lines and statements, 254 functions,
 passed type checking, build, docstrings, lint, duplication, privacy, production
 audit, packing, changelog and publish-attestation checks.
 
-If closing a blocker would automatically unblock an item with conflicting or foreign GitHub ownership, closeout reports that dependent item for review. The blocker close can succeed while the dependent item and its history stay unchanged.
+If closing a blocker would automatically unblock an item with conflicting or foreign GitHub ownership, closeout records one refusal for that dependent. The review artifact retains the ownership-conflict code and reason with the PR that triggered automatic unblock. The blocker close can succeed while the dependent item and its history stay unchanged.
