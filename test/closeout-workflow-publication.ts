@@ -70,7 +70,7 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
 
 for (const [kind, source, script] of [["sync", sync, "POST_IMPORT_SCRIPT"], ["closeout", workflow, "POST_CLOSEOUT_SCRIPT"]] as const) {
   const validate = shell(`Validate ${kind} inputs`, source);
-  const env = { ...process.env, REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
+  const env = { ...process.env, NODE_V8_COVERAGE: "", REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
     PM_GITHUB_VERSION: "2026.11.24", DEFAULT_BRANCH: "main",
     SYNC_BRANCH: kind === "sync" ? "automation/fixture" : branch, [script]: "self-host:write" };
 
@@ -151,7 +151,7 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
     // The closeout slice starts after the plan-derived title, so supply it as the
     // workflow environment would; the sync boundary keeps its literal message.
     const result = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.equal(result.code, 0, result.out);
     assert.equal(existsSync(join(root, "hook-ran")), false, kind);
     assert.equal(git("show", "HEAD:CHANGELOG.md"), "verified changelog");
@@ -159,7 +159,7 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
 
     writeFileSync(join(root, "CHANGELOG.md"), "unstaged changelog\n");
     const drift = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.notEqual(drift.code, 0, drift.out);
     assert.match(drift.out, /committed changelog or tracker differs from the verified index/);
   }

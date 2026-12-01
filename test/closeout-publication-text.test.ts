@@ -185,7 +185,7 @@ test("superseded commit rechecks cap requests and validation at the remaining sh
         plan: Array.from({ length: 6 }, (_, index) => ({ pr: index + 1, code: "duplicate_selection" })),
       }));
       const result = spawnSync("bash", ["-c", `set -euo pipefail\n${timeout}\n${timedRecheck}`], {
-        encoding: "utf8", env: { ...process.env, RUNNER_TEMP: root, REPOSITORY: "acme/widgets",
+        encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root, REPOSITORY: "acme/widgets",
           FIXTURE_CLOCK: clock, FIXTURE_CALLS: calls, FIXTURE_PARSERS: parsers, FIXTURE_TIMES: durations },
       });
       assert.equal(result.status, 0, result.stderr);
@@ -273,7 +273,7 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       assert.deepEqual(summary.skipped_evidence ?? [], expectedEvidence, JSON.stringify(rows));
       // The real workflow function picks title and summary wording from those counts.
       const text: SpawnSyncReturns<string> = spawnSync("bash", ["-c", `${derivation[0]}\ncloseout_publication_text`],
-        { encoding: "utf8", env: { ...process.env, summary_file: summaryFile, DEFAULT_BRANCH: "trunk" } });
+        { encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: "", summary_file: summaryFile, DEFAULT_BRANCH: "trunk" } });
       assert.equal(text.status, 0, text.stderr);
       const [derivedTitle, derivedSummary] = text.stdout.split("\n");
       if (counts.close > 0) {

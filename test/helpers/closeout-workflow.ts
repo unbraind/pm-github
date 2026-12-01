@@ -129,10 +129,15 @@ export async function fixture(fn: (f: WorkflowFixture) => Promise<void>, cell?: 
   mkdirSync(root);
   // PM_TELEMETRY_INLINE_FLUSH keeps the pm CLI's telemetry flush inside each command, so no detached
   // worker can still be writing under the disposable global root when teardown removes it.
+  // Workflow children load only the packed extension build, the pm CLI and caller tooling: their V8
+  // coverage receipts cover excluded paths alone, and child_process re-injects a removed coverage
+  // variable into every spawned environment. Pin it empty so children never write merge-only receipts
+  // the coverage gate would discard anyway; authored sources stay covered by the test processes.
   const env: NodeJS.ProcessEnv = { ...process.env, PM_AUTHOR: "fixture", PM_GLOBAL_PATH: join(base, "global"), PM_TELEMETRY_INLINE_FLUSH: "1",
     PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@users.noreply.github.com",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@users.noreply.github.com" };
+  env.NODE_V8_COVERAGE = "";
   const git = (...args: string[]) => command(root, "git", args, env);
   const pmRoot = join(root, ".agents/pm");
   command(root, "git", ["init", "--bare", remote], env);

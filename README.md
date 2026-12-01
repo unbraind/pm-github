@@ -1266,7 +1266,11 @@ digest. A report larger than 16 MiB links to a Markdown index with ordered
 UTF-8 parts. Download the raw parts, remove the final marker and newline from
 each, then concatenate the remaining bytes in the listed order to recover
 the exact JSON. The index includes its byte count and SHA-256.
-Publication stops if both paths for a file are unavailable. The workflow preserves
+Publication stops if both paths for a file are unavailable. A caller clean
+filter that would rewrite the report bytes never publishes the rewritten content:
+the filtered destination is refused, the digest-named alternate carries the exact
+scanned bytes while it stays unfiltered, and publication stops when every
+destination would change the bytes. The workflow preserves
 existing files, stages any required reports, and scans the proposed changes
 before running the caller generator. It scans
 the result and verifies the generator's tracker inputs before running the
