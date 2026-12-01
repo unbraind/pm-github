@@ -10,7 +10,7 @@ import { branch, fixture, finish, preparePublication, reviewTitle, setup, shell,
 
 /** The published summary block embedded in the PR body between json fences. */
 interface PublishedSummary {
-  plan: { item: string; pr: number; action: string; code: string }[];
+  plan: { item: string; pr: number; action: string; code: string; reason?: string }[];
   counts: { close: number; refuse: number; skip: number; needs_review: number };
   skipped: Record<string, number>;
   skipped_evidence?: (PlanRow & {
@@ -25,6 +25,7 @@ interface PlanRow {
   pr: number;
   action: string;
   code: string;
+  reason?: string;
   candidates?: number[];
   missing_evidence?: { pr: number; code: string; reason: string }[];
 }
@@ -108,6 +109,7 @@ test("attribution documentation ties review rows to unresolved attribution", () 
   assert.match(guide, /When attribution is unresolved, all candidates for that item appear in `needs_review` plan rows/);
   assert.match(guide, /superseded candidates remain `duplicate_selection` skips/);
   assert.match(guide, /A policy refusal uses `refuse` rows/);
+  assert.match(guide, /The separate JSON review report records the reasons and evidence for holds and refusals\. The PR links to the report\. The tracker diff shows the changes proposed by the run\./);
 });
 
 /** Deterministic linear-congruential generator so the property corpus is reproducible. */
@@ -138,14 +140,15 @@ test("for random action mixes the workflow's real title, summary and counts alwa
     { item: "b", pr: 43, action: "skip", code: "already_terminal", candidates: [43] },
     { item: "c", pr: 44, action: "skip", code: "explicit_skip" }],
     [{ item: "a", pr: 42, action: "skip", code: "not_delivery" }, { item: "b", pr: 42, action: "skip", code: "unknown_item" }, { item: "c", pr: 42, action: "needs_review", code: "needs_review" }],
-    [{ item: "a", pr: 42, action: "close", code: "head_checks_passed" }, { item: "b", pr: 42, action: "skip", code: "not_delivery" }],
+    [{ item: "a", pr: 42, action: "close", code: "head_checks_passed" }, { item: "b", pr: 42, action: "skip", code: "not_delivery" },
+      { item: "c", pr: 43, action: "refuse", code: "close_refused" }],
     [{ item: "a", pr: 42, action: "skip", code: "already_terminal" }, { item: "b", pr: 43, action: "skip", code: "not_merged" }],
   ];
   for (let round = 0; round < 250; round++) {
-    const rows: PlanRow[] = explicit[round] ?? Array.from({ length: Math.floor(random() * 13) }, (_, index) => ({
+    const rows: PlanRow[] = (explicit[round] ?? Array.from({ length: Math.floor(random() * 13) }, (_, index) => ({
       item: `pm-github-p${index}`, pr: 42 + Math.floor(random() * 3),
       action: actions[Math.floor(random() * actions.length)]!, code: codes[Math.floor(random() * codes.length)]!,
-    }));
+    }))).map((row, index) => ({ ...row, reason: `Fixture reason ${round}/${index}` }));
     const root = mkdtempSync(join(tmpdir(), "closeout-title-"));
     try {
       const closeoutFile = join(root, "pm-github-closeout.json");
@@ -161,12 +164,15 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       // The published counts match an independent computation over the same plan.
       assert.deepEqual(summary.counts, counts, JSON.stringify(rows));
       assert.deepEqual(summary.plan.map(row => [row.action, row.code]), projectedPlan(rows).map(row => [row.action, row.code]));
+      assert.deepEqual(summary.plan.map(row => row.reason), rows.filter(row => !routineCodes.some(code => code === row.code))
+        .map(row => row.action === "needs_review" || row.action === "refuse" || (row.action === "skip" && row.code !== "not_delivery")
+          ? row.reason : undefined));
       const expectedSkipped: Record<string, number> = {};
       for (const row of rows) if (routineCodes.some(code => code === row.code)) expectedSkipped[row.code] = (expectedSkipped[row.code] ?? 0) + 1;
       assert.deepEqual(summary.skipped, expectedSkipped);
       const expectedEvidence = rows.filter(row => routineCodes.some(code => code === row.code) &&
         (row.code === "duplicate_selection" || row.candidates || row.missing_evidence))
-        .map(row => row.code === "duplicate_selection" ? {
+        .map(({ reason: _reason, ...row }) => row.code === "duplicate_selection" ? {
           ...row,
           ...(row.pr === check.pr ? { check_evidence: checkEvidence } : {}),
           commit_evidence: { selection: "unreported", recheck: commitReads.find(read => read.pr === row.pr)?.status ?? "not_checked" },

@@ -438,10 +438,10 @@ jobs:
             } > "${patch}"
             pm github gate --diff "${patch}" --json
           }
-          # Reuse identical bytes or create a new regular file at a stageable
-          # path without clobbering a worktree, index, or base entry.
+          # Compare the bytes Git would stage, including its clean conversion.
+          # An existing index entry must already match before we reuse its path.
           place_closeout_report() {
-            local input="$1" target="$2"
+            local input="$1" target="$2" expected="$3"
             # Git exempts tracked paths from ignore rules. Accept only status 1
             # (not ignored), and let reservation try the alternate otherwise.
             if git check-ignore --quiet -- "./${target}"; then
@@ -449,19 +449,25 @@ jobs:
             else
               [[ $? == 1 ]] || return 1
             fi
-            if [[ ! -e "${target}" && ! -L "${target}" ]] &&
-               ! git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1 &&
-               ! git cat-file -e "HEAD:${target}" 2>/dev/null; then
+            if git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1; then
+              [[ "$(git rev-parse --verify ":${target}" 2>/dev/null)" == "${expected}" ]] || return 1
+            elif git cat-file -e "HEAD:${target}" 2>/dev/null; then
+              # Respect a staged deletion even if a worktree file is present.
+              return 1
+            elif [[ ! -e "${target}" && ! -L "${target}" ]]; then
+              [[ "$(git hash-object --path="${target}" -- "${input}" 2>/dev/null)" == "${expected}" ]] || return 1
               cp --no-clobber --no-target-directory -- "${input}" "${target}" || return 1
             fi
-            [[ -f "${target}" && ! -L "${target}" ]] && cmp -s -- "${input}" "${target}"
+            [[ -f "${target}" && ! -L "${target}" ]] &&
+              [[ "$(git hash-object --path="${target}" -- "${target}" 2>/dev/null)" == "${expected}" ]]
           }
           reserve_closeout_report() {
-            local input="$1" target="$2" fingerprint
-            if ! place_closeout_report "${input}" "${target}"; then
+            local input="$1" target="$2" expected fingerprint
+            expected="$(git hash-object --no-filters -- "${input}")" || return 1
+            if ! place_closeout_report "${input}" "${target}" "${expected}"; then
               fingerprint="$(sha256sum < "${input}")" || return 1
               target="${target%.json}-${fingerprint%% *}.json"
-              if ! place_closeout_report "${input}" "${target}"; then
+              if ! place_closeout_report "${input}" "${target}" "${expected}"; then
                 echo "::error::Cannot reserve the closeout report path. Both destinations are ignored, occupied by different content, or unavailable." >&2
                 return 1
               fi
@@ -795,14 +801,16 @@ jobs:
           review_count="$(jq '([.plan[] | select(.action == "needs_review")] | length) + ([.plan[] | select(.action == "refuse")] | length)' "${RUNNER_TEMP}/pm-github-closeout.json")"
           if [[ "${review_count}" != 0 ]]; then
             jq '
+              def distinct_decisions: unique_by([.item, .reason, .pr, .candidates, .missing_evidence]);
               ([.plan[] | select(.action == "refuse")
                 | {item, action, pr: (first(.missing_evidence[]? | select(.code == "close_refused") | .pr) // .pr), reason}
                   + (if .candidates then {candidates} else {} end)
-                  + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item)) as $refused
+                  + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions) as $refused
               | {needs_review: ([.plan[] | select(.action == "needs_review")
-                  | {item, action, candidates} + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item))}
+                  | {item, action, candidates, reason} + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions)}
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
             ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
+            gate_closeout_text "${RUNNER_TEMP}/pm-github-closeout-review.json" closeout-review.json
             review_file="$(reserve_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" "${PM_SYNC_TRACKER}/closeout-review.json")"
           fi
           printf 'CLOSEOUT_REVIEW=%s\n' "${review_count}" >> "${GITHUB_ENV}"
@@ -878,8 +886,9 @@ jobs:
                 + (if has("missing_evidence") then {missing_evidence} else {} end);
               INDEX(.checks[]?; .pr | tostring) as $checks
             | INDEX($commit_reads[]; .pr | tostring) as $reads
-            | [$all[] | select(routine | not) | decision_fields
-                | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end] as $plan
+            | [$all[] | select(routine | not) | {reason} as $explanation | decision_fields
+                | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end
+                | if .action == "needs_review" or .action == "refuse" then . + $explanation else . end] as $plan
             | {plan: $plan,
                counts: {close: ([$plan[] | select(.action == "close")] | length),
                         refuse: ([$plan[] | select(.action == "refuse")] | length),

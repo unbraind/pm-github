@@ -1255,15 +1255,16 @@ proposed commit SHA. Superseded candidates retain their item and PR numbers,
 reported gaps, and separate head-check and commit evidence. The legacy closeout
 receipt leaves the original commit read unreported for superseded candidates.
 The workflow records a bounded recheck as readable, unavailable, or not checked.
-Held or refused closes also retain a separate review report and disable
-automatic landing.
+Held or refused closes include the reason in the PR plan and the separate JSON
+review report. Both decisions disable automatic landing.
 
 The workflow uses `closeout-summary.json` and `closeout-review.json` for new
-reports when those paths are available. If an ignore rule excludes an untracked
-path or an existing file has different bytes, the workflow tries a filename
-with the report's SHA-256 digest. If that path is also unavailable, publication
-stops. The workflow preserves existing files, stages any required reports,
-and scans the proposed changes before running the caller generator. It scans
+reports when those paths are available. It reuses existing files whose staged
+bytes match the report after Git's checkout and staging conversions. An
+ignored or conflicting path falls back to a filename with the report's SHA-256
+digest. Publication stops if both paths are unavailable. The workflow preserves
+existing files, stages any required reports, and scans the proposed changes
+before running the caller generator. It scans
 the result and verifies the generator's tracker inputs before running the
 caller policy.
 

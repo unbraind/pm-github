@@ -1,9 +1,9 @@
 /** Exercise the real closeout workflow with replayed CLI receipts and a local Git remote. */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { create } from "@unbrained/pm-cli/sdk";
+import { create, update } from "@unbrained/pm-cli/sdk";
 import type { CloseoutRow } from "../closeout.ts";
 import { bash, branch, finish, fixture, preparePublication, repoRoot, setup, unpublished, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
@@ -29,7 +29,10 @@ function held(item: string, reason: string, candidates = [42, 43]): CloseoutRow 
 }
 
 /** Require an immutable link to the actual published report and recover its JSON. */
-function linkedReport(f: WorkflowFixture, body: string): { plan: Omit<CloseoutRow, "reason">[]; counts: Record<string, number>; skipped: Record<string, number>; skipped_evidence?: unknown[] } {
+function linkedReport(f: WorkflowFixture, body: string): {
+  plan: (Omit<CloseoutRow, "reason"> & { reason?: string })[];
+  counts: Record<string, number>; skipped: Record<string, number>; skipped_evidence?: unknown[];
+} {
   const revision = f.git("rev-parse", "refs/remotes/origin/" + branch);
   assert.ok(body.includes("https://github.com/acme/widgets/blob/" + revision + "/" + reportPath));
   assert.ok(body.includes("https://github.com/acme/widgets/blob/" + revision + "/" + reviewPath));
@@ -66,7 +69,7 @@ test("closeout body budget keeps 65,535 rendered UTF-8 bytes inline on create an
   assert.ok(Buffer.byteLength(overflow) < 65536);
   assert.match(overflow, /inline decisions and tracker links exceeded the PR body budget/);
   assert.deepEqual(linkedReport(f, overflow).plan, [{
-    item: row.item, pr: row.pr, action: row.action, code: row.code, candidates: row.candidates, missing_evidence: row.missing_evidence,
+    item: row.item, pr: row.pr, action: row.action, code: row.code, candidates: row.candidates, missing_evidence: row.missing_evidence, reason: row.reason,
   }]);
   const receipts = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.equal(receipts.match(/^pr create /gm)?.length, 1);
@@ -113,8 +116,7 @@ test("closeout body budget keeps all 84 review items and retries create and edit
   assert.match(body, /"duplicate_selection": 1/);
   assert.match(body, /Automatic merge is disabled/);
   const report = linkedReport(f, body);
-  assert.deepEqual(report.plan, rows.map(({ item, pr, action, code, candidates, missing_evidence }) =>
-    ({ item, pr, action, code, candidates, missing_evidence })));
+  assert.deepEqual(report.plan, rows);
   assert.deepEqual(report.counts, { close: 0, refuse: 0, skip: 0, needs_review: 84 });
   assert.deepEqual(report.skipped, { duplicate_selection: 1 });
   assert.deepEqual(report.skipped_evidence, [{ item: f.id, pr: 17, action: "skip", code: "duplicate_selection",
@@ -123,7 +125,7 @@ test("closeout body budget keeps all 84 review items and retries create and edit
   assert.doesNotMatch(body, /"skipped_evidence"/);
   const review = JSON.parse(f.git("show", "HEAD:" + reviewPath)) as { needs_review: unknown[] };
   assert.deepEqual(review.needs_review, [...rows].sort((a, b) => a.item < b.item ? -1 : Number(a.item > b.item))
-    .map(({ item, action, candidates, missing_evidence }) => ({ item, action, candidates, missing_evidence })));
+    .map(({ item, action, candidates, missing_evidence, reason }) => ({ item, action, candidates, missing_evidence, reason })));
   assert.deepEqual(f.git("diff", "--name-only", "trunk", "HEAD", "--", ".agents/pm").split("\n"), [reviewPath, reportPath]);
   const receipts = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.equal(receipts.match(/^pr create /gm)?.length, 2, "one API rejection and one successful create");
@@ -164,6 +166,7 @@ test("closeout body budget refuses private evidence that only appears in the ove
   const corpus = [
     { row: summaryOnly, checks: [] },
     { row: superseded, checks: [{ pr: 123, code: "incomplete_merge", rule: "unavailable", reason: privateDetail }] },
+    { row: { ...held(f.id, escapedReason), reason: privateDetail }, checks: [] },
   ];
   for (const [index, cell] of corpus.entries()) {
     replay(f, [...rows, cell.row], 0, cell.checks);
@@ -212,6 +215,100 @@ function useBundleGenerator(f: WorkflowFixture, afterGenerate = ""): void {
   f.git("commit", "-qm", "Install index-dependent fixture generator");
   f.git("push", "origin", "trunk");
   Object.assign(f.env, { GENERATED_PATHS: "selfhost.bundle", POST_CLOSEOUT_SCRIPT: "closeout:generate" });
+}
+
+test("closeout reuses both committed reports over three CRLF checkouts", async () => fixture(async f => {
+  const attributes = ".agents/pm/.gitattributes";
+  writeFileSync(join(f.root, attributes), "*.json text eol=crlf\n");
+  f.git("add", "--", attributes);
+  f.git("commit", "-qm", "Check out tracker JSON with CRLF");
+  f.git("push", "origin", "trunk");
+  replay(f, [held(f.id, escapedReason, [...boundaryCandidates, ...boundaryCandidates])]);
+
+  const rounds: { code: number | null; paths: string[]; diagnostic?: string }[] = [];
+  const originalBlobs = new Map<string, string>();
+  for (let round = 1; round <= 3; round++) {
+    const prepared = await f.run(round === 1 ? setup : [rebuild]);
+    assert.equal(prepared.code, 0, prepared.out);
+    for (const [path, oid] of originalBlobs) {
+      // Force materialization even if a branch switch would retain the same files.
+      unlinkSync(join(f.root, path));
+      f.git("restore", "--worktree", "--", path);
+      assert.match(readFileSync(join(f.root, path), "utf8"), /\r\n/);
+      assert.equal(f.git("rev-parse", ":" + path), oid);
+    }
+    await update(f.id, { title: "Caller tracker update " + round }, { pmRoot: f.pmRoot, noExtensions: true });
+    const run = await f.run(finish);
+    const paths = f.git("ls-tree", "-r", "--name-only", "HEAD", "--", ".agents/pm")
+      .split("\n").filter(path => /^\.agents\/pm\/closeout-(review|summary).*\.json$/.test(path));
+    rounds.push({ code: run.code, paths,
+      ...(run.code !== 0 ? { diagnostic: run.out.split("\n").find(line => line.includes("::error::")) } : {}) });
+    if (run.code !== 0) break;
+    for (const path of paths) {
+      const oid = f.git("rev-parse", "HEAD:" + path);
+      assert.equal(f.git("show", "HEAD:" + path).includes("\r\n"), false);
+      if (originalBlobs.has(path)) assert.equal(originalBlobs.get(path), oid);
+      else originalBlobs.set(path, oid);
+    }
+    f.git("push", "origin", "HEAD:trunk");
+  }
+  assert.deepEqual(rounds, Array.from({ length: 3 }, () => ({ code: 0, paths: [reviewPath, reportPath] })));
+}));
+
+test("closeout report reservation preserves staged caller edits and deletions", async () => fixture(async f => {
+  const contents = '{"workflow":"fixture"}\n';
+  const base = '{"owner":"caller"}\n';
+  const staged = '{"owner":"caller with staged edits"}\n';
+  for (const path of [reviewPath, reportPath]) writeFileSync(join(f.root, path), base);
+  f.git("add", "--", reviewPath, reportPath);
+  f.git("commit", "-qm", "Reserve caller report paths");
+  f.git("push", "origin", "trunk");
+  const ready = await f.run(setup);
+  assert.equal(ready.code, 0, ready.out);
+
+  writeFileSync(join(f.root, reviewPath), staged);
+  f.git("add", "--", reviewPath);
+  f.git("rm", "--cached", "--", reportPath);
+  const input = join(f.base, "rendered.json");
+  writeFileSync(input, contents);
+  for (const path of [reviewPath, reportPath]) {
+    writeFileSync(join(f.root, path), contents);
+    const reserved = await bash('source "$RUNNER_TEMP/pm-github-sync-scope.sh"\nreserve_closeout_report "$REPORT_INPUT" "$REPORT_TARGET"',
+      f.root, { ...f.env, PM_SYNC_TRACKER: ".agents/pm", REPORT_INPUT: input, REPORT_TARGET: path });
+    assert.equal(reserved.code, 0, reserved.out);
+    const alternate = reserved.stdout.trim();
+    const prefix = path.slice(0, -5) + "-";
+    assert.ok(alternate.startsWith(prefix), path);
+    assert.match(alternate.slice(prefix.length), /^[0-9a-f]{64}\.json$/);
+    assert.equal(readFileSync(join(f.root, alternate), "utf8"), contents);
+    assert.equal(readFileSync(join(f.root, path), "utf8"), contents);
+  }
+  assert.equal(f.git("show", ":" + reviewPath), staged.trim());
+  assert.equal(f.git("ls-files", "--", reportPath), "");
+}));
+
+for (const layout of ["inline", "overflow"] as const) {
+  test(`closeout preserves distinct review reasons in the ${layout} plan and review report`, async () => fixture(async f => {
+    const attribution = "Delivery attribution or chosen PR evidence is unresolved.";
+    const revision = "Item revision changed again after one delivery re-selection; hold for review.";
+    const candidates = layout === "inline" ? [42] : [...boundaryCandidates, ...boundaryCandidates];
+    const row: CloseoutRow = { item: f.id, pr: 42, action: "needs_review", code: "needs_review", candidates, reason: attribution };
+    replay(f, [row, { ...row, reason: revision }, row]);
+
+    const result = await f.run([...setup, ...finish]);
+    assert.equal(result.code, 0, result.out);
+    const body = readFileSync(f.env.PR_BODY!, "utf8");
+    const plan = layout === "inline"
+      ? (JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { plan: CloseoutRow[] }).plan
+      : linkedReport(f, body).plan;
+    const review = JSON.parse(f.git("show", "HEAD:" + reviewPath)) as { needs_review: { reason?: string }[] };
+    assert.deepEqual({
+      plan: plan.map(row => row.reason),
+      review: review.needs_review.map(row => row.reason).sort(),
+    }, { plan: [attribution, revision, attribution], review: [attribution, revision] });
+    assert.match(body, /Automatic merge is disabled/);
+    assert.ok(Buffer.byteLength(body) < 65536);
+  }));
 }
 
 test("closeout overflow is part of the caller generator snapshot", async () => fixture(async f => {

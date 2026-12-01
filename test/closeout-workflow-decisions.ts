@@ -217,8 +217,11 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
       assert.deepEqual(held.map(row => [row.pr, row.action, row.code, row.candidates]),
         expected.candidates.map(pr => [pr, "needs_review", "needs_review", expected.candidates]));
       for (const row of held) assert.ok(row.missing_evidence?.every(gap => expected.candidates.includes(gap.pr)) ?? true);
-      const review = JSON.parse(f.git("show", `${published}:.agents/pm/closeout-review.json`)) as { needs_review: { candidates: number[] }[] };
+      const review = JSON.parse(f.git("show", `${published}:.agents/pm/closeout-review.json`)) as { needs_review: { candidates: number[]; reason: string }[] };
       assert.deepEqual(review.needs_review.map(row => row.candidates), [expected.candidates]);
+      assert.deepEqual(review.needs_review.map(row => row.reason), [held[0]!.reason]);
+      const summary = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { plan: { action: string; reason?: string }[] };
+      assert.deepEqual(summary.plan.filter(row => row.action === "needs_review").map(row => row.reason), held.map(row => row.reason));
       assert.match(body, /"action": "needs_review"/);
       assert.doesNotMatch(body, /"action": "close"|"action": "refuse"/);
     } else {

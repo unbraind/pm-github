@@ -25,18 +25,20 @@ When attribution is unresolved, all candidates for that item appear in
 rows inline when they fit. An oversized plan is
 available through the PR’s link to the complete privacy-gated report at the
 proposed commit. The workflow preserves existing files and tries a filename
-with the report's SHA-256 digest when the standard path contains different
-bytes or Git ignores the untracked path. It scans the staged tracker before
-the caller generator runs and scans generated changes before the caller
-policy runs. When one PR wins attribution, superseded candidates remain
+with the report's SHA-256 digest when the standard path would stage different
+bytes or Git ignores the untracked path. Checkout conversions such as CRLF
+preserve reuse when the index and the bytes Git would stage match the report.
+The workflow scans the staged tracker before the caller generator runs. It
+scans generated changes before the caller policy runs. When one PR wins attribution, superseded candidates remain
 `duplicate_selection` skips. The publication keeps their reported gaps and
 head-check results. The legacy receipt omits the original commit read for these
 candidates, so `commit_evidence.selection` is `unreported`. The workflow rechecks
 the PR metadata and complete commit list within a shared time budget and records
 `readable`, `unavailable`, or `not_checked` as `commit_evidence.recheck`.
 A readable recheck describes current access to the commit list. A policy refusal
-uses `refuse` rows and also keeps the item open for review. The separate review
-report provides a diff for held and refused items.
+uses `refuse` rows and also keeps the item open for review. The separate JSON
+review report records the reasons and evidence for holds and refusals. The PR
+links to the report. The tracker diff shows the changes proposed by the run.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
 
@@ -83,7 +85,7 @@ Unreadable commit messages on a linked mention can hide a competing post-criteri
 
 Candidate collection is independent of merge/check eligibility. A merged PR claiming delivery with missing or invalid merge facts, head checks, protection metadata, or commit pages remains in the ambiguity set. A fully inspected mention/link-only PR does not enter that set. Unknown merged flags and timestamps also remain plausible; `--since` fetches uncertain listing entries instead of discarding them. Only a validated timestamp can place a claim before the criteria cutoff. Commit pagination must match the PR detail response's declared commit count; missing counts or truncated pages remain unreadable evidence, including a cut that could hide a declaration after a body mention. Unreadable commit sets also retain possible commit-only links when descriptions contain no references. A failed PR read cannot prove linkage is absent, so it conservatively holds eligible active items with the unreadable PR number. Foreign, terminal, explicitly excluded, epic and active-parent items remain ineligible. An explicit valid item-owned delivery link can still resolve competing candidates, but cannot waive its chosen PR's evidence requirements.
 
-Review rows retain every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
+Review rows retain the decision reason, every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
 
 The workflow explicitly calls `gh pr merge --disable-auto` for owned closeout PRs before any guard, installation, evidence query or caller-check dispatch. Only an existing `autoMergeRequest` is revoked; an unarmed PR needs no disabling mutation. An `always()` cleanup repeats revocation on a hold, no publication, disabled CI, failure or cancellation, including failure after auto-merge was armed during the dispatch step. It uses the caller repository identity and fixed closeout branch, filters out fork heads, and fails before publication if initial revocation is denied. Successful App runs may arm only after caller checks are dispatched and the review hold is clear. The armed flag records only an observed successful arm: a failed or unavailable arm leaves the flag unset, so the always() cleanup revokes any request armed earlier in the same run instead of letting it survive. Held PR bodies state that automatic merge is disabled because attribution needs review.
 
