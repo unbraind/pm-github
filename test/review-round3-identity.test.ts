@@ -281,7 +281,7 @@ test("atomic relocation rejects a local edit after preflight under the native lo
   const entry = (await prepareGithubImport(source, repo, parseImportOptions({ type: "Issue" }), undefined, match, undefined,
     { items: [match], releases: [], timeline: async () => [] }))!;
   const stale = "/" + "tmp/added-by-peer";
-  await assert.rejects(() => importGithubAtomic(root, repo, [{ ...entry, fidelity: undefined }], {
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], {
     onPlanStaged: async () => {
       await mutateItem({ pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update",
         mutate: document => {

@@ -2000,9 +2000,12 @@ async function commitGithubImportTransaction(config: Parameters<typeof commitGit
     const target = githubImportTarget(config.repo, entry, id, !config.opts.updateOnly && !entry.match?.id);
     return { ...target, verifyPeers: (peers, before, after) => {
       target.verifyPeers?.(peers, before, after);
-      if (before && after && config.moves.folder(before.type) !== config.moves.folder(after.type) &&
-          !isDeepStrictEqual(githubImportMoveRevision(config.pmRoot, id, before), config.moves.revisions.get(id))) {
-        throw new GithubImportRecoveryError("github_import_plan_drift", `GitHub import target ${id} changed after relocation preflight. Re-plan before moving its item file.`);
+      if (before && after && config.moves.folder(before.type) !== config.moves.folder(after.type)) {
+        // Preserve the typed refusal for a newly occupied or transferred target.
+        assertGithubImportOwner(before, target, peers);
+        if (!isDeepStrictEqual(githubImportMoveRevision(config.pmRoot, id, before), config.moves.revisions.get(id))) {
+          throw new GithubImportRecoveryError("github_import_plan_drift", `GitHub import target ${id} changed after relocation preflight. Re-plan before moving its item file.`);
+        }
       }
     } } satisfies GithubOwnedTarget;
   });
