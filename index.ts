@@ -7023,34 +7023,51 @@ export function buildPullEntryArgs(entry: PullPlanEntryLike, pmRoot: string, sta
   ];
 }
 
-/** Capture native history lengths before the tracker read used to plan a pull, including Status cycles during that read. */
-function projectPullHistoryOffsets(pmRoot: string, ids: readonly string[]): Map<string, number> {
-  const directory = path.join(pmRoot, "history");
-  const selected = new Set(ids);
-  const offsets = new Map<string, number>();
-  for (const file of fs.globSync("*.jsonl", { cwd: directory })) {
-    const id = path.basename(file, ".jsonl");
-    if (!selected.size || selected.has(id)) offsets.set(id, projectStatusHistorySize(path.join(directory, file)));
+/** Enumerate native history streams, including a workspace that hasn't created its history directory yet. @internal */
+export function projectPullHistoryIds(directory: string): string[] {
+  try {
+    return fs.readdirSync(directory).filter(name => name.endsWith(".jsonl")).map(name => path.basename(name, ".jsonl"));
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
-  return offsets;
 }
 
-/** Read the append position of a native history stream, including a tracker with no entries yet. */
-function projectStatusHistorySize(file: string): number {
-  return fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+/** Capture stream identity and append position before the tracker read used to plan the pull. */
+function projectPullHistoryBaselines(pmRoot: string, ids: readonly string[]): Map<string, fs.BigIntStats | undefined> {
+  const selected = new Set(ids);
+  const baselines = new Map<string, fs.BigIntStats | undefined>();
+  for (const id of projectPullHistoryIds(path.join(pmRoot, "history"))) {
+    if (!selected.size || selected.has(id)) baselines.set(id, fs.statSync(sdkGetHistoryPath(pmRoot, id), { bigint: true, throwIfNoEntry: false }));
+  }
+  return baselines;
 }
 
-/** Detect native Status edits even if the latest edit restored the starting value. */
-function projectStatusEditedSince(pmRoot: string, id: string, offset: number): boolean {
-  const file = sdkGetHistoryPath(pmRoot, id);
-  const size = projectStatusHistorySize(file);
-  if (size === offset) return false;
-  if (size < offset) return true;
-  const appended = fs.readFileSync(file).subarray(offset).toString("utf8").trimEnd();
-  return appended.split("\n").some(line => {
-    const event = z.object({ patch: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(line));
-    return event.patch.some(op => ["", "/metadata", "/metadata/status"].includes(op.path));
-  });
+/** Check the locked stream for a Status edit or a rewrite that invalidates the plan. @internal */
+export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | null): boolean {
+  const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!current) return baseline !== null;
+  const start = baseline?.size ?? 0n;
+  if (baseline !== null) {
+    // The SDK compacts and repairs by atomically replacing the stream. Its new
+    // length can be smaller, equal, or larger than the planning position.
+    if (current.dev !== baseline.dev || current.ino !== baseline.ino ||
+        current.birthtimeNs !== baseline.birthtimeNs || current.size < start) return true;
+    if (current.size === start) return current.ctimeNs !== baseline.ctimeNs || current.mtimeNs !== baseline.mtimeNs;
+  }
+  if (current.size === 0n) return false;
+
+  const fd = fs.openSync(file, "r");
+  try {
+    const appended = Buffer.alloc(Number(current.size - start));
+    if (fs.readSync(fd, appended, 0, appended.length, Number(start)) !== appended.length) return true;
+    return appended.toString("utf8").trimEnd().split("\n").some(line => {
+      const event = z.object({ patch: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(line));
+      return event.patch.some(op => ["", "/metadata", "/metadata/status"].includes(op.path));
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 // Pull a board status onto its pm item. `closed` goes through `pm close`
@@ -7059,7 +7076,7 @@ function projectStatusEditedSince(pmRoot: string, id: string, offset: number): b
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
 export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry,
-  historyOffset?: number,
+  historyBaseline?: fs.BigIntStats | null,
 ): Promise<{ changed: boolean; error?: string }> {
   try {
     const binding = getProjectWriteBinding(entry);
@@ -7075,7 +7092,7 @@ export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, s
     }, (item, peers, persisted) => {
       assertProjectWriteBinding(binding.scope, entry.itemId, item, peers);
       if (persisted && (canonicalGithubStatus(item.status, statuses) !== canonicalGithubStatus(entry.fromStatus, statuses) ||
-          (historyOffset !== undefined && projectStatusEditedSince(pmRoot, entry.pmId, historyOffset)))) {
+          (historyBaseline !== undefined && projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), historyBaseline)))) {
         throw new CommandError(stale);
       }
     });
@@ -7138,7 +7155,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const pullHistory = applyPull ? projectPullHistoryOffsets(workspace.pmRoot, scopedIds) : undefined;
+  const pullHistory = applyPull ? projectPullHistoryBaselines(workspace.pmRoot, scopedIds) : undefined;
   const allPm = readPmItems(ctx.pm_root);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
@@ -7215,7 +7232,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   if (applyPull && pullPlan) {
     for (const e of pullActionable) {
       if (prefer === "pm" && pushItemIds.has(e.itemId)) continue; // push wins
-      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, pullHistory!.get(e.pmId) ?? 0);
+      const r = await applyPullEntry(e, workspace.pmRoot, workspace.statuses, pullHistory!.get(e.pmId) ?? null);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

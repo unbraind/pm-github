@@ -1,19 +1,21 @@
 /** Exercise the board-to-tracker race through the packed Projects command and native write hooks. */
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
+  statSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { decode } from "@toon-format/toon";
-import { create, get, getHistoryPath, init, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
+import { create, get, getHistoryPath, init, runConfig, runWithActiveExtensions, schemaAddStatus, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { applyPullEntry } from "../index.ts";
+import extension, { applyPullEntry, projectPullHistoryIds, projectStatusEditedSince } from "../index.ts";
 import { readGithubWorkspace } from "../workspace.ts";
 import { buildProjectPullPlan, projectItemTag } from "../projects.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { editPullPeers } from "./fixtures/project-pull-peer.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
-import { withPackedFixture } from "./helpers/packed-fixture.ts";
+import { packedFixtureEnvironment, withPackedFixture } from "./helpers/packed-fixture.ts";
+import { testTime } from "./support/time.ts";
 
 const repository = join(import.meta.dirname, "..");
 const ref = { owner: "acme", number: 5 };
@@ -68,15 +70,143 @@ test("the locked pull compares the persisted Status using workspace aliases and 
 
   await update(item.id, { status: "waiting" }, context);
   const file = getHistoryPath(root, item.id);
-  const offset = statSync(file).size;
+  const baseline = statSync(file, { bigint: true });
   unlinkSync(file);
-  const lost = await applyPullEntry(entry!, root, statuses, offset);
+  const lost = await applyPullEntry(entry!, root, statuses, baseline);
   assert.equal(lost.changed, false);
   assert.match(lost.error!, /Status changed after planning/);
   assert.equal((await get(item.id, {}, context)).item.status, "waiting");
 });
 
-test("standalone pull preserves intervening Status edits and reports mixed outcomes in packed npm and Bun hosts", { timeout: 240_000 }, async () => {
+test("standalone pull refuses an equal-length history after native Status cycles and compaction", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-compaction-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, cwd: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const { item } = await create({ title: "Native item", type: "Task", status: "open", tags: projectItemTag(ref, "card") }, context);
+  for (const title of ["First native title", "Second native title", "Longer native title"]) {
+    await update(item.id, { title }, context);
+  }
+  const { statuses } = await readGithubWorkspace(root);
+  const [entry] = buildProjectPullPlan([(await get(item.id, {}, context)).item], ref, [
+    { id: "card", statusName: "Done", content: { typename: "DraftIssue", title: "Longer native title" } },
+  ]).entries;
+  const file = getHistoryPath(root, item.id);
+  const planned = statSync(file, { bigint: true });
+  await update(item.id, { status: "in_progress" }, context);
+  await update(item.id, { status: "open" }, context);
+  const packedEnv = { ...packedFixtureEnvironment(root, root), PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" };
+  const compact = await boundedCli("npx", ["--no-install", "pm", "--path", root, "history-compact", item.id], repository, packedEnv);
+  assert.equal(compact.code, 0, compact.stderr);
+  const compacted = readFileSync(file, "utf8").trimEnd();
+  const padding = Number(planned.size) - Buffer.byteLength(compacted) - 1;
+  assert.ok(padding > 0);
+  // Match the exact original length using valid JSON whitespace, independent of SDK record lengths.
+  writeFileSync(file, compacted + " ".repeat(padding) + "\n");
+  assert.equal(statSync(file, { bigint: true }).size, planned.size);
+  assert.equal((await get(item.id, {}, context)).item.status, "open");
+  const result = await applyPullEntry(entry!, root, statuses, planned);
+  assert.equal(result.changed, false);
+  assert.match(result.error!, /Status changed after planning/);
+  assert.equal((await get(item.id, {}, context)).item.status, "open");
+});
+
+test("the history guard distinguishes replacements and in-place rewrites from append-only updates", t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "row.jsonl");
+  const replacement = join(root, "replacement");
+  const old = '{"patch":[]}\n';
+  writeFileSync(file, old.trimEnd() + " ".repeat(128) + "\n");
+  assert.deepEqual(projectPullHistoryIds(root), ["row"]);
+  assert.deepEqual(projectPullHistoryIds(join(root, "missing")), []);
+  assert.throws(() => projectPullHistoryIds(file), { code: "ENOTDIR" });
+
+  for (const shift of [-1, 0, 1, 128]) {
+    const baseline = statSync(file, { bigint: true });
+    const padding = Number(baseline.size) - Buffer.byteLength(old) + shift;
+    writeFileSync(replacement, old.trimEnd() + " ".repeat(padding) + "\n");
+    renameSync(replacement, file);
+    assert.equal(projectStatusEditedSince(file, baseline), true, `replacement changed size by ${shift}`);
+  }
+
+  writeFileSync(file, old);
+  utimesSync(file, 100, 100);
+  const baseline = statSync(file, { bigint: true });
+  assert.equal(projectStatusEditedSince(file, baseline), false);
+  for (const field of ["dev", "birthtimeNs", "ctimeNs", "mtimeNs"] as const) {
+    assert.equal(projectStatusEditedSince(file, { ...baseline, [field]: baseline[field] + 1n }), true, field);
+  }
+  writeFileSync(file, old.replace("patch", "other"));
+  utimesSync(file, 101, 101);
+  assert.equal(projectStatusEditedSince(file, baseline), true, "same inode and size with a later mtime");
+  truncateSync(file, 1);
+  assert.equal(projectStatusEditedSince(file, baseline), true);
+
+  writeFileSync(file, "");
+  assert.equal(projectStatusEditedSince(file, null), false);
+  writeFileSync(file, '{"patch":[{"path":""}]}\n');
+  assert.equal(projectStatusEditedSince(file, null), true);
+  unlinkSync(file);
+  assert.equal(projectStatusEditedSince(file, null), false);
+});
+
+test("the locked history check reads only appended bytes regardless of prefix size", t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-range-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "row.jsonl");
+  const readFile = fs.readFileSync;
+  const read = fs.readSync;
+  const ranges: Array<[number, number]> = [];
+  let shortRead = false;
+  fs.readFileSync = new Proxy(readFile, {
+    apply() { assert.fail("pull must never read the whole history file"); },
+  });
+  fs.readSync = new Proxy(read, {
+    apply(target, receiver, args) {
+      ranges.push([args[4] as number, args[3] as number]);
+      return shortRead ? 0 : Reflect.apply(target, receiver, args);
+    },
+  });
+  try {
+    writeFileSync(file, "");
+    for (const prefixBytes of [0, 13, 4097, 100 * 1024 * 1024]) {
+      for (const patchPath of ["/metadata/title", "/metadata/status", "/metadata", ""]) {
+        truncateSync(file, prefixBytes);
+        const baseline = statSync(file, { bigint: true });
+        const event = JSON.stringify({ patch: [{ op: "replace", path: patchPath, value: "München" }] }) + "\n";
+        const bytes = Buffer.byteLength(event);
+        appendFileSync(file, event);
+        assert.equal(projectStatusEditedSince(file, baseline), patchPath !== "/metadata/title");
+        assert.deepEqual(ranges.splice(0), [[prefixBytes, bytes]]);
+      }
+    }
+    const baseline = statSync(file, { bigint: true });
+    appendFileSync(file, '{"patch":[]}\n');
+    shortRead = true;
+    assert.equal(projectStatusEditedSince(file, baseline), true);
+  } finally {
+    fs.readSync = read;
+    fs.readFileSync = readFile;
+  }
+});
+
+/** Present a fixed Projects board with no remote write endpoint. */
+async function withPullBoard<T>(prefix: string, board: ReadonlyArray<readonly [string, string]>,
+  run: Parameters<typeof withMockGithub<T>>[1],
+) {
+  return withMockGithub<T>((_req, res, body) => {
+    if (body.includes("projectV2(number:")) jsonResponse(res, 200, { data: { organization: { projectV2: { id: "board", title: "Fixture" } } } });
+    else {
+      assert.match(body, /items\(first:/);
+      const nodes = board.map(([id, name]) => ({ id: prefix + id, fieldValueByName: { name, optionId: name },
+        content: { __typename: "DraftIssue", title: id } }));
+      jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
+    }
+  }, run);
+}
+
+test("standalone pull preserves intervening Status edits and reports mixed outcomes in packed npm and Bun hosts", { timeout: testTime(240_000) }, async () => {
   const base = mkdtempSync(join(tmpdir(), "project-pull-status-"));
   await withPackedFixture(base, async ({ root, env }) => {
     const pmRoot = join(root, ".agents/pm");
@@ -103,31 +233,40 @@ test("standalone pull preserves intervening Status edits and reports mixed outco
     assert.equal(unpack.code, 0, unpack.stderr);
     installPeerHook(pmRoot);
 
+    /** Decode the actual host's output without relying on human progress text. */
+    async function packedPull(launcher: string, format: string, baseUrl: string, extra: string[] = []) {
+      const flags = launcher === "bunx" ? ["--bun", "--no-install"] : ["--no-install"];
+      const result = await boundedCli(launcher, [...flags, "pm", "--path", pmRoot, "--output-format", format,
+        "github", "project", "sync", "acme/5", "--apply", "--pull", ...extra], root, { ...env,
+        PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1", PM_GITHUB_API_BASE: baseUrl });
+      assert.equal(result.code, 0, result.stderr);
+      return { receipt: format === "json" ? JSON.parse(result.stdout) as unknown : decode(result.stdout), stderr: result.stderr };
+    }
+
+    await runConfig("project", "set", "history-missing-stream-policy", { policy: "auto_create" }, { path: pmRoot });
+    for (const [launcher, format, scoped] of [["npx", "json", false], ["bunx", "toon", false], ["bunx", "json", true]] as const) {
+      const id = `fixture-${launcher}-${format}-missing`;
+      await create({ type: "Task", id, title: "missing", status: "open", tags: projectItemTag(ref, id) }, context);
+      const historyDir = dirname(getHistoryPath(pmRoot, id));
+      rmSync(historyDir, { recursive: true });
+      assert.equal(existsSync(historyDir), false);
+      await withPullBoard(id.slice(0, -"missing".length), [["missing", "In Progress"]], async server => {
+        const { receipt } = await packedPull(launcher, format, server.baseUrl, scoped ? ["--ids", id] : []);
+        const counts = receipt as { pulled: number; pullFailed: number };
+        assert.deepEqual([counts.pulled, counts.pullFailed], [1, 0]);
+        assert.equal((await get(id, {}, context)).item.status, "in_progress");
+        assert.equal(existsSync(getHistoryPath(pmRoot, id)), true);
+      });
+    }
+
     for (const [launcher, format] of [["source", "json"], ["npx", "json"], ["npx", "toon"], ["bunx", "json"], ["bunx", "toon"]]) {
       const prefix = `fixture-${launcher}-${format}-`;
       for (const [card] of cards) await create({ type: "Task", id: prefix + card, title: card,
         status: "queued", tags: projectItemTag(ref, prefix + card) }, context);
       // A legacy row without history can still make its first guarded transition.
       unlinkSync(getHistoryPath(pmRoot, prefix + "first"));
-      await withMockGithub((_req, res, body) => {
-        if (body.includes("projectV2(number:")) jsonResponse(res, 200, { data: { organization: { projectV2: { id: "board", title: "Fixture" } } } });
-        else {
-          assert.match(body, /items\(first:/);
-          const nodes = cards.map(([id, name]) => ({ id: prefix + id, fieldValueByName: { name, optionId: name },
-            content: { __typename: "DraftIssue", title: id } }));
-          jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
-        }
-      }, async server => {
-        /** Decode the actual host's output without relying on human progress text. */
-        async function packedPull() {
-          const flags = launcher === "bunx" ? ["--bun", "--no-install"] : ["--no-install"];
-          const result = await boundedCli(launcher, [...flags, "pm", "--path", pmRoot, "--output-format", format,
-            "github", "project", "sync", "acme/5", "--apply", "--pull"], root, { ...env,
-            PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1", PM_GITHUB_API_BASE: server.baseUrl });
-          assert.equal(result.code, 0, result.stderr);
-          return { receipt: format === "json" ? JSON.parse(result.stdout) as unknown : decode(result.stdout), stderr: result.stderr };
-        }
-        const { receipt, stderr } = launcher === "source" ? await sourcePull(pmRoot) : await packedPull();
+      await withPullBoard(prefix, cards, async server => {
+        const { receipt, stderr } = launcher === "source" ? await sourcePull(pmRoot) : await packedPull(launcher, format, server.baseUrl);
         const counts = receipt as { pulled: number; pullFailed: number };
         const peer = (await get(prefix + "unrelated", {}, context)).item;
         assert.equal(peer.title, "Native title", "peer writes landed during the first transition");

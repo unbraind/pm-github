@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-11-30T22:51:44.208Z"
+updated_at: "2026-12-01T00:46:52.153Z"
 author: pm-github
-comments[8]{created_at,author,text}:
+comments[11]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -17,13 +17,17 @@ comments[8]{created_at,author,text}:
   "2026-11-30T22:16:07.226Z",codex-agent,"The restored named regression passed 7 Node cases, including the registered source command and packed npx/bunx JSON and TOON. The isolated pinned pm test runner also passed its linked command. Typecheck, test compilation, lint and the ownership inventory passed. The tracker diff gate found no privacy findings. The shared Git object store contains 7 identity findings from 4 commits outside origin/main; the branch delivery is being checked in a fresh single-branch clone."
   "2026-11-30T22:45:40.596Z",codex-agent,"The final native Bun run exposed a nested node:test API that Bun lacks. The regression now executes the same five launcher and format variants sequentially inside one test. Native Bun and the pinned PM runner each pass both top-level tests, including all six rows in every command variant. Test compilation and lint also passed after this test-only change."
   "2026-11-30T22:51:39.327Z",codex-agent,"The 65 named dependency test files passed 1,855 of 1,855 cases with zero skips, failures or cancellations at quick depth. The additional named pull regression passed both cases on Node and on Bun. Typecheck, build, test compilation, lint, docstrings, duplication, native identity inventory, tracker validation and isolated strict health also passed. Full coverage and release validation belong to CI."
+  "2026-12-01T00:09:06.982Z",codex-agent,"Reopened for PR 323 round 1. The review identified equal-length rewritten history, missing history directories on Bun 1.3.14, and full-prefix reads under the native lock. The fetched main is already an ancestor. The revision is limited to the existing PR files."
+  "2026-12-01T00:21:53.172Z",codex-agent,"Round 1 rules and revert proofs. A byte count is an append position, not a stream identity: the guard checks file identity, birth time, size and same-length timestamps under the native lock. Restoring size-only checks made the real native Status cycle plus compaction close the item and made the replacement matrix accept equal-length history. An optional directory must treat only ENOENT as an empty listing: restoring glob scanning made the packed Bun 1.3.14 pull abort on a missing history directory under auto_create. Read cost under the lock must scale with new data: restoring a full read made the positional read test fail. The final IO matrix includes a 100 MiB sparse prefix, multibyte events, Status and root patches, and a short read. The separate Projects import planner remains tracked in #322."
+  "2026-12-01T00:46:34.918Z",codex-agent,"Round 1 passed 304 of 304 tests in six related files, with no skips or failures. The pinned PM runner passed both linked commands in a disposable tracker. Node and Bun 1.3.14 each passed five pull tests, including the packed JSON and TOON consumers. Typecheck, build, test compilation, lint, docstrings, duplication and the identity inventory passed. The full suite, coverage and release gate will be verified on the pushed CI head."
 files[4]{path,scope}:
   import-ownership.ts,project
   index.ts,project
   test/fixtures/project-pull-peer.ts,project
   test/project-pull-status.test.ts,project
-tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=1 test/project-pull-status.test.ts,project,codex-agent,"2026-11-30T22:04:11.385Z",local_mutation,fix/standalone-pull-stale-status
+  bun test --timeout 240000 test/project-pull-status.test.ts,project,codex-agent,"2026-12-01T00:23:41.159Z",local_mutation,fix/standalone-pull-stale-status
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
