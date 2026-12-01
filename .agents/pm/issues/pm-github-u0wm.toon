@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T08:11:42.133Z"
+updated_at: "2026-12-01T09:37:55.921Z"
 author: codex-agent
-comments[25]{created_at,author,text}:
+comments[29]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -35,13 +35,17 @@ comments[25]{created_at,author,text}:
   "2026-12-01T08:00:18.582Z",codex-agent,Reproduced round 4 on ddfac84 with two real prepared SDK journals. Unsafe-first refused without writes; unsafe-last returned the typed privacy refusal only after the clean predecessor changed durable bytes. The fixed path supplies the same native relocation scan during selected-plan admission and checks live state again during replay.
   "2026-12-01T08:01:59.494Z",codex-agent,Behavioral revert in an isolated copy removed only the batch admission refusal. The unsafe-first case passed and the unsafe-last case failed the byte-for-byte assertion. With the check restored both orders pass and each permits a scoped replay of the safe plan.
   "2026-12-01T08:11:27.060Z",codex-agent,"Round 4 local verification passed: linked regression selection 2 of 2 and named replay, privacy, ownership and packed npm/Bun compatibility selection 79 of 79. Typecheck, build, test-source build, lint, docstrings and the regenerated ownership inventory passed. The previous refresh follow-up is covered during batch admission without changing the refresh caller."
+  "2026-12-01T09:25:40.369Z",codex-agent,"Round 5 rule: a finished import may publish or retire its recovery receipt only after proving current durable ownership. A first-link decision authorizes establishing provenance during the original write. Reproducing a native restore after the SDK commits across the gated API, gated command and ungated replay."
+  "2026-12-01T09:32:18.042Z",codex-agent,"Behavioral revert in an isolated copy restored only the original index.ts while retaining the new regression cases. All five failed: the gated, ungated and legacy APIs returned success, the gated command lost the receipt before refusing, and the TTL documentation failed to name the ownerless fallback. The fix requires established ownership after commit, including before legacy finalization and native annotations. A valid restored owner can finish the same receipt. The TTL documentation now matches the tested dead versus live PID behavior."
+  "2026-12-01T09:34:12.611Z",codex-agent,The nested guard reuse check in import-ownership.ts does not compare the initialLink policy. A tighter nested consumer under an existing first-link guard is a follow-up candidate. The verified post-commit paths run after the original SDK write's ownership scope has exited. No scope expansion was needed.
+  "2026-12-01T09:37:53.029Z",codex-agent,"Round 5 local gates passed: 5 of 5 regressions, 49 of 49 compatibility cases including packed npm/Bun and the minimum SDK, and 19 of 19 inventory and ownership cases. Typecheck, both builds, lint, docstrings and the ownership inventory passed. The added docs state when first-link permission ends and when age-based comment-lock reclamation applies."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[9]:
+tests[12]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -114,6 +118,27 @@ tests[9]:
     provenance:
       author: codex-agent
       created_at: "2026-12-01T08:02:55.684Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"completed import recovery requires current ownership|comment-lock TTL documentation\" test/review-round3-identity.test.ts"
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T09:32:29.586Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"atomic import commits and resumes|citation adopts a terminal item|gate counts an adopt|provider-owned citation adoption|explicit opt-in true controls|over-TTL lock|owner PID is dead|aged-out sidecar|packed npm and Bun consumers refresh|recovery preflight refuses|local edit after preflight|gated recovery retires|refresh checks every selected relocation|refresh recovers committed side data|failure cleanup preserves resumability|released refresh plans|terminal failures remove replay plans|recov.*refuses a recorded target|a recovered target deleted|Ownership locked atomic upsert|atomic retry replays|packed package type-checks|annotation refusal\" test/atomic.test.ts test/cited-issue-adoption.test.ts test/import-gate.test.ts test/import-lock.test.ts test/import-ownership.test.ts test/minimum-sdk-consumer.test.ts test/refresh.test.ts test/review-import-identity.test.ts test/review-round3-identity.test.ts test/round-seven.test.ts test/round-seventeen.test.ts test/round-twelve.test.ts"
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T09:32:33.855Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"ownership inventory|inventory CLI|inventory refuses|Ownership matrix replay|Ownership matrix gated replay|Creation proof: .*atomic=true\" test/identity-inventory.test.ts test/ownership-consistency.test.ts"
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T09:37:18.914Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
 docs[2]{path,scope}:

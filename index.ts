@@ -1903,12 +1903,12 @@ async function commitGithubImportTransactionUnchecked(config: {
   const ownsFinalization = finalization === "transaction";
   const content = entries.filter(entry => !entry.referenceOnly);
   /** Released journals must replay their exact original rows and finalization path. */
-  const finalizeLegacy = async (): Promise<void> => {
+  const finalizeLegacy = async (beforeCommit: boolean): Promise<void> => {
     for (const entry of content) {
       const id = itemIds.get(entry.issueNumber)!;
       if (entry.fidelity) {
-        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, undefined, entry.preserveContent,
-          githubImportTarget(config.repo, entry, id));
+        const owner = beforeCommit ? githubImportTarget(config.repo, entry, id) : githubImportOwnershipTarget(config.repo, entry, id);
+        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, undefined, entry.preserveContent, owner);
       }
     }
   };
@@ -1926,21 +1926,20 @@ async function commitGithubImportTransactionUnchecked(config: {
       // integration test below this implementation).
       createCompensation: "delete",
       onTransition: async context => {
-        if (!ownsFinalization && context.transition === "committing") await finalizeLegacy();
+        if (!ownsFinalization && context.transition === "committing") await finalizeLegacy(true);
         await opts.onTransition?.(context);
       },
     });
     committed = true;
-    if (ownsFinalization) {
-      for (const entry of entries) if (entry.fidelity) {
-        await readGithubImportOwner(pmRoot, githubImportTarget(config.repo, entry, itemIds.get(entry.issueNumber)!));
-      }
-    } else await finalizeLegacy();
+    for (const entry of entries) if (entry.fidelity) {
+      await readGithubImportOwner(pmRoot, githubImportOwnershipTarget(config.repo, entry, itemIds.get(entry.issueNumber)!));
+    }
+    if (!ownsFinalization) await finalizeLegacy(false);
     let commentFailures = 0;
     let addedComments = 0;
     for (const entry of entries) if (entry.syncAnnotations) {
       const id = itemIds.get(entry.issueNumber)!;
-      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(config.repo, entry, id));
+      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, githubImportOwnershipTarget(config.repo, entry, id));
       commentFailures += synced.failed;
       addedComments += synced.added;
     }
@@ -2039,9 +2038,14 @@ async function commitGithubImportTransaction(config: Parameters<typeof commitGit
   }
 }
 
+/** Describe the durable ownership that must exist once the original item mutation has finished. */
+function githubImportOwnershipTarget(repo: string, entry: PreparedGithubImport, id: string): GithubOwnedTarget {
+  return { id, repo, number: entry.issueNumber, mirrorContent: !entry.linkOnly && !entry.preserveContent };
+}
+
 /** Carry a verified first-link decision without letting it override an existing GitHub owner. */
 export function githubImportTarget(repo: string, entry: PreparedGithubImport, id: string, allowCreate = false): GithubOwnedTarget {
-  return { id, repo, number: entry.issueNumber, allowCreate, mirrorContent: !entry.linkOnly && !entry.preserveContent, preserveContent: entry.preserveContent,
+  return { ...githubImportOwnershipTarget(repo, entry, id), allowCreate, preserveContent: entry.preserveContent,
     ...(entry.localReferences?.length ? { verifyPeers: guardLocalIssueReferences(repo, entry.localReferences) } : {}),
     ...(entry.match?.id === id && entry.identity?.via && entry.identity.via !== "new" && githubOwnedIdentityKeys(entry.match).length === 0 ? {
       initialLink: (item: PmItem) => matchImportedIssue([item], {
@@ -2254,7 +2258,7 @@ async function verifyRecoveredImportOwners(pmRoot: string, repo: string, itemIds
     const item = snapshot.byId.get(id);
     if (!item) throw new GithubImportRecoveryError("github_import_owner_conflict", `Recovered target ${id} is missing; no publication is permitted.`);
     const entry = byIssue.get(number);
-    assertGithubImportOwner(item, entry ? githubImportTarget(repo, entry, id) : { id, repo, number }, snapshot);
+    assertGithubImportOwner(item, entry ? githubImportOwnershipTarget(repo, entry, id) : { id, repo, number }, snapshot);
   }
 }
 
@@ -2512,9 +2516,8 @@ export function composeBody(issue: GhIssue, comments: GhComment[]): string {
 //     PID (we know we don't hold it, so the PID was recycled). A lock with a
 //     LIVE owner is never age-broken — a slow-but-alive holder keeps its lock
 //     no matter how long it runs (a >TTL holder would otherwise lose the lock
-//     mid-append and the race would reopen). Only when the payload is missing
-//     or unparseable (caught mid-write, then abandoned) does the TTL (default
-//     5 min, age from file mtime) apply as the break criterion.
+//     mid-append and the race would reopen). The TTL applies when the payload
+//     has no usable owner PID. Age comes from the creation timestamp or mtime.
 //   - release   token-checked: each acquisition embeds a unique token in the
 //     payload and release() unlinks the file only while it still carries that
 //     token, so a holder whose lock was stale-broken (or swept by `pm gc`)
@@ -2533,7 +2536,7 @@ export function composeBody(issue: GhIssue, comments: GhComment[]): string {
 //     reports "degraded" and proceeds unlocked with a warning, matching the
 //     pre-lock best-effort behavior.
 
-/** Allow another writer to reclaim an abandoned comment lock after five minutes. */
+/** Default age for reclaiming a comment lock whose payload has no usable owner PID. */
 export const IMPORT_LOCK_TTL_MS_DEFAULT = 5 * 60_000;
 /** Default total budget a caller waits to acquire a contended comment-sync lock before giving up and skipping that item's sync. */
 export const IMPORT_LOCK_WAIT_MS_DEFAULT = 30_000;
@@ -2665,7 +2668,7 @@ const publishingImportLockTokens = new Set<string>();
  * `undefined` when it is still legitimately held. A lock is stale only when its
  * owner is provably gone: the recorded PID is dead, or it equals our own PID on
  * a path this process does not hold (a recycled PID). A LIVE owner is never
- * age-broken; only a missing/unparseable payload falls back to the TTL, aged
+ * age-broken. A payload with no usable owner PID falls back to the TTL, aged
  * from `created_at` or the file mtime.
  *
  * @param lockPath - Absolute lock file path (also tracked in {@link heldImportLocks}).
@@ -2985,8 +2988,9 @@ export function parseCreatedItemId(stdout: string): string | undefined {
 // append it twice. The lock is per ITEM, not per import run: unrelated issues
 // in concurrent imports still sync in parallel, and only the one item whose
 // comments are actively being synced is serialized — the smallest scope that
-// closes the race. Stale locks (older than the TTL or owned by a dead PID) are
-// broken with a stderr warning. If a live concurrent import holds the lock
+// closes the race. A dead owner permits immediate reclamation. The TTL
+// applies when the payload has no usable owner PID. Reclamation emits a warning.
+// If a live concurrent import holds the lock
 // past the wait budget, this item's comment sync is skipped with a warning
 // (never run unlocked, so a wedged peer can cost a sync — recoverable on the
 // next import — but never cause a duplicate); if the lock mechanism itself is

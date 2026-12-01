@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, readdirSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, delimiter, relative } from "node:path";
 import { spawnSync } from "node:child_process";
-import { init, create, get, comments, listAllComplete, mutateItem, readSettings, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { init, create, get, comments, listAllComplete, mutateItem, readSettings, readHistorySnapshot, getHistoryPath, restore, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { runImport, parseImportOptions, importGithubAtomic, resumeGithubImport, readGithubImportPlan, listUnfinishedGithubImports, planSync, buildExportPlan, parseBlockerReferences, exploreGithubIdentities, prepareGithubImport, scanGithubImportPreflight, type GhIssue } from "../index.ts";
 import { githubOwnedIdentityKeys } from "../import-ownership.ts";
 import { importIdentityKeys, legacyGithubIdentityConflict } from "../import-fidelity.ts";
@@ -247,6 +247,72 @@ test("gated recovery retires a verified terminal receipt without replaying track
   assert.ok(retired);
   assert.deepEqual(durable(), documents, "The terminal path may retire only its own operational receipt");
 }));
+
+for (const route of ["gated API", "gated command", "ungated API", "legacy API"] as const) {
+  test(`completed import recovery requires current ownership after a native restore (${route})`, async () => tracker(async root => {
+    const repo = "fixture/issues";
+    const source = issue(repo);
+    const { item } = await create({ title: "Native citation", type: "Task", body: `Issue: ${source.html_url}` }, { pmRoot: root });
+    const native = (await get(item.id, {}, { pmRoot: root })).item;
+    assert.deepEqual(githubOwnedIdentityKeys(native), []);
+    const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "adopt-cited": true }), undefined, undefined, undefined,
+      { items: [native], releases: [], timeline: async () => [] }))!;
+    assert.equal(entry.identity?.via, "citation");
+    assert.equal(entry.match?.id, item.id);
+
+    const legacy = route === "legacy API";
+    await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+      if (context.transition === (legacy ? "prepared" : "committed")) throw new WorkspaceTransactionInterruptedError("Keep the adoption receipt");
+    } }), legacy ? /interrupted/ : /committed journal/);
+    const planDir = join(root, "transactions", "pm-github");
+    const [file] = readdirSync(planDir);
+    const transactionId = file!.slice(0, -5);
+    let record = (await readGithubImportPlan(root, transactionId))!;
+    if (legacy) {
+      // Model the released plan shape before its first mutation, then commit through the real SDK.
+      record = { ...record, finalization: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") };
+      writeFileSync(join(planDir, file!), JSON.stringify(record));
+      rmSync(join(root, "transactions", "sdk", file!));
+      await assert.rejects(() => resumeGithubImport(root, record, { onTransition: context => {
+        if (context.transition === "committed") throw new WorkspaceTransactionInterruptedError("Keep the committed legacy adoption receipt");
+      } }), /committed journal/);
+    }
+    const committed = (await get(item.id, {}, { pmRoot: root })).item;
+    assert.deepEqual(githubOwnedIdentityKeys(committed), [`${repo}#${source.number}`]);
+    const committedVersion = String((await readHistorySnapshot(getHistoryPath(root, item.id), item.id)).entries.length);
+
+    await restore(item.id, "1", { author: "fixture", message: "Restore the version before adoption" }, { pmRoot: root });
+    const restored = (await get(item.id, {}, { pmRoot: root })).item;
+    assert.equal(restored.body, native.body);
+    assert.deepEqual(githubOwnedIdentityKeys(restored), []);
+    const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([path]) => !path.startsWith("runtime/")));
+    const before = durable();
+    const gated = route === "gated command" || route === "gated API";
+    let fetched = false;
+    const run = () => route === "gated command"
+      ? runImport(repo, root, parseImportOptions({ atomic: true, gate: true }), { fetchIssues: async () => {
+        fetched = true;
+        throw new Error("Recovery must finish before fetching");
+      } })
+      : resumeGithubImport(root, record, { gate: gated, requireGitGate: gated });
+
+    await assert.rejects(run, { code: "github_import_owner_conflict" });
+    assert.equal(fetched, false);
+    assert.ok(JSON.stringify(durable()) === JSON.stringify(before), "Ownership refusal preserves the original item, history, journal and saved plan");
+
+    await restore(item.id, committedVersion, { author: "fixture", message: "Restore the intended durable ownership" }, { pmRoot: root });
+    const { result } = await captureStderr(async () => await run());
+    assert.ok("recovered" in result && result.recovered);
+    assert.equal(result.transactionId, transactionId);
+    assert.deepEqual(readdirSync(join(root, "transactions", "pm-github")), []);
+  }, route === "gated command"));
+}
+
+test("comment-lock TTL documentation scopes the fallback to an unusable owner PID", () => {
+  const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+  const description = /\/\*\* ([^\n]+) \*\/\nexport const IMPORT_LOCK_TTL_MS_DEFAULT/.exec(source)?.[1];
+  assert.match(description ?? "", /no usable owner PID/i);
+});
 
 test("atomic relocation replay scans live retained fields before mutating a plain tracker", async () => tracker(async root => {
   const repo = "fixture/issues";
