@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-01T05:49:02.959Z"
+updated_at: "2026-12-01T06:05:39.432Z"
 author: pm-github
-comments[24]{created_at,author,text}:
+comments[27]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -33,6 +33,9 @@ comments[24]{created_at,author,text}:
   "2026-12-01T05:37:33.493Z",codex-agent,Both board agreement findings reproduced on e345480. The automatic write must carry forward an acknowledged board mutation by the same command and honor a planner skip for a linked option with no mapping. The new push fixture confirms a successful remote Blocked write wins before pull closes its prerequisite. The unmapped matrix checks a draft tag and an issue association. Removing only each new check in a disposable copy made its dependent open instead of blocked. Both tests passed after restoring the checks.
   "2026-12-01T05:48:17.761Z",codex-agent,The board agreement follow-up passed both linked commands on Node and Bun 1.3.14 with 14 cases each. Both retained the packed npm and Bun consumer matrix. Typecheck and both builds passed. Lint and the regenerated ownership inventory passed. The docstring and duplication gates passed with 346 declarations and zero duplicate lines.
   "2026-12-01T05:49:02.959Z",codex-agent,The board agreement follow-up also passed all 333 cases across the same seven named related test files with zero failures or skips.
+  "2026-12-01T05:59:22.444Z",codex-agent,The remaining review note is about operator wording. The README will name the three protections for an automatic dependent write with no actionable pull row. It will distinguish warning-only incidental refusals from failed planned rows.
+  "2026-12-01T06:00:49.589Z",codex-agent,The README now limits the three board Status protections to automatic unblocking on dependents with no actionable pull row. It says incidental refusals warn and only planned pull rows count in JSON and TOON. The documentation contract test failed on the previous README in a disposable copy because the automatic write scope was missing. Restoring the revised README passed. The runtime files are unchanged from 2f468ed.
+  "2026-12-01T06:05:33.851Z",codex-agent,The final documentation revision passed both linked commands with 15 cases each on Node and Bun 1.3.14. Typecheck and both builds passed. Lint and the ownership inventory passed. The seven named related files previously passed 333 cases on the identical runtime revision.
 files[4]{path,scope}:
   import-ownership.ts,project
   index.ts,project

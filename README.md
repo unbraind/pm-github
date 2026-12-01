@@ -825,9 +825,11 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. At each dependent write, pull rechecks that its prerequisites are terminal. It preserves native Status on cards with an unmapped board option and on cards whose Status already matches the board, including after a push in the same command. Pull uses its own committed changes when applying later rows. For mixed outcomes, JSON and TOON report successful rows in `pulled` and refusals in `pullFailed`. If every attempted row fails, sync exits with an error.
+- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull rechecks whether each dependent's prerequisites are terminal before allowing that write. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
+
+Automatic unblocking refusals emit warnings. JSON and TOON count successful planned pull rows in `pulled` and failed planned pull rows in `pullFailed`. If every attempted operation fails, sync exits with an error.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

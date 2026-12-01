@@ -36,6 +36,18 @@ test("Projects pull documents the missing history policy command", () => {
   assert.ok(documentedHistoryPolicyArgs().length);
 });
 
+test("Projects pull documents the automatic write refusals and row counts", () => {
+  const readme = readFileSync(join(repository, "README.md"), "utf8");
+  const pull = readme.split("\n").find(line => line.startsWith("- `--pull` (board → pm)"));
+  assert.ok(pull);
+  assert.match(pull, /no actionable pull row, pull refuses automatic unblocking/);
+  for (const reason of ["the board Status option has no mapping", "the local Status already matches the board",
+    "the same command just pushed that Status"]) {
+    assert.ok(pull.includes(reason), reason);
+  }
+  assert.match(readme, /Automatic unblocking refusals emit warnings\. JSON and TOON count successful planned pull rows in `pulled` and failed planned pull rows in `pullFailed`\./);
+});
+
 /** Make real peer writes once the first row has committed and before pull processes any later row. */
 function installPeerHook(root: string) {
   const dir = join(root, "extensions", "fixture-peer");
