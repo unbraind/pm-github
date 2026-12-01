@@ -937,6 +937,12 @@ jobs:
             fi
             restore_sync_setup
             echo "GitHub issues already match the pm tracker; no PR is needed."
+            if [[ -s "${RUNNER_TEMP}/pm-github-import-conflicts.md" ]]; then
+              {
+                printf '\n%s\n\n' "### Import conflicts for review"
+                cat "${RUNNER_TEMP}/pm-github-import-conflicts.md"
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
             # A stale own review PR would still look actionable although this
             # run has no change to propose, so close it before returning.
             close_own_open_pr
