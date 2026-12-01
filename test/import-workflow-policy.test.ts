@@ -8,6 +8,8 @@ import { decode } from "@toon-format/toon";
 import { close, create, get, update, getHistoryPath, init, listAllComplete, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError } from "@unbrained/pm-cli/sdk";
 import { parseImportOptions, rethrowImportPolicy, runImport, type GhIssue } from "../index.ts";
 import { withIsolatedGithubTracker } from "../refresh.ts";
+import { GithubImportOwnershipError } from "../import-ownership.ts";
+import { seedExistingItem } from "./helpers/import-mirror.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { packedFixtureEnvironment } from "./helpers/packed-fixture.ts";
 import { withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
@@ -123,6 +125,31 @@ test("isolated schema reads handle missing settings, shared external inputs and 
   rmSync(file);
   mkdirSync(file);
   await assert.rejects(withIsolatedGithubTracker(root, async () => undefined), { code: "EISDIR" });
+});
+
+test("plain finalization keeps native refusals for open, link-only and conflicted targets", async t => {
+  for (const kind of ["open", "link-only", "owner-conflict"]) {
+    const { pmRoot } = await tracker(t, ["close"]);
+    const state = kind === "open" ? "open" : "closed";
+    const source = issue(1, state);
+    if (kind === "link-only") {
+      const { item } = await create({ title: "Existing provider owner", type: "Issue", tags: `gh:${repo}#1` }, { pmRoot });
+      await seedExistingItem(pmRoot, item.id, { metadata: { ...item, jira_id: "FIX-1", github_url: source.html_url }, body: "Local work" }, "Set provider ownership");
+    }
+    const before = snapshot(pmRoot);
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+        beforeMutation: [{ layer: "project", name: "fixture-finalization", run: context => {
+          if (context.operation !== "import") return;
+          if (kind === "owner-conflict") throw new GithubImportOwnershipError(context.after!.metadata.id, `${repo}#1`, ["fixture/other#1"]);
+          return { allow: false, code: "fixture_finalize_refused", message: "Fixture gate refused finalization", remediation: "Use a permitted transition." };
+        } }] });
+      await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, dryRun: true }), {
+        resolveToken: () => undefined, fetchIssues: async () => [source],
+      }), { code: kind === "owner-conflict" ? "github_import_owner_conflict" : "fixture_finalize_refused" });
+    });
+    assert.deepEqual(snapshot(pmRoot), before);
+  }
 });
 
 test("ordinary preflight preserves a recoverable per-issue skip and still applies the valid update", async t => {

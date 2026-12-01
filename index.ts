@@ -3881,7 +3881,7 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
     await persistImportFidelity(pmRoot, id, fidelity!, Boolean(entry.linkOnly), false, assignee, entry.preserveContent, target);
   } catch (error) {
     rethrowImportPolicy(error, preview);
-    if (error instanceof GithubImportOwnershipError || error instanceof GithubImportRecoveryError || linked) throw error;
+    if (error instanceof GithubImportOwnershipError || linked) throw error;
     if (githubStatusKind(entry.status, workspace.statuses) === "canceled") throw new CommandError(`Could not cancel GitHub issue #${issueNumber}. ${errorMessage(error)}`);
     const closing = githubStatusKind(entry.status, workspace.statuses) === "closed";
     if (!closing && !githubStatusIsTerminal(match?.status, workspace.statuses)) throw error;

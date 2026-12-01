@@ -210,11 +210,11 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
               throw error;
             });
           } }] });
-      return run(root);
+      return run(root).catch(error => {
+        rethrowImportPolicy(error, true);
+        throw error;
+      });
     });
-  } catch (error) {
-    rethrowImportPolicy(error, true);
-    throw error;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
