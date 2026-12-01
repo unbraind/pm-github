@@ -6,15 +6,17 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T00:30:00.107Z"
+updated_at: "2026-12-01T00:45:12.088Z"
 author: codex-agent
-comments[6]{created_at,author,text}:
+comments[8]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
   "2026-12-01T00:26:27.163Z",codex-agent,"The pinned linked-test runner passed all 9 acceptance cases, including packed npm JSON and native Bun TOON. The case-filtered reference run named 67 files and passed 40 substantive cases in 10 files. Node also emitted 57 file-only receipts. The generated non-git tracker corpus compared 6 preview/apply pairs, and the historical full-snapshot fixture replayed cleanly. The baseline shared object-store audit found 7 identity headers in 4 commits outside the base ancestry. The final branch is audited in an isolated clone."
   "2026-12-01T00:28:06.795Z",codex-agent,"Restoring the full matched document also failed the rebuilt packed consumer case and the six-pair generated preview/apply corpus (2/2). Both failures reached the privacy preflight for the previous body. The documented explicit refresh command and native clean-body readback passed on the fixed implementation. Local typecheck, build, test-source typecheck and lint passed."
   "2026-12-01T00:30:00.107Z",codex-agent,The optional pending changelog tag placed this open candidate under the existing November 30 release. Removed the optional tag and regenerated the canonical changelog to keep its historical release record accurate. The item retains its GitHub issue tag and URL.
+  "2026-12-01T00:37:12.917Z",codex-agent,"Review found the single-issue README refresh example could apply a source revision newer than the preview. The packed consumer regression will execute the documented snapshot binding. The ordinary generated tracker ID, GitHub tag and URL are required for sync matching."
+  "2026-12-01T00:44:59.039Z",codex-agent,"The original README example failed the packed-consumer regression with the missing apply command. Its replacement previews with JSON and supplies the returned source_snapshot to the native Bun apply. A changed public body now refuses with source drift before any item write; the reviewed body applies to the same item. The pinned linked-test rerun passed all 9 cases. Typecheck, test-source typecheck and lint passed. Review thread PRRT_kwDOTbN4pM69zroq is addressed by this documentation and test change. Thread PRRT_kwDOTbN4pM69zro2 asks to remove the required GitHub association; retaining the generated item ID, tag and URL preserves sync identity. Exact-head status is available at https://github.com/unbraind/pm-github/pull/325/checks."
 files[3]{path,scope}:
   index.ts,project
   test/import-gate.test.ts,project

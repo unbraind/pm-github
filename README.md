@@ -906,7 +906,7 @@ Unreadable input, malformed or truncated diffs, binary input, invalid UTF-8, Git
 
 Every field persisted in the recovery plan, including source bodies and dependency inputs, is scanned in memory before staging, so a known finding cannot be written to disk. For a full mirror, the saved match contains only its target ID, normalized ownership claim when present, and native closure date when present. This lets a clean source body replace a stale mirror body. Local acceptance fields stay on the item. Findings identify the destination item and field, including during replay. A dependency source outside the transaction is identified by its GitHub issue URL.
 
-To refresh a stale mirror body, preview `pm github import owner/repo --issue N --atomic --gate --dry-run`, then repeat without `--dry-run` to apply the clean source. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
+To refresh a stale mirror body, run `pm github import owner/repo --issue N --atomic --gate --dry-run --json` and review the plan. Apply the reviewed revision with `pm github import owner/repo --issue N --atomic --gate --expect-source SNAPSHOT`, replacing `SNAPSHOT` with the preview’s `source_snapshot`. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
 
 After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. A completed SDK journal cannot substitute for missing item files.
 

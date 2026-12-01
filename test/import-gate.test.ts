@@ -1737,26 +1737,38 @@ test("packed npm and Bun consumers refresh a stale mirror and report its real ID
     const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44", body: unsafe }, { pmRoot: tracker });
     assert.equal(git(["add", ".agents/pm"]).status, 0);
     assert.equal(git(["commit", "-m", "Earlier source body"]).status, 0);
-    const incoming = issue(44, "Updated mirror", "Public replacement");
+    const reviewedBody = "Public replacement";
+    const incoming = issue(44, "Updated mirror", reviewedBody);
     const handle = githubHandler([incoming]);
     await withMockGithub((req, res, body, baseUrl) => req.url === "/repos/acme/widgets/issues/44"
       ? jsonResponse(res, 200, incoming) : handle(req, res, body, baseUrl), async server => {
       const fixture = { ...env, PM_GITHUB_API_BASE: server.baseUrl };
-      const selection = ["acme/widgets", "--issue", "44", "--atomic", "--gate"];
-      const clients = [
-        { cmd: "npx", argv: ["--no-install", "pm", "gh-issues", "import", ...selection, "--json"] },
-        { cmd: "bun", argv: ["--bun", fs.realpathSync(PM_BIN), "github", "import", ...selection] },
-      ];
-      for (const [i, client] of clients.entries()) {
-        const run = await boundedCli(client.cmd, [...client.argv, ...(i === 0 ? ["--dry-run"] : [])], root, fixture);
-        assert.equal(run.code, 0, run.stderr);
-        if (i === 0) assert.equal(JSON.parse(run.stdout).wouldUpdate, 1);
-        else assert.match(run.stdout, /^updated: 1$/m);
-      }
+      const selection = ["acme/widgets", "--issue", "44"];
+      const npmArgs = ["--no-install", "pm", "gh-issues", "import", ...selection];
+      const bunArgs = ["--bun", fs.realpathSync(PM_BIN), "github", "import", ...selection];
+      const readme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
+      const [previewArgs, applyArgs] = [...readme.matchAll(/`pm github import owner\/repo --issue N ([^`]+)`/g)]
+        .map(match => match[1]!.split(" "));
+      assert.ok(previewArgs && applyArgs, "README must provide both stale-mirror refresh commands");
+      const preview = await boundedCli("npx", [...npmArgs, ...previewArgs], root, fixture);
+      assert.equal(preview.code, 0, preview.stderr);
+      const receipt = JSON.parse(preview.stdout) as { wouldUpdate: number; source_snapshot: string };
+      assert.equal(receipt.wouldUpdate, 1);
+      assert.match(receipt.source_snapshot, /^[a-f0-9]{64}$/);
+      const boundArgs = [...bunArgs, ...applyArgs.map(arg => arg === "SNAPSHOT" ? receipt.source_snapshot : arg)];
+      incoming.body = "Changed after preview";
+      const changed = await boundedCli("bun", boundArgs, root, fixture);
+      assert.equal(changed.code, 2, changed.stderr);
+      assert.match(changed.stderr, /source drift/i);
+      assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, unsafe);
+      incoming.body = reviewedBody;
+      const applied = await boundedCli("bun", boundArgs, root, fixture);
+      assert.equal(applied.code, 0, applied.stderr);
+      assert.match(applied.stdout, /^updated: 1$/m);
       assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, incoming.body);
       incoming.body = unsafe;
-      for (const client of clients) {
-        const refusal = await boundedCli(client.cmd, [...client.argv, "--dry-run"], root, fixture);
+      for (const client of [{ cmd: "npx", argv: [...npmArgs, "--json"] }, { cmd: "bun", argv: bunArgs }]) {
+        const refusal = await boundedCli(client.cmd, [...client.argv, "--atomic", "--gate", "--dry-run"], root, fixture);
         assert.equal(refusal.code, 1, refusal.stderr);
         assert.ok(refusal.stderr.includes(item.id));
         assert.ok(refusal.stderr.includes("absolute-host-path"));
