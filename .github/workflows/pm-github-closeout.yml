@@ -861,11 +861,17 @@ jobs:
           : > "${commit_reads}"
           recheck_deadline=$((SECONDS + 30))
           # A hard timeout leaves no kill grace outside the shared deadline.
+          # Literal durations keep the command visible to release attestation.
           recheck_api() {
             local remaining=$((recheck_deadline - SECONDS))
             (( remaining > 0 )) || return 124
-            local budget=$((remaining < 5 ? remaining : 5))
-            timeout --signal=KILL "${budget}s" gh api "$@" 2>/dev/null
+            case "${remaining}" in
+              1) timeout --signal=KILL 1s gh api "$@" ;;
+              2) timeout --signal=KILL 2s gh api "$@" ;;
+              3) timeout --signal=KILL 3s gh api "$@" ;;
+              4) timeout --signal=KILL 4s gh api "$@" ;;
+              *) timeout --signal=KILL 5s gh api "$@" ;;
+            esac 2>/dev/null
           }
           while IFS= read -r pr; do
             (( SECONDS < recheck_deadline )) || break

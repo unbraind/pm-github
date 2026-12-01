@@ -147,6 +147,8 @@ test("superseded commit rechecks cap each API call at the remaining shared budge
   for (const times of [
     [4, 4, 4, 4, 4, 4, 4, 4], // Final commit call starts with two seconds left.
     [4, 4, 4, 4, 4, 3, 4, 2, 1], // Final metadata call uses the entire remainder.
+    [4, 4, 4, 4, 4, 4, 3, 4], // Final commit call starts with three seconds left.
+    [4, 4, 4, 4, 4, 4, 2, 5], // Final commit call starts with four seconds left.
   ]) {
     const root = mkdtempSync(join(tmpdir(), "closeout-recheck-"));
     try {
