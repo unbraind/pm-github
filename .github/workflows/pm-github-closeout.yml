@@ -461,18 +461,104 @@ jobs:
             [[ -f "${target}" && ! -L "${target}" ]] &&
               [[ "$(git hash-object --path="${target}" -- "${target}" 2>/dev/null)" == "${expected}" ]]
           }
+          # Each blob stays below GitHub’s 50 MiB warning and 100 MiB block.
+          closeout_report_blob_limit=16777216
           reserve_closeout_report() {
-            local input="$1" target="$2" expected fingerprint
+            local input="$1" target="$2" expected fingerprint bytes
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes > closeout_report_blob_limit )); then
+              echo "::error::A closeout report file exceeds the Git blob budget." >&2
+              return 1
+            fi
             expected="$(git hash-object --no-filters -- "${input}")" || return 1
             if ! place_closeout_report "${input}" "${target}" "${expected}"; then
               fingerprint="$(sha256sum < "${input}")" || return 1
-              target="${target%.json}-${fingerprint%% *}.json"
+              target="${target%.*}-${fingerprint%% *}.${target##*.}"
               if ! place_closeout_report "${input}" "${target}" "${expected}"; then
                 echo "::error::Cannot reserve the closeout report path. Both destinations are ignored, occupied by different content, or unavailable." >&2
                 return 1
               fi
             fi
             printf '%s\n' "${target}"
+          }
+          # Record every output so the staged and committed blobs can be verified.
+          record_closeout_report_file() {
+            local input="$1" target="$2" receipt="$3" stored
+            stored="$(reserve_closeout_report "${input}" "${target}")" || return 1
+            printf '%s\0%s\0' "${input}" "${stored}" >> "${receipt}" || return 1
+            printf '%s\n' "${stored}"
+          }
+          # Keep ordinary reports as JSON. Larger reports use ordered UTF-8 parts
+          # and a Markdown table of contents with links relative to the index.
+          prepare_closeout_report() {
+            local input="$1" target="$2" receipt="$3" bytes directory digest piece stored
+            local marker='-- end of closeout part --'
+            : > "${receipt}" || return 1
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes <= closeout_report_blob_limit )); then
+              record_closeout_report_file "${input}" "${target}" "${receipt}"
+              return
+            fi
+            digest="$(sha256sum < "${input}")" || return 1
+            digest="${digest%% *}"
+            directory="$(mktemp -d "${RUNNER_TEMP}/pm-github-closeout-parts.XXXXXXXX")" || return 1
+            if ! node --input-type=module - "${input}" "${directory}" "${closeout_report_blob_limit}" "${marker}" <<'REPORT_PARTS'
+          import { closeSync, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          const [input, directory, byteLimit, marker] = process.argv.slice(2);
+          // A cut inside a JSON string can leave significant trailing spaces.
+          const trailer = Buffer.from(marker + "\n");
+          const limit = Number(byteLimit) - trailer.length;
+          const buffer = Buffer.alloc(limit + 1);
+          const fd = openSync(input, "r");
+          try {
+            const { size } = fstatSync(fd);
+            for (let offset = 0, part = 1; offset < size; part++) {
+              const length = Math.min(buffer.length, size - offset);
+              for (let read = 0; read < length;) {
+                const count = readSync(fd, buffer, read, length - read, offset + read);
+                if (count === 0) throw new Error("Closeout report ended unexpectedly.");
+                read += count;
+              }
+              let end = Math.min(limit, length);
+              if (end < length) {
+                // Prefer a nearby newline. A single long line can still span parts.
+                const newline = buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
+                if (newline >= limit / 2) end = newline;
+                else while ((buffer[end] & 0xc0) === 0x80) end--;
+              }
+              const name = "part-" + String(part).padStart(8, "0") + ".txt";
+              writeFileSync(join(directory, name), Buffer.concat([buffer.subarray(0, end), trailer]));
+              offset += end;
+            }
+          } finally {
+            closeSync(fd);
+          }
+          REPORT_PARTS
+            then
+              return 1
+            fi
+            {
+              printf '# Closeout report parts\n\n'
+              printf 'Download the raw parts. Remove the final `%s` marker and its terminating newline from each part. Concatenate the remaining bytes in the listed order to recover the JSON report.\n\n' "${marker}"
+              printf 'Bytes: %s\n\nSHA-256: `%s`\n\n' "${bytes}" "${digest}"
+              local number=0
+              for piece in "${directory}"/part-*.txt; do
+                stored="$(record_closeout_report_file "${piece}" "${target%.json}-${digest}-${piece##*/}" "${receipt}")" || return 1
+                number=$((number + 1))
+                printf -- '- [Part %s](%s)\n' "${number}" "${stored##*/}"
+              done
+            } > "${directory}/index.md" || return 1
+            record_closeout_report_file "${directory}/index.md" "${target%.json}-parts.md" "${receipt}"
+          }
+          verify_closeout_report() {
+            local revision="$1" receipt="$2" input target
+            [[ -s "${receipt}" ]] || return 1
+            while IFS= read -r -d '' input; do
+              IFS= read -r -d '' target || return 1
+              git show "${revision}:${target}" 2>/dev/null | cmp -s -- "${input}" - || return 1
+            done < "${receipt}"
+            [[ -z "${input}" ]]
           }
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
@@ -811,7 +897,8 @@ jobs:
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
             ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
             gate_closeout_text "${RUNNER_TEMP}/pm-github-closeout-review.json" closeout-review.json
-            review_file="$(reserve_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" "${PM_SYNC_TRACKER}/closeout-review.json")"
+            review_file="$(prepare_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" \
+              "${PM_SYNC_TRACKER}/closeout-review.json" "${RUNNER_TEMP}/pm-github-closeout-review.paths")"
           fi
           printf 'CLOSEOUT_REVIEW=%s\n' "${review_count}" >> "${GITHUB_ENV}"
           printf 'CLOSEOUT_REVIEW_FILE=%s\n' "${review_file}" >> "${GITHUB_ENV}"
@@ -828,7 +915,7 @@ jobs:
           check_sync_scope
           stage_sync_paths "${tracker_scope[@]}"
           if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
-             ! git show ":${CLOSEOUT_REVIEW_FILE}" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-review.json" -; then
+             ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
             echo "::error::The staged closeout review report differs from the generated evidence."
             exit 1
           fi
@@ -859,33 +946,46 @@ jobs:
           # bounded recheck without publishing any GitHub response content.
           commit_reads="${RUNNER_TEMP}/pm-github-closeout-commit-reads.jsonl"
           : > "${commit_reads}"
+          recheck_request() {
+            case "${recheck_kind}" in
+              metadata)
+                gh api "${recheck_endpoint}" |
+                  jq -ser --argjson pr "${recheck_value}" --arg repo "${REPOSITORY}" '
+                    select(length == 1) | .[0] | select(.number == $pr and .merged == true
+                      and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
+                    | .commits | select(type == "number" and . >= 0 and floor == .)'
+                ;;
+              commits)
+                gh api "${recheck_endpoint}" --paginate |
+                  jq -se --argjson expected "${recheck_value}" '
+                    length > 0 and all(.[]; type == "array") and
+                    (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))'
+                ;;
+              *) return 2 ;;
+            esac
+          }
+          export -f recheck_request
           recheck_deadline=$((SECONDS + 30))
-          # A hard timeout leaves no kill grace outside the shared deadline.
+          # A single hard timeout covers each API call and its validation.
           # Literal durations keep the command visible to release attestation.
           recheck_api() {
+            local -x recheck_kind="$1" recheck_endpoint="$2" recheck_value="$3"
             local remaining=$((recheck_deadline - SECONDS))
             (( remaining > 0 )) || return 124
             case "${remaining}" in
-              1) timeout --signal=KILL 1s gh api "$@" ;;
-              2) timeout --signal=KILL 2s gh api "$@" ;;
-              3) timeout --signal=KILL 3s gh api "$@" ;;
-              4) timeout --signal=KILL 4s gh api "$@" ;;
-              *) timeout --signal=KILL 5s gh api "$@" ;;
+              1) timeout --signal=KILL 1s bash -o pipefail -c recheck_request ;;
+              2) timeout --signal=KILL 2s bash -o pipefail -c recheck_request ;;
+              3) timeout --signal=KILL 3s bash -o pipefail -c recheck_request ;;
+              4) timeout --signal=KILL 4s bash -o pipefail -c recheck_request ;;
+              *) timeout --signal=KILL 5s bash -o pipefail -c recheck_request ;;
             esac 2>/dev/null
           }
           while IFS= read -r pr; do
             (( SECONDS < recheck_deadline )) || break
             endpoint="repos/${REPOSITORY}/pulls/${pr}"
             status=unavailable
-            if expected="$(recheck_api "${endpoint}" |
-              jq -ser --argjson pr "${pr}" --arg repo "${REPOSITORY}" '
-                select(length == 1) | .[0] | select(.number == $pr and .merged == true
-                  and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
-                | .commits | select(type == "number" and . >= 0 and floor == .)' 2>/dev/null)" &&
-              recheck_api "${endpoint}/commits?per_page=100" --paginate |
-                jq -se --argjson expected "${expected}" '
-                  length > 0 and all(.[]; type == "array") and
-                  (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))' >/dev/null 2>&1; then
+            if expected="$(recheck_api metadata "${endpoint}" "${pr}")" &&
+              recheck_api commits "${endpoint}/commits?per_page=100" "${expected}" >/dev/null; then
               status=readable
             fi
             jq -nc --argjson pr "${pr}" --arg status "${status}" '{$pr, $status}' >> "${commit_reads}"
@@ -957,9 +1057,10 @@ jobs:
           # UTF-8 bytes conservatively bound GitHub's character count. Compare
           # the complete rendered body, including its Markdown and trailing newline.
           if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
-            report_path="$(reserve_closeout_report "${summary_file}" "${PM_SYNC_TRACKER}/closeout-summary.json")"
+            report_path="$(prepare_closeout_report "${summary_file}" "${PM_SYNC_TRACKER}/closeout-summary.json" \
+              "${RUNNER_TEMP}/pm-github-closeout-summary.paths")"
             stage_sync_paths "${tracker_scope[@]}"
-            if ! git show ":${report_path}" 2>/dev/null | cmp -s -- "${summary_file}" -; then
+            if ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
               echo "::error::The staged closeout summary differs from the generated evidence."
               exit 1
             fi
@@ -1149,9 +1250,14 @@ jobs:
             echo "::error::Cannot publish: committed changelog or tracker differs from the verified index, or a declared generated file differs."
             exit 1
           fi
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
+             ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
+            echo "::error::The committed closeout review report differs from the generated evidence."
+            exit 1
+          fi
           if [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]; then
             IFS= read -r report_path < "${RUNNER_TEMP}/pm-github-closeout-overflow"
-            if ! git show "HEAD:${report_path}" 2>/dev/null | cmp -s -- "${RUNNER_TEMP}/pm-github-closeout-summary.json" -; then
+            if ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
               echo "::error::The committed closeout summary differs from the generated evidence."
               exit 1
             fi

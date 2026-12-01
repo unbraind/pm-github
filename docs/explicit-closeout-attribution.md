@@ -39,6 +39,12 @@ A readable recheck describes current access to the commit list. A policy refusal
 uses `refuse` rows and also keeps the item open for review. The separate JSON
 review report records the reasons and evidence for holds and refusals. The PR
 links to the report. The tracker diff shows the changes proposed by the run.
+Both linked reports use ordinary JSON up to 16 MiB. For larger reports, the
+link opens a Markdown index with ordered UTF-8 parts. Remove the final marker
+and newline from each raw part, then concatenate the remaining bytes in that
+order. Verify the recovered JSON against the SHA-256 shown in the index.
+The workflow scans the complete report before splitting it and verifies
+every part and the index in Git before publication.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
 

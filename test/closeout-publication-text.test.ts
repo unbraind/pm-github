@@ -112,22 +112,47 @@ test("attribution documentation ties review rows to unresolved attribution", () 
   assert.match(guide, /The separate JSON review report records the reasons and evidence for holds and refusals\. The PR links to the report\. The tracker diff shows the changes proposed by the run\./);
 });
 
-test("superseded commit rechecks cap each API call at the remaining shared budget", () => {
+test("superseded commit rechecks cap requests and validation at the remaining shared budget", () => {
   const publication = shell(preparePublication);
   const recheck = /^commit_reads=[\s\S]*?(?=^# Keep actionable decisions)/m.exec(publication);
   assert.ok(recheck, "extract the actual recheck loop and both API calls");
   // Share the virtual clock through a file because pipeline commands run in subshells.
   const timedRecheck = recheck[0].replaceAll(/\bSECONDS\b/g, '$(<"$FIXTURE_CLOCK")');
   const timeout = String.raw`
+    gh() {
+      local endpoint="$2" pr
+      IFS=/ read -r _ _ _ _ pr _ <<< "$endpoint"
+      if [[ "$endpoint" == */commits\?per_page=100 ]]; then
+        printf '%s\n' '[{"commit":{"message":"Fixture commit"}}]'
+      else
+        printf '{"number":%s,"merged":true,"base":{"repo":{"full_name":"acme/widgets"}},"commits":1}\n' "$pr"
+      fi
+    }
+    jq() {
+      if [[ "$1" == -ser || "$1" == -se ]]; then
+        if [[ "$FIXTURE_TIMED_REQUEST" != true ]]; then
+          printf 'outside\n' >> "$FIXTURE_PARSERS"
+          return 1
+        fi
+        printf 'inside\n' >> "$FIXTURE_PARSERS"
+      fi
+      command jq "$@"
+    }
+    export -f gh jq
+    export FIXTURE_TIMED_REQUEST=false
     timeout() {
-      local limit grace=0 endpoint pr now call elapsed
+      local limit grace=0 endpoint now call elapsed
       case "$1" in
         --signal=KILL) shift ;;
         -k) grace=$(cut -d s -f 1 <<< "$2"); shift 2 ;;
       esac
       limit=$(cut -d s -f 1 <<< "$1")
-      endpoint="$4"
-      IFS=/ read -r _ _ _ _ pr _ <<< "$endpoint"
+      shift
+      case "$1" in
+        bash) endpoint="$recheck_endpoint" ;;
+        gh) endpoint="$3" ;;
+        *) return 1 ;;
+      esac
       now=$(<"$FIXTURE_CLOCK")
       call=$(wc -l < "$FIXTURE_CALLS")
       printf '%s %s %s\n' "$now" "$((limit + grace))" "$endpoint" >> "$FIXTURE_CALLS"
@@ -138,11 +163,7 @@ test("superseded commit rechecks cap each API call at the remaining shared budge
         return 124
       fi
       printf '%s\n' "$((now + elapsed))" > "$FIXTURE_CLOCK"
-      if [[ "$endpoint" == */commits\?per_page=100 ]]; then
-        printf '%s\n' '[{"commit":{"message":"Fixture commit"}}]'
-      else
-        printf '{"number":%s,"merged":true,"base":{"repo":{"full_name":"acme/widgets"}},"commits":1}\n' "$pr"
-      fi
+      FIXTURE_TIMED_REQUEST=true "$@"
     }`;
   for (const times of [
     [4, 4, 4, 4, 4, 4, 4, 4], // Final commit call starts with two seconds left.
@@ -154,18 +175,21 @@ test("superseded commit rechecks cap each API call at the remaining shared budge
     try {
       const clock = join(root, "clock");
       const calls = join(root, "calls");
+      const parsers = join(root, "parsers");
       const durations = join(root, "times");
       writeFileSync(clock, "0\n");
       writeFileSync(calls, "");
+      writeFileSync(parsers, "");
       writeFileSync(durations, times.join("\n") + "\n");
       writeFileSync(join(root, "pm-github-closeout.json"), JSON.stringify({
         plan: Array.from({ length: 6 }, (_, index) => ({ pr: index + 1, code: "duplicate_selection" })),
       }));
       const result = spawnSync("bash", ["-c", `set -euo pipefail\n${timeout}\n${timedRecheck}`], {
         encoding: "utf8", env: { ...process.env, RUNNER_TEMP: root, REPOSITORY: "acme/widgets",
-          FIXTURE_CLOCK: clock, FIXTURE_CALLS: calls, FIXTURE_TIMES: durations },
+          FIXTURE_CLOCK: clock, FIXTURE_CALLS: calls, FIXTURE_PARSERS: parsers, FIXTURE_TIMES: durations },
       });
       assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(readFileSync(parsers, "utf8"), /outside/, "both parsers run inside the request timeout");
       const recorded = readFileSync(calls, "utf8").trim().split("\n");
       assert.equal(recorded.length, times.length, "no API call starts after the shared deadline");
       for (const [index, call] of recorded.entries()) {

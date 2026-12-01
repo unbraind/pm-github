@@ -1,11 +1,13 @@
 /** Exercise the real closeout workflow with replayed CLI receipts and a local Git remote. */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { create, update } from "@unbrained/pm-cli/sdk";
 import type { CloseoutRow } from "../closeout.ts";
-import { bash, branch, finish, fixture, preparePublication, repoRoot, setup, unpublished, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
+import { bash, branch, finish, fixture, preparePublication, repoRoot, setup, unpublished, workflow, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 const reportPath = ".agents/pm/closeout-summary.json";
 const reviewPath = ".agents/pm/closeout-review.json";
@@ -314,6 +316,68 @@ for (const layout of ["inline", "overflow"] as const) {
     assert.ok(Buffer.byteLength(body) < 65536);
   }));
 }
+
+test("closeout bounds both Git reports and reconstructs every byte from the linked parts", async () => fixture(async f => {
+  const limit = 8192;
+  const boundedWorkflow = workflow.replace("closeout_report_blob_limit=16777216", `closeout_report_blob_limit=${limit}`);
+  const candidates = Array.from({ length: 64 }, (_, index) => 42 + index);
+  const row = { ...held(f.id, escapedReason, candidates), missing_evidence: candidates.map(pr => ({
+    pr, code: "head_evidence_unavailable" as const,
+    reason: (pr === 42 ? " ".repeat(2 * limit) : "") + escapedReason.repeat(pr === 42 ? 480 : 18) + `Candidate ${pr}`,
+  })) };
+  replay(f, [row]);
+  useBundleGenerator(f);
+  const occupiedIndex = ".agents/pm/closeout-review-parts.md";
+  writeFileSync(join(f.root, occupiedIndex), "Caller-owned report index\n");
+  f.git("add", "--", occupiedIndex);
+  f.git("commit", "-qm", "Reserve the caller review index");
+  f.git("push", "origin", "trunk");
+
+  const published = await f.run([...setup, ...finish], boundedWorkflow);
+  assert.equal(published.code, 0, published.out);
+  const revision = f.git("rev-parse", "refs/remotes/origin/" + branch);
+  const blobs = f.git("ls-tree", "-r", "-l", revision, "--", ".agents/pm").split("\n")
+    .map(line => /\bblob [0-9a-f]+\s+(\d+)\t(\.agents\/pm\/closeout-.*)$/.exec(line))
+    .filter(match => match !== null);
+  assert.deepEqual(blobs.filter(match => Number(match[1]) > limit).map(match => match[2]), [],
+    "neither generated report may exceed the blob budget");
+  assert.equal(f.git("show", `${revision}:${occupiedIndex}`), "Caller-owned report index");
+  const body = readFileSync(f.env.PR_BODY!, "utf8");
+  assert.ok(Buffer.byteLength(body) < 65536);
+  assert.match(body, /Automatic merge is disabled/);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const trailer = Buffer.from("-- end of closeout part --\n");
+  const kinds = [
+    ["summary", /closeout-summary-parts\.md/],
+    ["review", /closeout-review-parts-[0-9a-f]{64}\.md/],
+  ] as const;
+  for (const [kind, indexName] of kinds) {
+    const index = blobs.map(match => match[2]!).find(path => indexName.test(path));
+    assert.ok(index, `${kind} has a bounded index`);
+    assert.ok(body.includes(`/blob/${revision}/${index}`), `${kind} index is linked at the proposed revision`);
+    const manifest = f.git("show", `${revision}:${index}`);
+    assert.match(manifest, /Remove the final `-- end of closeout part --` marker/);
+    const parts = [...manifest.matchAll(/^- \[Part \d+\]\(([a-z0-9.-]+)\)$/gm)].map(match => match[1]!);
+    assert.ok(parts.length > 1, `${kind} spans multiple files`);
+    assert.equal(new Set(parts).size, parts.length);
+    const restored = Buffer.concat(parts.map(part => {
+      const data = execFileSync("git", ["show", `${revision}:.agents/pm/${part}`], { cwd: f.root, env: f.env });
+      decoder.decode(data);
+      assert.ok(data.length > trailer.length && data.length <= limit, part);
+      assert.deepEqual(data.subarray(-trailer.length), trailer);
+      return data.subarray(0, -trailer.length);
+    }));
+    const expected = readFileSync(join(f.base, `pm-github-closeout-${kind}.json`));
+    assert.ok(restored.equals(expected), `${kind} reconstructs the exact generated JSON`);
+    assert.ok(manifest.includes(createHash("sha256").update(expected).digest("hex")));
+    const report = JSON.parse(restored.toString("utf8")) as { needs_review?: CloseoutRow[]; plan?: CloseoutRow[] };
+    const decision = (report.needs_review ?? report.plan)?.[0];
+    assert.deepEqual(decision?.candidates, candidates);
+    assert.deepEqual(decision?.missing_evidence, row.missing_evidence);
+  }
+  const accepted = await bash("node generated-artifact.mts --check", f.root, f.env);
+  assert.equal(accepted.code, 0, accepted.out);
+}));
 
 test("closeout overflow is part of the caller generator snapshot", async () => fixture(async f => {
   replay(f, [held(f.id, escapedReason, [...boundaryCandidates, ...boundaryCandidates])]);

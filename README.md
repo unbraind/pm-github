@@ -1262,7 +1262,11 @@ The workflow uses `closeout-summary.json` and `closeout-review.json` for new
 reports when those paths are available. It reuses existing files whose staged
 bytes match the report after Git's checkout and staging conversions. An
 ignored or conflicting path falls back to a filename with the report's SHA-256
-digest. Publication stops if both paths are unavailable. The workflow preserves
+digest. A report larger than 16 MiB links to a Markdown index with ordered
+UTF-8 parts. Download the raw parts, remove the final marker and newline from
+each, then concatenate the remaining bytes in the listed order to recover
+the exact JSON. The index includes its byte count and SHA-256.
+Publication stops if both paths for a file are unavailable. The workflow preserves
 existing files, stages any required reports, and scans the proposed changes
 before running the caller generator. It scans
 the result and verifies the generator's tracker inputs before running the
