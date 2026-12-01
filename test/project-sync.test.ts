@@ -2339,3 +2339,82 @@ test("project writers preserve 500 native comma atoms through import and sync wi
     assert.equal(boundaries.get(pushed.id), 6);
   });
 });
+
+test("draft settlement retains the journal while a competing tracker item claims the card", async t => {
+  const root = await tracker(t);
+  const cardId = "disputed-draft";
+  const tag = projectItemTag(REF, cardId);
+  const first = await create(root, "Original draft owner");
+  const rival = await create(root, "Rival claimant");
+  const journal = projectDraftJournal(root, first);
+  const record = JSON.stringify({ boardId: "board", cardId });
+  let claimed = false;
+  await withMockGithub(board([], (_req, res, body) => {
+    assert.match(body, /addProjectV2DraftIssue/);
+    jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+  }, false), async server => {
+    const args = { push: true, apply: true, ids: first };
+    const receipt = await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], beforeMutation: [],
+        onWrite: [{ layer: "project", name: "fixture-rival-card-claim", run: async context => {
+          if (claimed || context.item_id !== first || !context.changed_fields?.includes("tags")) return;
+          claimed = true;
+          await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+            await sdkUpdate(rival, { addTags: [tag] }, { pmRoot: root });
+          });
+        } }],
+      });
+      return captureStderr(() => sync(root, args));
+    });
+    assert.equal(claimed, true, "the rival claim must land after the guarded tracker tag write");
+    type Row = { pushed: number; pushPartial: number; pushReceipts: Array<{ outcome: string; cleanupError?: string }> };
+    const result = receipt.result.result as Row;
+    assert.equal(result.pushed, 1);
+    assert.equal(result.pushPartial, 1);
+    assert.match(result.pushReceipts[0]!.cleanupError ?? "", /Another tracker item claims the confirmed project card/);
+    assert.equal(fs.readFileSync(journal, "utf8"), record, "a competing claim keeps the confirmed draft journal");
+    // Once the original tag is gone, the retained reservation must refuse the disputed binding.
+    await sdkUpdate(first, { removeTags: [tag] }, { pmRoot: root });
+    await assert.rejects(sync(root, args), (error: unknown) => {
+      assert.ok(error instanceof Error && "context" in error);
+      const { pushReceipts: [row] } = (error as { context: { pushReceipts: Array<{ outcome: string; attachment: { error?: string } }> } }).context;
+      assert.equal(row?.outcome, "failed");
+      assert.match(row?.attachment.error ?? "", /Another tracker item claims the confirmed project card/);
+      return true;
+    });
+    assert.equal(fs.existsSync(journal), true, "the disputed draft journal stays reserved");
+    assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
+  });
+});
+
+test("a pull refuses a native Status edit that restores the planned value inside the planning window", async t => {
+  const root = await tracker(t);
+  const cardId = "restored-status";
+  const tag = projectItemTag(REF, cardId);
+  const id = await create(root, "Restored Status", [tag], "blocked");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cards = [{ ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  let edited = false;
+  await withMockGithub(board(cards), async server => {
+    const receipt = await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onIndex: [], beforeMutation: [], onWrite: [],
+        onRead: [{ layer: "project", name: "fixture-window-status-restore", run: async context => {
+          if (edited || (context as { scope?: string }).scope !== "project" || server.requests.length !== 2) return;
+          edited = true;
+          await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+            await sdkUpdate(id, { status: "open" }, { pmRoot: root });
+            await sdkUpdate(id, { status: "blocked" }, { pmRoot: root });
+          });
+        } }],
+      });
+      return captureStderr(async () => {
+        await assert.rejects(sync(root, { push: true, pull: true, apply: true, prefer: "github", ids: id }), /Sync wrote nothing/);
+      });
+    });
+    assert.equal(edited, true, "the restoring edit must land between the pm Status read and the guard baseline");
+    assert.match(receipt.stderr.join("\n"), /Status changed after planning/);
+    assert.equal((await sdkGet(id, {}, { pmRoot: root })).item.status, "blocked",
+      "the pull must not overwrite the status the user restored");
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
+});

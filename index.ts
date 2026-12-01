@@ -7030,17 +7030,22 @@ async function removeProjectDraftRecovery(file: string, context: string): Promis
     (error: unknown) => `${context}, but draft recovery cleanup failed — ${errorMessage(error)}`);
 }
 
-/** Settle a confirmed draft only while its exact native tag is protected by the item lease. */
-async function settleConfirmedProjectDraft(pmRoot: string, pmId: string, tag: string, file: string, bindingRejected?: true): Promise<string | undefined> {
+/** Settle a confirmed draft only while its exact native tag stays unique in the live tracker corpus. */
+async function settleConfirmedProjectDraft(pmRoot: string, ref: ProjectRef, cardId: string, pmId: string, file: string, bindingRejected?: true): Promise<string | undefined> {
+  const tag = projectItemTag(ref, cardId);
   try {
     const settings = await sdkReadSettings(pmRoot);
     const lease = await acquireLockLease(pmRoot, pmId, settings.locks.ttl_seconds, "pm-github:project-draft",
       false, settings.governance.force_required_for_stale_lock, settings.locks.wait_ms);
     try {
       return await lease.fence(async () => {
-        const { item } = await sdkGetItem(pmId, {}, { pmRoot, noExtensions: true });
-        if (nativeTagAdditions(item.tags, [tag]).length) throw new CommandError("The tracker tag is missing. The draft journal was retained.");
+        // A competing tracker claimant keeps the reservation so the next push refuses the disputed binding.
+        const corpus = await readProjectPushCorpus(pmRoot);
+        const current = corpus.find(entry => entry.id === pmId);
+        if (!current) throw new CommandError("The tracker item is missing. The draft journal was retained.");
+        if (nativeTagAdditions(current.tags, [tag]).length) throw new CommandError("The tracker tag is missing. The draft journal was retained.");
         if (bindingRejected) throw new CommandError("Status revalidation rejected the draft binding. The draft journal was retained.");
+        assertProjectPushTag(ref, cardId, current, corpus);
         return removeProjectDraftRecovery(file, "tracker tag confirmed");
       });
     } finally {
@@ -7184,7 +7189,7 @@ async function completeProjectPush(prepared: PreparedProjectPush, { bindingRejec
   Promise<ProjectPushSteps> {
   const { steps, draftJournal, statusBinding } = prepared;
   if (!draftJournal || status.outcome === "unknown") return { ...steps, status };
-  const cleanupError = await settleConfirmedProjectDraft(pmRoot, statusBinding!.fresh.pmId, projectItemTag(ref, steps.cardId!), draftJournal, bindingRejected);
+  const cleanupError = await settleConfirmedProjectDraft(pmRoot, ref, steps.cardId!, statusBinding!.fresh.pmId, draftJournal, bindingRejected);
   return cleanupError
     ? { ...steps, status, cleanupError, trackerTag: { ...steps.trackerTag, error: cleanupError } }
     : { ...steps, status };
@@ -7418,6 +7423,20 @@ function projectStatusHistorySize(file: string): number {
   return fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
 }
 
+/** Snapshot every plan-usable item's history append position before the pm Status read that builds a pull plan. */
+async function capturePullHistoryBaselines(pmRoot: string, scopedIds: readonly string[], pullHistory: Map<string, number>): Promise<boolean> {
+  const wanted = scopedIds.length > 0 ? new Set(scopedIds) : undefined;
+  const names = await fs.promises.readdir(path.join(pmRoot, "history")).catch(() => undefined);
+  if (!names) return false;
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    const id = name.slice(0, -".jsonl".length);
+    if (wanted && !wanted.has(id)) continue;
+    pullHistory.set(id, projectStatusHistorySize(sdkGetHistoryPath(pmRoot, id)));
+  }
+  return true;
+}
+
 /** Check Status edits since planning under the native item lock, including edits that restored the old value. */
 function projectStatusEditedSince(pmRoot: string, id: string, offset: number): boolean {
   const file = sdkGetHistoryPath(sdkResolvePmRoot(pmRoot, pmRoot), id);
@@ -7514,6 +7533,12 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token, doPush);
+  // Bind the pull guard to a baseline that predates the pm Status read building the plan, so a
+  // native edit that restores the planned value inside the planning window is still counted.
+  const pullHistory = new Map<string, number>();
+  const pullHistoryBound = applyPull
+    ? await capturePullHistoryBaselines(sdkResolvePmRoot(process.cwd(), ctx.pm_root), scopedIds, pullHistory)
+    : false;
   const allPm = readPmItems(ctx.pm_root);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
@@ -7528,15 +7553,13 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
-  const pullHistory = new Map<string, number>();
-  /** Bind each pull selected by bidirectional sync to the native history at its most recent plan. */
+  /** Ensure each planned pull carries a baseline; an item without history at capture time starts from zero. */
   function capturePullHistory(entries: PullPlanEntryLike[]) {
     for (const entry of entries) {
-      const file = sdkGetHistoryPath(workspace.pmRoot, entry.pmId);
-      pullHistory.set(entry.pmId, projectStatusHistorySize(file));
+      if (!pullHistory.has(entry.pmId)) pullHistory.set(entry.pmId, 0);
     }
   }
-  if (applyPush && applyPull) capturePullHistory(pullPlan!.entries);
+  if (applyPull && pullHistoryBound) capturePullHistory(pullPlan!.entries);
 
   // Start with the planned conflicts. Push updates its claims as fresh Status
   // decisions become available, before pull consumes the preference.
@@ -7623,11 +7646,12 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     let refreshed = new Map<string, typeof eligible[number]>();
     if (refreshPull.length) {
       try {
+        // Rebind the refreshed plan's guard before the corpus read that builds it.
+        await capturePullHistoryBaselines(workspace.pmRoot, refreshPull.map(entry => entry.pmId), pullHistory);
         const live = await fetchProjectItems(meta.id, token, true);
         const corpus = await readProjectPushCorpus(workspace.pmRoot);
         const ids = new Set(refreshPull.map(entry => entry.pmId));
         const fresh = buildProjectPullPlan(corpus.filter(item => ids.has(item.id!)), ref, live, statusMap, workspace.statuses, corpus);
-        capturePullHistory(fresh.entries);
         const options = meta.statusField!.options;
         refreshed = new Map(fresh.entries
           .filter(entry => prefer === "github" || !resolveOptionForStatus(entry.fromStatus, options, statusMap, workspace.statuses))
