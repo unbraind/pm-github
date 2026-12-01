@@ -282,6 +282,37 @@ async function prepareFanout(pmRoot: string, prefix: string, peer: boolean) {
   return { board, ids, read: async (row: string) => (await get(prefix + row, { depth: "full" }, context)).item };
 }
 
+test("Projects pull tolerates an absent stream discovered during history enumeration", async t => {
+  const root = mkdtempSync(join(tmpdir(), "project-pull-enumeration-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = { pmRoot: root, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, context);
+  const prefix = "fixture-enumeration-";
+  const id = prefix + "row";
+  await create({ type: "Task", id, title: "Native item", status: "open", tags: projectItemTag(ref, id) }, context);
+  const file = getHistoryPath(root, id);
+  const readDirectory = fs.readdirSync;
+  let removed = false;
+  fs.readdirSync = new Proxy(readDirectory, {
+    apply(target, receiver, args) {
+      const entries = Reflect.apply(target, receiver, args);
+      if (!removed && args[0] === dirname(file)) {
+        unlinkSync(file);
+        removed = true;
+      }
+      return entries;
+    },
+  });
+  t.after(() => { fs.readdirSync = readDirectory; });
+  const { receipt, stderr } = await withPullBoard(prefix, [["row", "Done"]], () => sourcePull(root, [id]));
+  assert.ok(removed, "the native history stream disappeared between listing and stat");
+  assert.ok(receipt, stderr);
+  const counts = receipt as { pulled: number; pullFailed: number };
+  assert.deepEqual([counts.pulled, counts.pullFailed], [1, 0]);
+  assert.equal((await get(id, {}, context)).item.status, "closed");
+  assert.ok(existsSync(file), "the SDK created the missing history");
+});
+
 for (const peer of [true, false]) test(`Projects pull guards and advances native close fan-out (${peer ? "peer" : "single writer"})`,
   { timeout: testTime(120_000) }, async t => {
     const root = mkdtempSync(join(tmpdir(), "project-pull-fanout-"));
