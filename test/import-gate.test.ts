@@ -37,6 +37,7 @@ import extension, {
   type GhComment,
   type GhIssue,
   type ImportGateReceipt,
+  composeBody,
   type PmItem,
   type PreparedGithubImport,
 } from "../index.ts";
@@ -306,6 +307,31 @@ test("gated import replaces a committed stale mirror body with clean source", as
     assert.equal(stored.item.body, incoming.body);
     assert.equal(stored.item.expected_result, stale, "local acceptance fields remain locally owned");
     assert.ok(fs.readFileSync(historyFile, "utf8").startsWith(oldHistory));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("gated preview discloses the effective type and comment projection across import modes", async () => {
+  const { root, base } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const source = issue(44, "Public title", "Public body");
+  const note = { id: 8, body: "Public comment", user: { login: "octocat" }, created_at: source.created_at };
+  try {
+    await createImportMirror({ title: "Previous mirror", type: "Task", tags: "gh:acme/widgets#44" }, { pmRoot });
+    const dependencies = { resolveToken: () => undefined, fetchIssues: async () => [source],
+      fetchIssueComments: async () => [note], fetchIssueTimeline: async () => [] };
+    const modes = [
+      { flags: {}, embedded: 0, annotations: 0 },
+      { flags: { "with-comments": true, "comments-mode": "body" }, embedded: 1, annotations: 0 },
+      { flags: { "comments-mode": "annotations" }, embedded: 0, annotations: 1 },
+      { flags: { "comments-mode": "both" }, embedded: 1, annotations: 1 },
+    ];
+    for (const atomic of [false, true]) for (const { flags, embedded, annotations } of modes) {
+      const result = await runImport("acme/widgets", root, parseImportOptions({ gate: true, dryRun: true, atomic, type: "issue", ...flags }), dependencies);
+      const [projection] = Reflect.get(result, "plan");
+      assert.equal(projection.previous_type, "Task");
+      assert.equal(projection.type, atomic ? "Issue" : "Task");
+      assert.deepEqual(projection.github_comments, { embedded_in_body: embedded, mirrored_as_annotations: annotations });
+    }
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
@@ -1734,12 +1760,14 @@ test("packed npm and Bun consumers refresh a stale mirror and report its real ID
     const env = await prepareWorkflowFixture(root, base);
     const tracker = path.join(root, ".agents/pm");
     const unsafe = "/" + "tmp/fixture-stale";
-    const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44", body: unsafe }, { pmRoot: tracker });
+    const incoming = issue(44, "Updated mirror", "Public replacement");
+    const comment = { id: 8, body: "Reviewed GitHub comment", user: { login: "octocat" }, created_at: incoming.created_at };
+    const previousBody = composeBody({ ...incoming, body: unsafe }, [comment]);
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Task", tags: "gh:acme/widgets#44", body: previousBody }, { pmRoot: tracker });
     assert.equal(git(["add", ".agents/pm"]).status, 0);
     assert.equal(git(["commit", "-m", "Earlier source body"]).status, 0);
     const reviewedBody = "Public replacement";
-    const incoming = issue(44, "Updated mirror", reviewedBody);
-    const handle = githubHandler([incoming]);
+    const handle = githubHandler([incoming], new Map([[44, [comment]]]));
     await withMockGithub((req, res, body, baseUrl) => req.url === "/repos/acme/widgets/issues/44"
       ? jsonResponse(res, 200, incoming) : handle(req, res, body, baseUrl), async server => {
       const fixture = { ...env, PM_GITHUB_API_BASE: server.baseUrl };
@@ -1752,20 +1780,27 @@ test("packed npm and Bun consumers refresh a stale mirror and report its real ID
       assert.ok(previewArgs && applyArgs, "README must provide both stale-mirror refresh commands");
       const preview = await boundedCli("npx", [...npmArgs, ...previewArgs], root, fixture);
       assert.equal(preview.code, 0, preview.stderr);
-      const receipt = JSON.parse(preview.stdout) as { wouldUpdate: number; source_snapshot: string };
+      const receipt = JSON.parse(preview.stdout) as { wouldUpdate: number; source_snapshot: string;
+        plan: { type: string; previous_type: string; github_comments: { embedded_in_body: number; mirrored_as_annotations: number } }[] };
       assert.equal(receipt.wouldUpdate, 1);
+      const [projection] = receipt.plan;
+      assert.equal(projection!.type, "Task");
+      assert.equal(projection!.previous_type, "Task");
+      assert.deepEqual(projection!.github_comments, { embedded_in_body: 1, mirrored_as_annotations: 0 });
       assert.match(receipt.source_snapshot, /^[a-f0-9]{64}$/);
       const boundArgs = [...bunArgs, ...applyArgs.map(arg => arg === "SNAPSHOT" ? receipt.source_snapshot : arg)];
       incoming.body = "Changed after preview";
       const changed = await boundedCli("bun", boundArgs, root, fixture);
       assert.equal(changed.code, 2, changed.stderr);
       assert.match(changed.stderr, /source drift/i);
-      assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, unsafe);
+      assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, previousBody);
       incoming.body = reviewedBody;
       const applied = await boundedCli("bun", boundArgs, root, fixture);
       assert.equal(applied.code, 0, applied.stderr);
       assert.match(applied.stdout, /^updated: 1$/m);
-      assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, incoming.body);
+      const stored = (await get(item.id, {}, { pmRoot: tracker })).item;
+      assert.equal(stored.type, projection!.type);
+      assert.equal(stored.body, composeBody(incoming, [comment]));
       incoming.body = unsafe;
       for (const client of [{ cmd: "npx", argv: [...npmArgs, "--json"] }, { cmd: "bun", argv: bunArgs }]) {
         const refusal = await boundedCli(client.cmd, [...client.argv, "--atomic", "--gate", "--dry-run"], root, fixture);

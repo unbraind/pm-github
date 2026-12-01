@@ -571,10 +571,10 @@ pm github import owner/repo --dry-run
 | `--atomic` | boolean | Commit every create, update, close, and reopen in one workspace-writer-locked, crash-resumable transaction (requires pm CLI/SDK >=2026.7.20). Normal failure compensation restores updated/closed items and deletes newly created items; an incomplete compensation is reported explicitly for retry or repair. |
 | `--adopt-cited` | boolean | Explicitly opt in to conservative citation adoption (default: off). Set `github_url` to link an owner explicitly. Default imports report prose candidates without adopting them. |
 | `--link-deps` | boolean | After import, map dependency references in issue **bodies** (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent, best-effort, and re-runnable; see [Dependency linking](#dependency-linking---link-deps) below. |
-| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) BEFORE the write, then scan the proposed tracker change with [`pm github gate`](#pm-github-gate) AFTER it. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
+| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) before the write. Scan the tracker diff with [`pm github gate`](#pm-github-gate) before and after the write. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
 | `--dry-run` | boolean | Preview without writing |
 | `--expect-source <sha256>` | string | Require the `source_snapshot` from a gated preview before writing items, comments, or dependency edges. |
-| `--type <type>` | string | Override pm item type (default: Issue) |
+| `--type <type>` | string | Set the type of new items and full mirrors updated atomically (default: Issue). Per-item updates keep the existing type. |
 
 Each imported item records GitHub provenance: a `gh:owner/repo#N` reference tag, a `github_author:<login>` tag, and an enriched description (`author @<login> · state reason <reason> · created <iso> · updated <iso>`). GitHub issues closed as `not_planned` import as pm `canceled` instead of `closed`, preserving the difference between completed work and deliberately dropped work. The integration declares the `github_url`, `github_number`, `github_state`, `github_author`, `github_created_at`, and `github_updated_at` schema fields.
 
@@ -901,12 +901,14 @@ Unreadable input, malformed or truncated diffs, binary input, invalid UTF-8, Git
 1. **dry-run plan** — every fetched issue is prepared up front;
 2. **completeness check** — every fetched issue is accounted for exactly once (planned or explicitly skipped), nothing outside the fetch appears, counts reconcile — all before any mutation;
 3. **idempotency check** — no duplicate explicit importer identities in the existing corpus, every new entry born with its tag, no two plan entries resolving to the same item — so a second run reuses the existing item;
-4. **write** — the ordinary (atomic or per-item) import;
+4. **write** — first verify the tracker diff is readable and passes the gate, then run the ordinary import or replay. A gated write requires a Git worktree. A plan-only scan or an ungated replay also works in a plain tracker.
 5. **gate** — the proposed tracker change is scanned; a finding exits non-zero, so the caller never commits or pushes.
 
 Every field persisted in the recovery plan, including source bodies and dependency inputs, is scanned in memory before staging, so a known finding cannot be written to disk. For a full mirror, the saved match contains only its target ID and item type, normalized ownership claim when present, and native closure date when present. This lets a clean source body replace a stale mirror body. Local acceptance fields stay on the item. Findings identify the destination item and field, including during replay. A dependency source outside the transaction is identified by its GitHub issue URL.
 
-To refresh a stale mirror body, run `pm github import owner/repo --issue N --atomic --gate --dry-run --json` and review the plan. Apply the reviewed revision with `pm github import owner/repo --issue N --atomic --gate --expect-source SNAPSHOT`, replacing `SNAPSHOT` with the preview’s `source_snapshot`. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
+For a mirror originally imported as a `Task` with GitHub comments embedded in its body, use the same type and comment options on both calls. Preview with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --dry-run --json`. Review the target ID, `previous_type`, `type`, and the GitHub comment counts in `github_comments`. Apply with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --expect-source SNAPSHOT`, substituting the preview's `source_snapshot`.
+
+For other mirrors, substitute the existing item's type and use its original comment options in both commands. Use `--comments-mode annotations` for native comments only, `--comments-mode both` for body and native comments, or omit both comment flags if the mirror was imported without comments. The import replaces the full mirrored body using the selected comment mode. The preview counts the GitHub comments selected for each destination. Native annotation writes deduplicate existing comments. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
 
 After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. A completed SDK journal cannot substitute for missing item files.
 
@@ -915,7 +917,7 @@ The `gate` receipt reports the verdict, scanned file count, findings, and allowl
 With `--json`, successful reports go to stdout; failures use the host CLI's JSON error envelope on stderr, with the redacted gate report serialized in `detail` (`jq ' .detail | fromjson ' gate-error.json`). Unreadable inputs produce a nonzero JSON refusal.
 
 A gated preview reports a `source_snapshot` in JSON and TOON. Pass it to
-`--expect-source` with the same import selection and comment options to verify
+`--expect-source` with the same import selection, type, and comment options to verify
 the selected issue data, comments, and closure evidence before any tracker
 write. If the source changes or an explicitly selected issue is no longer
 available, the import exits with `github_import_source_drift`.

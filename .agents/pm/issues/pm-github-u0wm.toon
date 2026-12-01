@@ -2,13 +2,14 @@ id: pm-github-u0wm
 title: Allow gated import to replace stale mirrored content and attribute findings to its target
 description: Track the import privacy preflight and recovery plan for source-owned issue mirrors.
 type: Issue
+pm_format_version: 2
 status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-01T01:12:28.730Z"
+updated_at: "2026-12-01T02:31:49.828Z"
 author: codex-agent
-comments[10]{created_at,author,text}:
+comments[13]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -19,13 +20,16 @@ comments[10]{created_at,author,text}:
   "2026-12-01T00:44:59.039Z",codex-agent,"The original README example failed the packed-consumer regression with the missing apply command. Its replacement previews with JSON and supplies the returned source_snapshot to the native Bun apply. A changed public body now refuses with source drift before any item write; the reviewed body applies to the same item. The pinned linked-test rerun passed all 9 cases. Typecheck, test-source typecheck and lint passed. Review thread PRRT_kwDOTbN4pM69zroq is addressed by this documentation and test change. Thread PRRT_kwDOTbN4pM69zro2 asks to remove the required GitHub association; retaining the generated item ID, tag and URL preserves sync identity. Exact-head status is available at https://github.com/unbraind/pm-github/pull/325/checks."
   "2026-12-01T01:08:56.546Z",codex-agent,The Node 22 CI run reported five ownership inventory failures and four interrupted-refresh failures. The new compact match must retain the routing type for the native tracker file lookup. Updating the inventory and rerunning the named tests.
   "2026-12-01T01:12:08.368Z",codex-agent,"CI before this correction on 2375131fb657250d70c75000c00a743d074b5ef1 failed the same five inventory and four crash-recovery cases on Node 22 and 26 (https://github.com/unbraind/pm-github/actions/runs/46548150635). Node 26 reported uncovered inventory rendering and journal-inspection branches. Keeping the routing type and regenerating the checked inventory restored all nine cases. The new pinned targeted run passed 10/10 including the clean body replacement; two related documentation checks also passed. The identity-inventory check, build, typecheck, test-source typecheck and lint passed."
+  "2026-12-01T02:23:58.901Z",codex-agent,"Re-review round 1 covers three rules: verify gate inputs before any mutating path, disclose and preserve the operator-selected type and comment projection, and run default preflight against the same recovery projection as staging. The PR contains current main. Scope is limited to files already in this PR."
+  "2026-12-01T02:30:24.600Z",codex-agent,"Behavioral reverts used the previous PR head with the new regression tests. The non-Git route matrix failed because the prior replay changed the mirror and append-only history and removed the recovery plan before refusing. The default helper matrix failed the clean replacement with verdict fail. With the new implementation built in a disposable copy, reverting only the README recipe made the packed preview report Issue for a Task, failing the regression. Without the projection output the preview failed earlier on the missing type. The current recipe carries the same type and comment flags and source snapshot across preview and apply."
+  "2026-12-01T02:31:43.453Z",codex-agent,"Re-review regressions passed 12/12 through pinned pm test (filtering the two tracked files). The initial link used a two-minute default and timed out during packed setup. The rerun used a 900-second harness timeout with the same assertions. A separate named compatibility run passed 21/21 across six files, including all five inventory checks, the interrupted refresh cases, direct and command annotation recovery, and legacy TOON in a plain tracker. Build, typecheck, test-source typecheck, lint and identity inventory passed. No matching defect was confirmed outside the files already changed. The earlier Cubic suggestion to remove the GitHub tag and URL conflicts with the required sync matching contract for the generated fallback item."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[3]:
+tests[4]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -49,6 +53,16 @@ tests[3]:
       created_at: "2026-12-01T01:09:35.550Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"gated import write routes|default preflight|gated preview discloses|packed npm and Bun consumers refresh|released full-match snapshot|recovery preflight refuses|gated import replaces|preflight attributes|preflight scans unrecognized|generated clean and private\" test/import-gate.test.ts test/review-round3-identity.test.ts"
+    scope: project
+    timeout_seconds: 900
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-01T02:25:36.133Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+    updated_by: codex-agent
+    updated_at: "2026-12-01T02:29:00.222Z"
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

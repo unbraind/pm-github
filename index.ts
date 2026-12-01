@@ -2086,6 +2086,7 @@ export async function importGithubAtomic(
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
   validateGithubImportPlan(plan);
+  if (opts.gate) assertImportWriteGate({ pmRoot });
   await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
   const result = await commitGithubImportTransaction({ pmRoot, repo, entries: plan.entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit });
   await removeGithubImportPlan(pmRoot, transactionId);
@@ -2205,6 +2206,7 @@ export async function resumeGithubImport(
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const itemIds = validateGithubImportPlan(record);
   assertGithubImportReplayPreflight(pmRoot, record);
+  if (opts.gate) assertImportWriteGate({ pmRoot });
   const { commitItemMutations: commit } = await resolveAtomicSdkFunctions(opts);
   const result = await commitGithubImportTransaction({
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
@@ -3757,11 +3759,17 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
   };
 }
 
+/** Require a readable, passing gate input before any gated import writes or replays. */
+function assertImportWriteGate(input: TrackerGateInput): void {
+  const report = runCommandTrackerGate(input);
+  if (report.verdict === "fail") throw new CommandError(JSON.stringify({ ...report, error: "pm github gate: FAIL before write" }));
+}
+
 /** Use the apply plan's owned fields for both fresh and recovered privacy previews. */
 function importGatePlannedItems(planned: readonly PreparedGithubImport[], ids: ReadonlyMap<number, string>): TrackerGateInput["plannedItems"] {
   return planned.map(entry => ({
         itemId: ids.get(entry.issueNumber)!,
-        fields: { ...entry.fidelity, title: entry.preserveContent ? entry.match!.title : entry.title, description: entry.preserveContent ? entry.match!.description : entry.description, body: entry.preserveContent ? entry.match!.body : entry.body, tags: entry.tags,
+        fields: { ...entry.fidelity, type: entry.itemType, previous_type: entry.match?.type, title: entry.preserveContent ? entry.match!.title : entry.title, description: entry.preserveContent ? entry.match!.description : entry.description, body: entry.preserveContent ? entry.match!.body : entry.body, tags: entry.tags,
           assignee: entry.preserveContent ? entry.match!.assignee : entry.assignee, sprint: entry.preserveContent ? entry.match!.sprint : entry.milestone,
           comments: entry.syncAnnotations ? entry.comments.map(comment => ({
             author: comment.user?.login, text: comment.body, created_at: comment.created_at,
@@ -3795,7 +3803,7 @@ function recoveryGateItems(plan: Record<string, unknown>, ids: ReadonlyMap<numbe
 }
 
 /** Scan the rendered writes and all saved plan values before publication or replay. */
-export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries, mutations }): ImportGateReceipt {
+export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries: entries.map(recoveryEntry), mutations }): ImportGateReceipt {
   const plan = isJsonRecord(persisted) ? persisted : { payload: persisted };
   const ids = new Map<number, string>();
   if (Array.isArray(plan.itemIds)) for (const pair of plan.itemIds) {
@@ -3872,13 +3880,11 @@ export async function runImport(
   }
   const repo = repoArg;
   const recoveryRoot = sdkResolvePmRoot(process.cwd(), pmPath);
-  const recovered = await resumePendingGithubImport(recoveryRoot, repo, {}, async record => {
+  const recovered = await resumePendingGithubImport(recoveryRoot, repo, { gate: opts.gate }, async record => {
     if (opts.expectSource !== undefined) refuseSnapshotRecovery();
     if (opts.dryRun) throw new GithubImportRecoveryError("github_import_plan_pending", `Transaction ${record.transactionId} must replay its original plan before a fresh preview. Retry without --dry-run.`);
-    assertGithubImportReplayPreflight(recoveryRoot, record);
   });
   if (recovered) {
-    failClosedOnPlanDivergence(opts.gate, 0, 0, recovered.commentWriteFailures ?? 0);
     if (opts.gate) {
       const snapshot = await readGithubOwnershipSnapshot(recoveryRoot, [repo]);
       for (const [number, id] of recovered.itemIds) {
@@ -4069,10 +4075,7 @@ export async function runImport(
       const preflight = scanGithubImportPreflight(pmRoot, planned, [], { entries: planned.map(recoveryEntry), itemIds: [...itemIds], ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
       if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
     }
-    if (opts.gate) {
-      const preview = runCommandTrackerGate({ pmRoot, planOnly: opts.dryRun, plannedItems: importGatePlannedItems(planned, itemIds) });
-      if (preview.verdict === "fail") throw new CommandError(JSON.stringify({ ...preview, error: "pm github gate: FAIL before write" }));
-    }
+    if (opts.gate) assertImportWriteGate({ pmRoot, planOnly: opts.dryRun, plannedItems: importGatePlannedItems(planned, itemIds) });
     if (opts.gate) console.error(
       `pm github gate: plan verified — ${gateCompleteness!.planned} planned, ${gateCompleteness!.skipped} skipped, ` +
         `${gateIdempotency!.matched_by_provenance} matched by provenance, ${gateIdempotency!.adopted} adopted, ${gateIdempotency!.new_entries} new.`,
@@ -4098,7 +4101,14 @@ export async function runImport(
   const fidelityPlan = () => gatePlan!.map(entry => {
     const source = entry.fidelity!;
     const reason = source.github_close_reason.split(" (", 1)[0]!;
+    const preservesBody = entry.linkOnly || entry.preserveContent;
+    const plannedType = entry.match && (preservesBody || !opts.atomic) ? entry.match.type : entry.itemType;
     return { issue: entry.issueNumber, item: entry.match?.id,
+      previous_type: entry.match?.type, type: normalizeImportValue("type", plannedType, typeNames),
+      github_comments: {
+        embedded_in_body: !preservesBody && entry.body !== entry.sourceBody ? entry.comments.length : 0,
+        mirrored_as_annotations: entry.syncAnnotations ? entry.comments.length : 0,
+      },
       action: isUnchanged(entry) ? "unchanged" : entry.identity?.via === "citation" ? "adopt" : entry.linkOnly ? "link" : entry.match?.id ? "update" : "create", status: entry.status,
       ...source, github_close_reason: reason,
       created_at: entry.linkOnly || entry.preserveContent ? entry.match!.created_at : source.github_created_at,
@@ -7284,7 +7294,7 @@ const IMPORT_FLAGS = [
   { long: "--comments-mode", value_name: "body|annotations|both", description: "How to persist fetched GitHub comments: `body` (default, embed in item body), `annotations` (sync to the pm item's native comments collection), or `both`. `annotations`/`both` preserve the GitHub creation time and dedupe by GitHub comment id" },
   { long: "--atomic", description: "Commit the complete import as one workspace-writer-locked, crash-resumable transaction (pm-cli >=2026.7.20); compensate applied mutations on failure and report incomplete compensation" },
   { long: "--link-deps", description: "After import, map dependency references in issue bodies (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent; skips self- and unresolved references; ordering cycles are reported (via the SDK ordering-cycle advisory), not rejected" },
-  { long: "--gate", description: "Fail-closed privacy gate: verify plan completeness and explicit-identity idempotency before the write, then scan the proposed tracker change for credentials, personal data, and host paths after it; any finding (or unreadable scan input) fails the import so nothing is ever pushed" },
+  { long: "--gate", description: "Fail-closed privacy gate: verify plan completeness and explicit-identity idempotency before writing. Scan the tracker diff before and after each gated write for credentials, personal data, and host paths. Any finding or unreadable scan input fails the import." },
   { long: "--expect-source", value_name: "sha256", description: "Require the source_snapshot returned by a gated preview before writing items, comments or dependencies" },
   { long: "--dry-run", description: "Preview without writing" },
   { long: "--type", value_name: "type", description: "Override pm item type (default: Issue)" },
