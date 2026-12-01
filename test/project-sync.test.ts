@@ -2436,6 +2436,10 @@ test("an unreadable history directory refuses the pull instead of skipping its S
     }
     return readdir(...args);
   }) as typeof readdir;
+  /** Restore the filesystem after the guarded directory-read failure. */
+  const restoreFilesystem = () => {
+    fs.promises.readdir = readdir;
+  };
   try {
     await withMockGithub(board(cards), async () => {
       await assert.rejects(
@@ -2444,7 +2448,7 @@ test("an unreadable history directory refuses the pull instead of skipping its S
       );
     });
   } finally {
-    fs.promises.readdir = readdir;
+    restoreFilesystem();
   }
   assert.equal((await items(root))[0]?.status, "blocked",
     "no pull may run while the history guard baseline is unavailable");
