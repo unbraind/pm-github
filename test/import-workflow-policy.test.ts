@@ -86,6 +86,45 @@ test("plain import preflights the entire selection before creating a partial mir
   assert.deepEqual(authoritative(snapshot(pmRoot)), authoritative(before));
 });
 
+test("gated atomic apply refuses a policy-invalid finalization before opening a source transaction", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  const mutations = (root: string) => snapshot(root).filter(([file]) => !file!.startsWith("runtime/") && !file!.startsWith("search/"));
+  const before = mutations(pmRoot);
+  await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open"), issue(2, "closed")],
+  }), { code: "workflow_policy_refused" });
+  assert.deepEqual(mutations(pmRoot), before);
+});
+
+test("isolated schema reads handle missing settings, shared external inputs and unreadable paths", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "pm-schema-inputs-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "tracker");
+  mkdirSync(root);
+  const file = join(root, "settings.json");
+  const read = () => withIsolatedGithubTracker(root, async copy => {
+    const path = join(copy, "settings.json");
+    return readdirSync(copy).includes("settings.json") ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  });
+  assert.equal(await read(), undefined);
+  writeFileSync(file, "{}");
+  assert.deepEqual(await read(), {});
+  const external = join(directory, "external.json");
+  writeFileSync(external, "{}");
+  const files = { fields: external, types: external, absent: null, blank: "  " };
+  writeFileSync(file, JSON.stringify({ schema: { files } }));
+  const copied = (await read()).schema.files;
+  assert.equal(copied.fields, copied.types);
+  assert.notEqual(copied.fields, external);
+  assert.equal(copied.absent, null);
+  assert.equal(copied.blank, "  ");
+  writeFileSync(file, JSON.stringify({ schema: { files: { fields: join(external, "child") } } }));
+  await assert.rejects(read(), { code: "ENOTDIR" });
+  rmSync(file);
+  mkdirSync(file);
+  await assert.rejects(withIsolatedGithubTracker(root, async () => undefined), { code: "EISDIR" });
+});
+
 test("ordinary preflight preserves a recoverable per-issue skip and still applies the valid update", async t => {
   const { pmRoot } = await tracker(t, ["close"]);
   const existing = issue(1, "open");
