@@ -21,11 +21,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { init, create, get, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { init, create, get, mutateItem, readSettings, normalizeItemId } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
   CommandError,
+  deriveAtomicItemId,
+  importGithubAtomic,
+  scanGithubImportPreflight,
   parseImportOptions,
   runImport,
   verifyImportPlanCompleteness,
@@ -37,6 +40,7 @@ import extension, {
   type PmItem,
   type PreparedGithubImport,
 } from "../index.ts";
+import { createImportMirror } from "./helpers/import-mirror.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { jsonResponse, withMockGithub, type MockGithubHandler } from "./helpers/mock-github-server.ts";
 
@@ -268,6 +272,85 @@ test("pm-web 218 public regex and deep GitHub URLs pass gated import in a real t
   }
 });
 
+test("gated import replaces a committed stale mirror body with clean source", async () => {
+  const { root, base, git } = initSyncRepo();
+  const incoming = issue(44, "Updated mirror", "Public replacement");
+  const stale = "/" + "tmp/obsolete-fixture";
+  try {
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44",
+      body: stale, expectedResult: stale }, { pmRoot: path.join(root, ".agents/pm") });
+    assert.equal(git(["add", ".agents/pm"]).status, 0);
+    assert.equal(git(["commit", "-m", "Earlier mirror"]).status, 0);
+    const historyFile = path.join(root, ".agents/pm/history", `${item.id}.jsonl`);
+    const oldHistory = fs.readFileSync(historyFile, "utf8");
+    const options = { atomic: true, gate: true };
+    const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
+    const preview = await runImport("acme/widgets", root, parseImportOptions({ ...options, dryRun: true }), source);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+    assert.equal(git(["status", "--porcelain", "--", ".agents/pm"]).stdout, "");
+    let stages = 0;
+    const applied = await runImport("acme/widgets", root, parseImportOptions(options), {
+      ...source, commitAtomic: (tracker, repo, entries) => importGithubAtomic(tracker, repo, entries, {
+        gate: true, onPlanStaged: ({ staged }) => {
+          const saved = fs.readFileSync(staged, "utf8");
+          assert.ok(!saved.includes(stale));
+          assert.equal(JSON.parse(saved).entries[0].match.id, item.id);
+          stages++;
+        },
+      }),
+    });
+    assert.equal(stages, 1);
+    assert.equal(Reflect.get(applied, "updated"), 1);
+    assert.equal(Reflect.get(applied, "gate").verdict, "pass");
+    const stored = await get(item.id, {}, { pmRoot: path.join(root, ".agents/pm") });
+    assert.equal(stored.item.body, incoming.body);
+    assert.equal(stored.item.expected_result, stale, "local acceptance fields remain locally owned");
+    assert.ok(fs.readFileSync(historyFile, "utf8").startsWith(oldHistory));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("preflight attributes each saved entry, dependency input and mutation across a reordered batch", () => {
+  const first = planEntry(44, [], { id: "local-mirror" });
+  const second = planEntry(12, []);
+  const ids = [[44, "local-mirror"], [12, "planned-create"]];
+  const unsafe = "/" + "tmp/fixture";
+  const pmRoot = fixtureGlobalRoot;
+  for (const [left, right] of [[first, second], [second, first]]) {
+    const plan = { entries: [{ ...left, sourceBody: unsafe }, right], itemIds: ids,
+      dependencyIssues: [{ number: right.issueNumber, body: unsafe }],
+      mutations: [{ op: "update", id: "other-target", options: { description: unsafe } }] };
+    const receipt = scanGithubImportPreflight(pmRoot, [first, second], [], plan);
+    const findings = receipt.diagnostic?.findings.map(hit => [hit.item_id, hit.field]).sort();
+    assert.deepEqual(findings, [
+      [left === first ? "local-mirror" : "planned-create", "sourceBody"],
+      [right === first ? "local-mirror" : "planned-create", "body"],
+      ["other-target", "description"],
+    ].sort());
+    assert.ok(!JSON.stringify(receipt).includes(unsafe));
+  }
+});
+
+test("preflight scans unrecognized plan metadata and dependency-only sources", () => {
+  const marker = "/" + "tmp/fixture";
+  const entry = planEntry(2, []);
+  const pmRoot = fixtureGlobalRoot;
+  const url = "https://github.com/acme/widgets/issues/70";
+  const mutations = [{ op: "update" as const, id: "local-target", options: { body: marker } }];
+  for (const payload of [marker, { entries: [null, { opaque: marker }], itemIds: [null, [false, 0], [1, null]],
+    extra: { custom: marker }, dependencyIssues: [{ number: 70, html_url: url, body: marker }] }]) {
+    const report = scanGithubImportPreflight(pmRoot, [entry], mutations, payload);
+    assert.equal(report.verdict, "fail");
+    const findings = report.diagnostic!.findings;
+    assert.ok(findings.some(hit => hit.item_id === "local-target" && hit.field === "body"));
+    if (typeof payload === "string") assert.ok(findings.some(hit => hit.field === "payload"));
+    else {
+      assert.ok(findings.some(hit => hit.field === "custom"));
+      assert.ok(findings.some(hit => hit.field === "opaque"));
+      assert.ok(findings.some(hit => hit.item_id === url && hit.field === "body"));
+    }
+  }
+});
+
 test("gated host path refusals identify the imported field and redact match evidence", async () => {
   for (const field of ["title", "body", "comments", "labels"] as const) {
     const { root, base, git } = initSyncRepo();
@@ -287,7 +370,8 @@ test("gated host path refusals identify the imported field and redact match evid
           const expectedField = field === "labels" ? "tags" : field === "comments" ? "body" : field;
           const finding = report.findings.find(hit => hit.rule === "absolute-host-path" && hit.field === expectedField);
           assert.ok(finding, error.message);
-          assert.equal(finding.item_id, "github-issue-219");
+          assert.equal(finding.item_id, deriveAtomicItemId("acme/widgets", 219, "test-", normalizeItemId));
+          assert.ok(report.findings.every(hit => hit.item_id === finding.item_id));
           assert.equal(finding.excerpt, "/h***/…");
           assert.ok(finding.match_offset >= 0);
           assert.ok(!error.message.includes(leak));
@@ -1642,6 +1726,44 @@ workflowTest("a no-op import discards a newly generated changelog absent from HE
   assert.equal(run.reviewActions, undefined);
   assert.deepEqual(run.refs, ["refs/heads/main"]);
   assert.equal(run.published, false);
+});
+
+test("packed npm and Bun consumers refresh a stale mirror and report its real ID", async () => {
+  const { root, base, git } = initSyncRepo();
+  try {
+    const env = await prepareWorkflowFixture(root, base);
+    const tracker = path.join(root, ".agents/pm");
+    const unsafe = "/" + "tmp/fixture-stale";
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44", body: unsafe }, { pmRoot: tracker });
+    assert.equal(git(["add", ".agents/pm"]).status, 0);
+    assert.equal(git(["commit", "-m", "Earlier source body"]).status, 0);
+    const incoming = issue(44, "Updated mirror", "Public replacement");
+    const handle = githubHandler([incoming]);
+    await withMockGithub((req, res, body, baseUrl) => req.url === "/repos/acme/widgets/issues/44"
+      ? jsonResponse(res, 200, incoming) : handle(req, res, body, baseUrl), async server => {
+      const fixture = { ...env, PM_GITHUB_API_BASE: server.baseUrl };
+      const selection = ["acme/widgets", "--issue", "44", "--atomic", "--gate"];
+      const clients = [
+        { cmd: "npx", argv: ["--no-install", "pm", "gh-issues", "import", ...selection, "--json"] },
+        { cmd: "bun", argv: ["--bun", fs.realpathSync(PM_BIN), "github", "import", ...selection] },
+      ];
+      for (const [i, client] of clients.entries()) {
+        const run = await boundedCli(client.cmd, [...client.argv, ...(i === 0 ? ["--dry-run"] : [])], root, fixture);
+        assert.equal(run.code, 0, run.stderr);
+        if (i === 0) assert.equal(JSON.parse(run.stdout).wouldUpdate, 1);
+        else assert.match(run.stdout, /^updated: 1$/m);
+      }
+      assert.equal((await get(item.id, {}, { pmRoot: tracker })).item.body, incoming.body);
+      incoming.body = unsafe;
+      for (const client of clients) {
+        const refusal = await boundedCli(client.cmd, [...client.argv, "--dry-run"], root, fixture);
+        assert.equal(refusal.code, 1, refusal.stderr);
+        assert.ok(refusal.stderr.includes(item.id));
+        assert.ok(refusal.stderr.includes("absolute-host-path"));
+        assert.ok(!refusal.stderr.includes("github-recovery-plan") && !refusal.stderr.includes(unsafe));
+      }
+    });
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 workflowTest("packed installed CLI repeats a completed gated import under native Bun within 45 seconds", { timeout: testTime(180_000) }, async () => {

@@ -1,4 +1,4 @@
-import { seedExistingItem } from "./helpers/import-mirror.ts";
+import { createImportMirror, seedExistingItem } from "./helpers/import-mirror.ts";
 /** Round-three regressions use real SDK trackers; only GitHub transport is supplied. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { join, delimiter, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { init, create, get, comments, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { runImport, parseImportOptions, importGithubAtomic, readGithubImportPlan, listUnfinishedGithubImports, planSync, buildExportPlan, parseBlockerReferences, exploreGithubIdentities, prepareGithubImport, scanGithubImportPreflight, type GhIssue } from "../index.ts";
+import { githubOwnedIdentityKeys } from "../import-ownership.ts";
 import { importIdentityKeys, legacyGithubIdentityConflict } from "../import-fidelity.ts";
 import { normalizeGithubRepository, parseGithubIssueUrl, parseGithubUrl } from "../github-url.ts";
 import { selectRefreshTargets, runRefresh } from "../refresh.ts";
@@ -125,9 +126,63 @@ for (const mode of ["failed", "missing", "forged"] as const) test(`recovery pref
   catch (caught) { error = caught; }
   assert.ok(JSON.stringify(snapshot(root)) === JSON.stringify(before), "Recovery changed tracker files or history before privacy approval");
   assert.equal((error as { code?: string } | undefined)?.code, "github_import_preflight_failed");
+  if (mode === "forged") {
+    assert.ok(error instanceof Error);
+    const report = JSON.parse(error.message) as { findings: { item_id: string; field: string }[] };
+    assert.deepEqual([...new Set(report.findings.map(hit => hit.item_id))], [plan.itemIds![0]![1]]);
+    assert.ok(report.findings.every(hit => hit.field === "body"));
+    assert.ok(!error.message.includes(unsafe.body));
+  }
   assert.doesNotMatch(String(error), /no item was written/i);
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 0);
 }, true));
+
+test("atomic preview and apply agree for generated clean and private mirror replacements", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: `gh:${repo}#7`,
+    body: "/" + "tmp/older-body" }, { pmRoot: root });
+  let seed = 253;
+  for (let i = 0; i < 6; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const unsafe = (seed & 1) === 0;
+    const body = `Source ${seed.toString(36)}` + (unsafe ? " /" + "tmp/generated" : "");
+    const source = { resolveToken: () => undefined, fetchIssues: async () => [{ ...issue(repo), body }], fetchIssueTimeline: async () => [] };
+    const before = (await get(item.id, {}, { pmRoot: root })).item_hash;
+    for (const dryRun of [true, false]) {
+      const run = () => runImport(repo, root, parseImportOptions({ atomic: true, dryRun }), source);
+      if (unsafe) await assert.rejects(run, { code: "github_import_preflight_failed" });
+      else await run();
+      const stored = await get(item.id, {}, { pmRoot: root });
+      if (dryRun || unsafe) assert.equal(stored.item_hash, before);
+      else assert.equal(stored.item.body, body);
+    }
+  }
+}));
+
+test("a released full-match snapshot can replay a clean replacement in a non-git tracker", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const source = issue(repo);
+  const stale = "/" + "tmp/older-mirror";
+  const { item } = await createImportMirror({ title: "Older title", type: "Issue", tags: `gh:${repo}#7`, body: stale }, { pmRoot: root });
+  const match = (await get(item.id, {}, { pmRoot: root })).item;
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({}), undefined, match, undefined,
+    { items: [match], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(importGithubAtomic(root, repo, [entry], { onTransition: context => {
+    if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Retain before writing");
+  } }), /interrupted/);
+  const [pending] = await listUnfinishedGithubImports(root);
+  const plan = (await readGithubImportPlan(root, pending!.transactionId))!;
+  assert.ok(!JSON.stringify(plan).includes(stale));
+  assert.deepEqual(githubOwnedIdentityKeys(plan.entries[0]!.match!), [`${repo}#7`]);
+  // Released plans saved the complete matched item.
+  plan.entries[0]!.match = match;
+  writeFileSync(join(root, "transactions/pm-github", `${pending!.transactionId}.json`), JSON.stringify(plan));
+  const result = await runImport(repo, root, parseImportOptions({ atomic: true }), {
+    fetchIssues: async () => { throw new Error("Recovery must use the recorded clean source"); },
+  });
+  assert.equal(Reflect.get(result, "replayedOriginalPlan"), true);
+  assert.equal((await get(item.id, {}, { pmRoot: root })).item.body, source.body);
+}));
 
 test("passing saved preflight permits exact replay without git", async () => tracker(async root => {
   const entry = (await prepareGithubImport(issue(), "fixture/issues", parseImportOptions({ atomic: true }), undefined, undefined, undefined,

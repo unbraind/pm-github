@@ -2009,6 +2009,16 @@ export function githubImportTarget(repo: string, entry: PreparedGithubImport, id
   };
 }
 
+/** Keep the matched mirror facts replay uses without copying its previous document into a new plan. */
+function recoveryEntry(entry: PreparedGithubImport): PreparedGithubImport {
+  if (!entry.match || entry.linkOnly || entry.preserveContent) return entry;
+  // Retain the original normalized claim in a form understood by released readers.
+  // The write guard still checks the live item and its creation provenance.
+  const [owner] = githubOwnedIdentityKeys(entry.match);
+  return { ...entry, match: { id: entry.match.id, closed_at: entry.match.closed_at,
+    ...(owner ? { external_ref: `gh:${owner}` } : {}) } };
+}
+
 /** Commit a complete issue-import batch under one crash-resumable transaction. */
 export async function importGithubAtomic(
   pmRoot: string,
@@ -2070,14 +2080,14 @@ export async function importGithubAtomic(
   const transactionId = deriveAtomicTransactionId(repo, entries, mutations, await importContextVersions(pmRoot, entries, workspace.statuses));
   // Save all producer modes, before any SDK mutation, with their original targets.
   if (opts.updateOnly || sdkOwnsFinalization) for (const entry of entries) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
-  const payload = { transactionId, repo: repo.toLowerCase(), entries, mutations, updateOnly: Boolean(opts.updateOnly),
+  const payload = { transactionId, repo: repo.toLowerCase(), entries: entries.map(recoveryEntry), mutations, updateOnly: Boolean(opts.updateOnly),
     ...(sdkOwnsFinalization ? { finalization: "transaction" as const } : {}), ...(opts.linkDeps ? { linkDeps: true, dependencyIssues: opts.dependencyIssues } : {}), itemIds: [...itemIds] };
   const preflight = scanGithubImportPreflight(pmRoot, entries, mutations, payload);
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
   validateGithubImportPlan(plan);
   await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
-  const result = await commitGithubImportTransaction({ pmRoot, repo, entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit });
+  const result = await commitGithubImportTransaction({ pmRoot, repo, entries: plan.entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit });
   await removeGithubImportPlan(pmRoot, transactionId);
   failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
   return result;
@@ -3748,9 +3758,9 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
 }
 
 /** Use the apply plan's owned fields for both fresh and recovered privacy previews. */
-function importGatePlannedItems(planned: readonly PreparedGithubImport[]): TrackerGateInput["plannedItems"] {
+function importGatePlannedItems(planned: readonly PreparedGithubImport[], ids: ReadonlyMap<number, string>): TrackerGateInput["plannedItems"] {
   return planned.map(entry => ({
-        itemId: entry.match?.id ?? `github-issue-${entry.issueNumber}`,
+        itemId: ids.get(entry.issueNumber)!,
         fields: { ...entry.fidelity, title: entry.preserveContent ? entry.match!.title : entry.title, description: entry.preserveContent ? entry.match!.description : entry.description, body: entry.preserveContent ? entry.match!.body : entry.body, tags: entry.tags,
           assignee: entry.preserveContent ? entry.match!.assignee : entry.assignee, sprint: entry.preserveContent ? entry.match!.sprint : entry.milestone,
           comments: entry.syncAnnotations ? entry.comments.map(comment => ({
@@ -3759,13 +3769,49 @@ function importGatePlannedItems(planned: readonly PreparedGithubImport[]): Track
       }));
 }
 
-/** Scan both the content projection and exact SDK write payload with the shared privacy gate. */
+/** Partition saved JSON by target without dropping unfamiliar fields from the privacy scan. */
+function recoveryGateItems(plan: Record<string, unknown>, ids: ReadonlyMap<number, string>) {
+  const items: { itemId: string; fields: Record<string, unknown> }[] = [];
+  const envelope: Record<string, unknown> = Object.create(null);
+  for (const [field, value] of Object.entries(plan)) {
+    if (!Array.isArray(value) || !["entries", "dependencyIssues", "mutations", "itemIds"].includes(field)) {
+      envelope[field] = value;
+      continue;
+    }
+    for (const row of value as unknown[]) {
+      let id: unknown;
+      if (field === "itemIds" && Array.isArray(row)) id = row[1];
+      if (isJsonRecord(row)) {
+        const number = field === "dependencyIssues" ? row.number : row.issueNumber;
+        id = field === "mutations" ? row.id : typeof number === "number" ? ids.get(number) : undefined;
+        // A dependency source can fall outside the transaction's item targets.
+        if (!id && field === "dependencyIssues") id = row.html_url;
+      }
+      items.push({ itemId: typeof id === "string" ? id : "", fields: { [field]: row } });
+    }
+  }
+  items.push({ itemId: "", fields: envelope });
+  return items;
+}
+
+/** Scan the rendered writes and all saved plan values before publication or replay. */
 export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries, mutations }): ImportGateReceipt {
-  const report = runCommandTrackerGate({ pmRoot, planOnly: true, plannedItems: [
-    ...importGatePlannedItems(entries)!,
-    { itemId: "github-recovery-plan", fields: { recovery_plan: persisted } },
-    ...mutations.map(mutation => ({ itemId: mutation.id, fields: mutation.op === "create" || mutation.op === "update" ? mutation.options : { ...mutation } })),
-  ] });
+  const plan = isJsonRecord(persisted) ? persisted : { payload: persisted };
+  const ids = new Map<number, string>();
+  if (Array.isArray(plan.itemIds)) for (const pair of plan.itemIds) {
+    if (Array.isArray(pair) && typeof pair[0] === "number" && typeof pair[1] === "string") ids.set(pair[0], pair[1]);
+  }
+  for (const entry of entries) if (!ids.has(entry.issueNumber)) {
+    ids.set(entry.issueNumber, entry.match?.id ?? entry.fidelity?.github_url ?? `#${entry.issueNumber}`);
+  }
+  const plannedItems = [
+    ...importGatePlannedItems(entries, ids)!,
+    ...recoveryGateItems(plan, ids),
+  ];
+  if (plan.mutations !== mutations) {
+    for (const mutation of mutations) plannedItems.push({ itemId: mutation.id, fields: { mutation } });
+  }
+  const report = runCommandTrackerGate({ pmRoot, planOnly: true, plannedItems });
   return { verdict: report.verdict, scanned_files: report.scanned_files, findings: report.findings.length, allowlisted: report.allowlisted, ...(report.findings.length ? { diagnostic: report } : {}) };
 }
 
@@ -3780,8 +3826,8 @@ function githubImportPreflightRefusal(preflight: ImportGateReceipt): GithubImpor
 /** A saved passing verdict and a fresh passing scan are both required before any replay mutation. */
 export function assertGithubImportReplayPreflight(pmRoot: string, record: GithubImportPlanRecord): void {
   if (record.preflight?.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} has a failed or missing saved privacy preflight. Review the original plan and establish a passing preflight before explicit recovery.`);
-  const current = scanGithubImportPreflight(pmRoot, record.entries, record.mutations, record);
-  if (current.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} failed its replay privacy preflight. Recovery stopped.`);
+  const current = scanGithubImportPreflight(pmRoot, record.entries, record.mutations, { ...record, entries: record.entries.map(recoveryEntry) });
+  if (current.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...current.diagnostic, error: `Transaction ${record.transactionId} failed its replay privacy preflight. Recovery stopped.` }));
 }
 
 /** Use one typed refusal for unavailable or changed evidence in a snapshot-bound import. */
@@ -4002,9 +4048,11 @@ export async function runImport(
     }
     sourceFields = sourceReceipt(planned);
     const ownership = planned.length ? await readGithubOwnershipSnapshot(pmRoot, [repo]) : buildGithubOwnershipIndex([], [repo]);
+    const itemIds = new Map<number, string>();
     for (const entry of planned) {
-      const target = githubImportTarget(repo, entry,
-        entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId), !entry.match?.id);
+      const id = entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId);
+      itemIds.set(entry.issueNumber, id);
+      const target = githubImportTarget(repo, entry, id, !entry.match?.id);
       await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target, ownership));
       if (!entry.match?.id) assertGithubImportOwner({ id: target.id, author: "pm-github", description: entry.description, tags: importTagValues(entry) }, target);
     }
@@ -4018,11 +4066,11 @@ export async function runImport(
     gatePlanByNumber = new Map(planned.map((entry) => [entry.issueNumber, entry]));
     skipped = skippedNumbers.length;
     if (opts.atomic) {
-      const preflight = scanGithubImportPreflight(pmRoot, planned, [], { entries: planned, ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
+      const preflight = scanGithubImportPreflight(pmRoot, planned, [], { entries: planned.map(recoveryEntry), itemIds: [...itemIds], ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
       if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
     }
     if (opts.gate) {
-      const preview = runCommandTrackerGate({ pmRoot, planOnly: opts.dryRun, plannedItems: importGatePlannedItems(planned) });
+      const preview = runCommandTrackerGate({ pmRoot, planOnly: opts.dryRun, plannedItems: importGatePlannedItems(planned, itemIds) });
       if (preview.verdict === "fail") throw new CommandError(JSON.stringify({ ...preview, error: "pm github gate: FAIL before write" }));
     }
     if (opts.gate) console.error(
