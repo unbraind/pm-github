@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-01T08:46:57.354Z"
+updated_at: "2026-12-01T08:55:09.903Z"
 author: pm-github
-comments[36]{created_at,author,text}:
+comments[37]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -45,6 +45,7 @@ comments[36]{created_at,author,text}:
   "2026-12-01T08:35:23.044Z",codex-agent,The new review receipt replay reproduced a separate counter error on the pushed round four head. A later dependent hook canceled an already fulfilled row. The persisted Status was canceled while the receipt reported two pulled and zero failed. I am preparing a guarded confirmation of the fulfilled row and checking the other two review notes within the CI window.
   "2026-12-01T08:46:46.776Z",codex-agent,"The later review candidate confirms fulfilled rows under the native item lock against the current document, ownership and protected history. Native cancellation, a Status cycle, deletion and a card move now fail their receipts. The unchanged row still counts once. Restoring the shortcut reported six pulled and zero failed instead of two and four. Restoring cleanup propagation replaced a real SDK receipt with the cleanup error. Restoring the old README wording failed the terminal Status requirement test. All three isolated reverts failed their intended tests."
   "2026-12-01T08:46:51.107Z",codex-agent,"The local later-review candidate passed 22 cases each in the two pinned linked commands and 101 cases in four related files. Typecheck, both builds, lint, docstrings, duplication and identity inventory passed. This candidate stays local at the round four cutoff because the broader 18-file gate has been completed on e965a0d and the remaining related files have not been rerun on the candidate."
+  "2026-12-01T08:55:09.903Z",codex-agent,"Exact-head CI certified e965a0d before the cutoff. Node 22 and 26 each passed 2345 cases with zero failures or skips. The npm release gate reached exact 100 percent in all four coverage metrics across 38 modules and the production audit found zero vulnerabilities. Bun smoke passed 11 tests. CodeQL passed. Run https://github.com/unbraind/pm-github/actions/runs/46606999347 and CodeQL https://github.com/unbraind/pm-github/actions/runs/46606999252. The PR references issue 320 while the later receipt and cleanup candidate remains local pending the rest of its related gate."
 files[4]{path,scope}:
   import-ownership.ts,project
   index.ts,project
