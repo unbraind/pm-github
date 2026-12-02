@@ -1,6 +1,6 @@
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
-import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
+import { assertGithubBoardOwners, buildGithubOwnershipIndex, reportGithubBoardCleanup, warnGithubOwnershipScope, withGithubItemConsistency, withGithubOwnershipLock, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
 import { canonicalGithubStatus, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
@@ -62,12 +62,15 @@ import https from "node:https";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import { spawnSync } from "node:child_process";
 import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
-
+import type { GithubBoardMutationEffects } from "./import-ownership.ts";
 import {
   PmClient, createPmCliExpectedError,
+  acquireLockLease, runActiveOnWriteHooks,
   comments as pmCommentsFn,
   commitItemMutations as sdkCommitItemMutations,
   isExternalDependencyReference,
@@ -87,6 +90,7 @@ import {
   type CommitItemMutationsResult,
   type ItemDocument,
   type ItemMetadata,
+  type PmSettings,
   type PmClientOptions, type PmCliExpectedError,
 } from "@unbrained/pm-cli/sdk";
 import { collectNewOrderingCycleWarnings as sdkCollectNewOrderingCycleWarnings } from "@unbrained/pm-cli/sdk/graph";
@@ -7023,23 +7027,333 @@ export function buildPullEntryArgs(entry: PullPlanEntryLike, pmRoot: string, sta
   ];
 }
 
+/** Enumerate native history streams, including a workspace that hasn't created its history directory yet. @internal */
+export function projectPullHistoryIds(directory: string): string[] {
+  try {
+    return fs.readdirSync(directory).filter(name => name.endsWith(".jsonl")).map(name => path.basename(name, ".jsonl"));
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Snapshot native stream identity and cursor for the full potential write set of a pull. */
+function projectPullHistoryBaselines(pmRoot: string): Map<string, fs.BigIntStats | null> {
+  return new Map(projectPullHistoryIds(path.join(pmRoot, "history")).map(id => [id, projectPullHistoryRevision(pmRoot, id)]));
+}
+
+/** Read the generation and cursor while planning or acknowledging a committed native write. */
+function projectPullHistoryRevision(pmRoot: string, id: string): fs.BigIntStats | null {
+  return fs.statSync(sdkGetHistoryPath(pmRoot, id), { bigint: true, throwIfNoEntry: false }) ?? null;
+}
+
+/** Use creation time only when it can be distinguished from the platform's fallbacks. */
+function historyBirthtime(stat: fs.BigIntStats): bigint | undefined {
+  return stat.birthtimeNs === stat.ctimeNs || stat.birthtimeNs === 0n ? undefined : stat.birthtimeNs;
+}
+
+/** Check the locked stream for edits to protected fields or an invalidated stream cursor. @internal */
+export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | null, fields: readonly string[] = ["status"]): boolean {
+  const current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!current) return baseline !== null;
+  const start = baseline?.size ?? 0n;
+  if (baseline !== null) {
+    // The SDK compacts and repairs by atomically replacing the stream. Its new
+    // length can be smaller, equal, or larger than the planning position.
+    const beforeBirth = historyBirthtime(baseline);
+    const afterBirth = historyBirthtime(current);
+    if (current.dev !== baseline.dev || current.ino !== baseline.ino || current.size < start ||
+        (beforeBirth !== undefined && afterBirth !== undefined && beforeBirth !== afterBirth)) return true;
+    if (current.size === start) return current.ctimeNs !== baseline.ctimeNs || current.mtimeNs !== baseline.mtimeNs;
+  }
+  if (current.size === 0n) return false;
+
+  const fd = fs.openSync(file, "r");
+  try {
+    const appended = Buffer.alloc(Number(current.size - start));
+    if (fs.readSync(fd, appended, 0, appended.length, Number(start)) !== appended.length) return true;
+    return appended.toString("utf8").trimEnd().split("\n").some(line => {
+      const event = z.object({ patch: z.array(z.object({ path: z.string() })) }).parse(JSON.parse(line));
+      return event.patch.some(({ path }) => path === "" || path === "/metadata" ||
+        fields.some(field => path === `/metadata/${field}` || path.startsWith(`/metadata/${field}/`)));
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+interface ProjectPullSnapshot {
+  item: PmItem;
+  history: fs.BigIntStats | null;
+  row?: PullPlanEntryLike;
+  fulfilled: boolean;
+}
+
+interface ProjectPullRun {
+  snapshots: ReadonlyMap<string, ProjectPullSnapshot>;
+  plannedItems: readonly PmItem[];
+  settings: PmSettings;
+  boardStatusRefusal(current: PmItem, nextStatus: string, peers: ItemMetadata[]): string | undefined;
+}
+
+const STALE_PULL_STATUS = "Tracker Status changed after planning. Build a fresh Projects sync plan.";
+
+/** Normalize relationship spelling used by native blocker records, including legacy separators. */
+function projectPullDependencyKind(kind: string): string {
+  return kind.trim().toLowerCase().replaceAll("-", "_");
+}
+
+/** Report whether a dependency edge names a cross-workspace target instead of this tracker. */
+function projectPullForeignSource(edge: NonNullable<ItemMetadata["dependencies"]>[number]): boolean {
+  const source = edge.source_kind?.trim().toLowerCase();
+  return source === "global" || source === "external";
+}
+
+/** Resolve the native lock IDs for all declared and incoming blockers and require terminal Status. @internal */
+export function projectPullTerminalPrerequisites(item: ItemMetadata, peers: readonly ItemMetadata[],
+  plannedItems: readonly PmItem[], statuses?: GithubStatusRegistry,
+): string[] {
+  const blockers = new Set<string>();
+  const external = new Set<string>();
+  if (item.blocked_by) blockers.add(item.blocked_by.trim().toLowerCase());
+  for (const edge of item.dependencies ?? []) {
+    const kind = projectPullDependencyKind(edge.kind);
+    if (!["blocked_by", "depends_on"].includes(kind)) continue;
+    const id = edge.id.trim().toLowerCase();
+    blockers.add(id);
+    if (projectPullForeignSource(edge)) external.add(id);
+  }
+  // Use both snapshots for reverse declarations. A missing former blocker
+  // cannot authorize dropping a prerequisite, and a new edge can block now.
+  // Foreign-scoped rows name a cross-workspace target, so an id that merely
+  // matches this item does not make the declaring peer a local prerequisite.
+  const id = item.id.trim().toLowerCase();
+  for (const peer of [...plannedItems, ...peers]) {
+    const edges = (peer.dependencies as ItemMetadata["dependencies"]) ?? [];
+    if (edges.some(edge => projectPullDependencyKind(edge.kind) === "blocks" && edge.id.trim().toLowerCase() === id
+      && !projectPullForeignSource(edge))) {
+      blockers.add(peer.id!.trim().toLowerCase());
+    }
+  }
+  const current = new Map(peers.map(peer => [peer.id.trim().toLowerCase(), peer]));
+  blockers.delete("");
+  blockers.delete("no-active-blocker");
+  return [...blockers].sort().map(blocker => {
+    const peer = current.get(blocker);
+    if (!peer || external.has(blocker) || !githubStatusIsTerminal(canonicalGithubStatus(peer.status, statuses), statuses)) {
+      throw new CommandError(`Automatic unblocking requires a current terminal Status for prerequisite ${blocker}.`);
+    }
+    return peer.id;
+  });
+}
+
+/** Run missing-stream initialization and its native write notification before acquiring prerequisite locks. */
+async function prepareProjectDependentHistory(pmRoot: string, id: string, settings: PmSettings): Promise<void> {
+  const file = sdkGetHistoryPath(pmRoot, id);
+  if (fs.existsSync(file) || settings.history.missing_stream === "strict_error") return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.closeSync(fs.openSync(file, "wx"));
+  await runActiveOnWriteHooks({ path: file, scope: "project", op: "update:history:auto_create" });
+}
+
+/** Fence each native dependent transition and acknowledge only writes committed by this SDK invocation. */
+function projectPullEffects(pmRoot: string, statuses: GithubStatusRegistry | undefined,
+  run: ProjectPullRun, approved: Set<string>,
+): GithubBoardMutationEffects {
+  const operation = new AbortController();
+  let releaseCurrent: { path: string; cleanup: () => Promise<void> } | undefined;
+  /** Release the graph sources once the dependent is published, or when its attempt fails. */
+  const release = async () => {
+    const current = releaseCurrent;
+    releaseCurrent = undefined;
+    await current?.cleanup();
+  };
+  return {
+    async related(context) {
+      await release();
+      operation.signal.throwIfAborted();
+      const before = context.before!.metadata;
+      const after = context.after!.metadata;
+      const id = before.id;
+      const snapshot = run.snapshots.get(id);
+      const fields = context.changed_fields;
+      if (!snapshot || canonicalGithubStatus(before.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses) ||
+          fields.some(field => field !== "status" && !isDeepStrictEqual((before as PmItem)[field], snapshot.item[field])) ||
+          projectStatusEditedSince(sdkGetHistoryPath(pmRoot, id), snapshot.history, fields)) {
+        throw new CommandError("Tracker Status or unblock fields changed after planning. Build a fresh Projects sync plan.");
+      }
+      if (snapshot.fulfilled && canonicalGithubStatus(after.status, statuses) !== canonicalGithubStatus(snapshot.item.status, statuses)) {
+        throw new CommandError("Automatic unblocking would undo a Status already pulled from the board.");
+      }
+      const row = snapshot.row;
+      /** Check the live board binding and all prerequisites using the same peer snapshot. */
+      const validate = (peers: ItemMetadata[]) => {
+        if (!row) {
+          const refusal = run.boardStatusRefusal({ ...before, body: context.before!.body }, after.status, peers);
+          if (refusal) throw new CommandError(refusal);
+        }
+        return projectPullTerminalPrerequisites(before, peers, run.plannedItems, statuses);
+      };
+      const attempt = new AbortController();
+      const releases: Array<() => Promise<void>> = [];
+      let acquiring: Promise<void>[] = [];
+      let finishPublication!: () => void;
+      const publication = new Promise<void>(resolve => { finishPublication = resolve; });
+      /** Prevent a delayed SDK guard from retaining locks after its attempt ends. */
+      const cleanup = async () => {
+        attempt.abort();
+        finishPublication();
+        await Promise.allSettled(acquiring);
+        await Promise.all(releases.splice(0).map(unlock => reportGithubBoardCleanup(unlock)));
+      };
+      /** Hold one native source fence until the dependent write finishes. */
+      const lockSource = async (source: string) => {
+        const lease = await acquireLockLease(pmRoot, source, run.settings.locks.ttl_seconds,
+          "pm-github:pull-graph", false, false, 0, { maxWaitMs: 0 });
+        let markEntered!: () => void;
+        const entered = new Promise<void>(resolve => { markEntered = resolve; });
+        const fenced = lease.fence(() => {
+          markEntered();
+          return publication;
+        });
+        releases.push(async () => {
+          await reportGithubBoardCleanup(() => fenced);
+          await lease.release();
+        });
+        await Promise.race([entered, fenced]);
+      };
+      /** Finish each acquisition group even if a member fails, so cleanup can release every lease. */
+      const lockSources = async (sources: readonly string[]) => {
+        acquiring = sources.map(lockSource);
+        const results = await Promise.allSettled(acquiring);
+        attempt.signal.throwIfAborted();
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      };
+      releaseCurrent = { path: path.resolve(pmRoot, "locks", id + ".lock"), cleanup };
+      try {
+        const observed = await context.sdk.list();
+        const prerequisites = new Set(validate(observed));
+        const sources = [...new Set(observed.map(peer => peer.id))].filter(source => source !== id).sort();
+        const covered = new Set([id, ...sources]);
+        attempt.signal.throwIfAborted();
+        await prepareProjectDependentHistory(pmRoot, id, run.settings);
+        // Every existing peer can add an incoming edge, even if it is terminal
+        // now. The dependent already has its native lock. Refuse contention
+        // without waiting for a peer that may itself need the dependent.
+        attempt.signal.throwIfAborted();
+        for (const prerequisite of prerequisites) await lockSources([prerequisite]);
+        const prospective = sources.filter(source => !prerequisites.has(source));
+        const groupSize = 16;
+        for (let offset = 0; offset < prospective.length; offset += groupSize) {
+          await lockSources(prospective.slice(offset, offset + groupSize));
+        }
+        const peers = await context.sdk.list();
+        attempt.signal.throwIfAborted();
+        if (peers.some(peer => !covered.has(peer.id))) {
+          throw new CommandError("Tracker item set changed during automatic unblocking. Build a fresh Projects sync plan.");
+        }
+        if (validate(peers).some(prerequisite => !prerequisites.has(prerequisite))) {
+          throw new CommandError("Prerequisites changed during automatic unblocking. Build a fresh Projects sync plan.");
+        }
+        approved.add(id);
+        if (row) {
+          const binding = getProjectWriteBinding(row)!;
+          return { owners: binding.owners, peers, check: (item, current) => assertProjectWriteBinding(binding.scope, row.itemId, item, current) };
+        }
+      } catch (error: unknown) {
+        await cleanup();
+        throw error;
+      }
+    },
+    async committed(context) {
+      // The SDK may time out its guard and release the dependent lock before
+      // the guard settles. Release its source fences before the next sibling.
+      if (context.op === "lock:release" && context.path === releaseCurrent?.path) {
+        await release();
+        return;
+      }
+      const id = context.item_id!;
+      if (!approved.delete(id)) return;
+      try {
+        const snapshot = run.snapshots.get(id)!;
+        snapshot.history = projectPullHistoryRevision(pmRoot, id);
+        snapshot.item = structuredClone(context.after!.metadata);
+        snapshot.fulfilled = snapshot.row !== undefined &&
+          canonicalGithubStatus(snapshot.item.status, statuses) === canonicalGithubStatus(snapshot.row.toStatus, statuses);
+      } finally {
+        await release();
+      }
+    },
+    async release() {
+      operation.abort();
+      await release();
+    },
+  };
+}
+
+/** Confirm a previously fulfilled row against the current item and stream under its native lock. */
+async function confirmFulfilledPullEntry(entry: PullPlanEntryLike, snapshot: ProjectPullSnapshot,
+  pmRoot: string, settings: PmSettings, statuses: GithubStatusRegistry,
+): Promise<{ changed: boolean; error?: string }> {
+  try {
+    const binding = getProjectWriteBinding(entry)!;
+    await withGithubOwnershipLock(pmRoot, async () => {
+      const lease = await acquireLockLease(pmRoot, entry.pmId, settings.locks.ttl_seconds,
+        "pm-github:pull-receipt", false, false, settings.locks.wait_ms);
+      try {
+        await lease.fence(async () => {
+          const ownership = await readGithubOwnershipSnapshot(pmRoot, binding.owners.map(key => key.split("#")[0]!));
+          const current = ownership.byId.get(entry.pmId);
+          if (!current || canonicalGithubStatus(current.status, statuses) !== canonicalGithubStatus(entry.toStatus, statuses) ||
+              projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), snapshot.history)) {
+            throw new CommandError(STALE_PULL_STATUS);
+          }
+          assertGithubBoardOwners(current, binding.owners, ownership);
+          assertProjectWriteBinding(binding.scope, entry.itemId, current, ownership.items);
+        });
+      } finally {
+        await reportGithubBoardCleanup(lease.release);
+      }
+    });
+    return { changed: true };
+  } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
+}
+
 // Pull a board status onto its pm item. `closed` goes through `pm close`
 // (records closed_at + close_reason); `canceled` keeps its distinct terminal
 // state via `pm update` while recording `--close-reason`; everything else is a
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
-export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry): Promise<{ changed: boolean; error?: string }> {
+export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry,
+  historyBaseline?: fs.BigIntStats | null, pullRun?: ProjectPullRun,
+): Promise<{ changed: boolean; error?: string }> {
   try {
     const binding = getProjectWriteBinding(entry);
     if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
     const reason = `GitHub project status → ${entry.toStatus}`;
-    const closed = canonicalGithubStatus(entry.toStatus, statuses) === (statuses?.close_status ?? "closed");
-    await withGithubItemConsistency(pmRoot, entry.pmId, binding.owners, () => PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true }).run(
-      closed ? "close" : "update", { id: entry.pmId, options: closed ? { reason } : {
-        status: canonicalGithubStatus(entry.toStatus, statuses), message: reason,
-        ...(githubStatusIsTerminal(entry.toStatus, statuses) ? { closeReason: reason } : {}),
-      } }), (item, peers) => assertProjectWriteBinding(binding.scope, entry.itemId, item, peers));
-    return { changed: true };
+    const toStatus = canonicalGithubStatus(entry.toStatus, statuses);
+    const snapshot = pullRun?.snapshots.get(entry.pmId);
+    const startingStatus = snapshot?.item.status ?? entry.fromStatus;
+    const history = snapshot ? snapshot.history : historyBaseline;
+    const approved = new Set<string>();
+    const result = await withGithubItemConsistency(pmRoot, entry.pmId, binding.owners, () => {
+      const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
+      if (toStatus === (statuses?.close_status ?? "closed")) return client.close(entry.pmId, reason);
+      return client.update(entry.pmId, { status: toStatus, message: reason,
+        ...(githubStatusIsTerminal(toStatus, statuses) ? { closeReason: reason } : {}) });
+    }, (item, peers, persisted) => {
+      assertProjectWriteBinding(binding.scope, entry.itemId, item, peers);
+      if (persisted && (canonicalGithubStatus(item.status, statuses) !== canonicalGithubStatus(startingStatus, statuses) ||
+          (history !== undefined && projectStatusEditedSince(sdkGetHistoryPath(pmRoot, entry.pmId), history)))) {
+        throw new CommandError(STALE_PULL_STATUS);
+      }
+      if (!persisted) approved.add(entry.pmId);
+    }, pullRun && projectPullEffects(pmRoot, statuses, pullRun, approved));
+    for (const warning of result.warnings) {
+      if (warning.startsWith("auto_unblock_failed:")) console.error(`  pull ${entry.pmId}: ${warning}`);
+    }
+    // The SDK can skip mutation hooks when a peer already applied the target status.
+    return result.changed_fields.includes("status") ? { changed: true } : { changed: false, error: STALE_PULL_STATUS };
   } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
 }
 
@@ -7096,6 +7410,8 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
+  const workspace = await readGithubWorkspace(ctx.pm_root);
+  const pullHistory = applyPull ? projectPullHistoryBaselines(workspace.pmRoot) : undefined;
   const allPm = readPmItems(ctx.pm_root);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
@@ -7104,7 +7420,6 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pmById = new Map<string, PmItem>();
   for (const it of scoped.selected) if (it.id) pmById.set(it.id, it);
 
-  const workspace = await readGithubWorkspace(ctx.pm_root);
   const pushPlan = doPush
     ? buildProjectPushPlan(scoped.selected, ref, projectItems, meta.statusField, { addMissing, statusMap, statuses: workspace.statuses, corpus: allPm })
     : undefined;
@@ -7156,6 +7471,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   let pushed = 0;
   let pushFailed = 0;
+  const pushedStatusItems = new Set<string>();
   if (applyPush && pushPlan) {
     for (const e of pushActionable) {
       if (prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)) {
@@ -7164,6 +7480,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       const r = await applyPushEntry(e, meta, ref, pmById, ctx.pm_root, token, projectItems);
       if (r.error && !r.changed) { console.error(`  push ${e.pmId} "${e.title}": ${r.error}`); pushFailed++; continue; }
       if (r.error) console.error(`  push ${e.pmId}: ${r.error}`);
+      if (e.targetOptionId) pushedStatusItems.add(e.pmId);
       pushed++;
     }
   }
@@ -7171,9 +7488,32 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   let pulled = 0;
   let pullFailed = 0;
   if (applyPull && pullPlan) {
-    for (const e of pullActionable) {
-      if (prefer === "pm" && pushItemIds.has(e.itemId)) continue; // push wins
-      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses);
+    const rows = pullActionable.filter(e => prefer !== "pm" || !pushItemIds.has(e.itemId));
+    const byId = new Map(rows.map(row => [row.pmId, row]));
+    const snapshots = new Map<string, ProjectPullSnapshot>();
+    for (const item of allPm) {
+      const id = item.id!;
+      snapshots.set(id, { item, history: pullHistory!.get(id) ?? null, row: byId.get(id), fulfilled: false });
+    }
+    const pullRun: ProjectPullRun = {
+      snapshots, plannedItems: allPm, settings: workspace.settings,
+      boardStatusRefusal(item, nextStatus, peers) {
+        if (pushedStatusItems.has(item.id!)) return "Automatic unblocking would undo a Status just pushed to the board.";
+        // The planner omits aligned and unmapped rows. Test the proposed native Status
+        // against the board and mapping using the live local ownership corpus.
+        const { entries: [projected], statusSkipped } = buildProjectPullPlan([{ ...item, status: nextStatus }],
+          ref, projectItems, statusMap, workspace.statuses, peers);
+        if (statusSkipped.length) return "Automatic unblocking requires a mapping for this linked board Status.";
+        if (projected?.toStatus === canonicalGithubStatus(item.status, workspace.statuses)) {
+          return "Automatic unblocking would change a Status that already matches the board.";
+        }
+      },
+    };
+    for (const e of rows) {
+      const snapshot = snapshots.get(e.pmId)!;
+      const r = snapshot.fulfilled
+        ? await confirmFulfilledPullEntry(e, snapshot, workspace.pmRoot, workspace.settings, workspace.statuses)
+        : await applyPullEntry(e, workspace.pmRoot, workspace.statuses, undefined, pullRun);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

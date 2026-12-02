@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import type { BeforeMutationHookContext, OnWriteHook } from "@unbrained/pm-cli/sdk/authoring";
 import {
   PmClient, acquireLockLease, listAllComplete, certifyCompleteListResult, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
   setActiveExtensionRegistrations, runActiveBeforeMutationHooks, runActiveOnReadHooks,
@@ -383,7 +384,9 @@ async function forwardGithubHookWarnings(result: Promise<string[]>): Promise<voi
 }
 
 /** Preserve ambient delegates and registrations while installing one native ownership check. */
-async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegateName: string, check: GithubOwnershipMutationHook, run: () => Promise<T>): Promise<T> {
+async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegateName: string,
+  check: GithubOwnershipMutationHook, run: () => Promise<T>, committed?: OnWriteHook,
+): Promise<T> {
   const prior = AsyncResource.bind(runActiveBeforeMutationHooks);
   const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
   const registrations = getActiveExtensionRegistrations();
@@ -391,7 +394,10 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
     setActiveExtensionRegistrations(registrations);
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
       onRead: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onRead(context)) }],
-      onWrite: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onWrite(context)) }],
+      onWrite: [{ layer: "project", name: delegateName, run: async context => {
+        try { await committed?.(context); }
+        finally { await forwardGithubHookWarnings(onWrite(context)); }
+      } }],
       onIndex: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onIndex(context)) }],
       beforeMutation: [{ layer: "project", name, run: preserveGithubMutationGuardFailure(name, async context => {
         // The current SDK derives the actor from the history author and the
@@ -473,19 +479,53 @@ export async function mutateGithubOwnedItem(pmRoot: string, target: GithubOwnedT
 }
 
 
-/** Guard a board write against the current native document and peer corpus under the item lock. */
+type GithubBoardDocumentCheck = (item: PmItem, peers: readonly PmItem[], persisted: boolean) => void;
+
+/** Preserve the native write outcome when releasing its related resources fails. @internal */
+export async function reportGithubBoardCleanup(cleanup: () => Promise<unknown>): Promise<void> {
+  try { await cleanup(); }
+  catch (error: unknown) { console.error(`  Projects cleanup failed: ${String(error)}`); }
+}
+
+/** Match ownership taken from the plan to the current native board target. @internal */
+export function assertGithubBoardOwners(item: PmItem, expected: readonly string[], peers: GithubOwnershipIndex): void {
+  const keys = assertGithubOwnershipConsistency(item, undefined, peers);
+  if (JSON.stringify(keys) !== JSON.stringify(expected)) {
+    throw new GithubImportOwnershipError(item.id!, expected.join(" versus ") || "original unowned project item", keys);
+  }
+}
+
+/** Judge native writes initiated by the operation and observe commits before calling ambient hooks. */
+export interface GithubBoardMutationEffects {
+  related(context: BeforeMutationHookContext): Promise<{
+    owners: readonly string[];
+    check: GithubBoardDocumentCheck;
+    peers: Awaited<ReturnType<BeforeMutationHookContext["sdk"]["list"]>>;
+  } | undefined>;
+  committed: OnWriteHook;
+  release(): Promise<void>;
+}
+
+/** Guard a board write against the current native document and peer corpus under each item lock. */
 export async function withGithubItemConsistency<T>(
   pmRoot: string, id: string | undefined, expected: readonly string[], run: () => Promise<T>,
-  check?: (item: PmItem, peers: readonly PmItem[]) => void,
+  check?: GithubBoardDocumentCheck, effects?: GithubBoardMutationEffects,
 ): Promise<T> {
-  return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
-    if (id === undefined ? context.operation !== "create" : (context.before ?? context.after)?.metadata.id !== id) return;
-    const peers = buildGithubOwnershipIndex(await context.sdk.list(), expected.map(key => key.split("#")[0]!));
-    for (const document of [context.before, context.after]) if (document) {
-      const item = { ...document.metadata, body: document.body };
-      const keys = assertGithubOwnershipConsistency(item, undefined, peers);
-      if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new GithubImportOwnershipError(item.id, expected.join(" versus ") || "original unowned project item", keys);
-      check?.(item, peers.items);
+  return withGithubOwnershipLock(pmRoot, async () => {
+    try {
+      return await withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
+        const direct = id === undefined ? context.operation === "create" : (context.before ?? context.after)?.metadata.id === id;
+        const target = direct ? { owners: expected, check, peers: await context.sdk.list() } : await effects?.related(context);
+        if (!target) return;
+        const peers = buildGithubOwnershipIndex(target.peers, target.owners.map(key => key.split("#")[0]!));
+        for (const document of [context.before, context.after]) if (document) {
+          const item = { ...document.metadata, body: document.body };
+          assertGithubBoardOwners(item, target.owners, peers);
+          target.check?.(item, peers.items, document === context.before);
+        }
+      }, run, effects?.committed);
+    } finally {
+      if (effects) await reportGithubBoardCleanup(() => effects.release());
     }
-  }, run));
+  });
 }

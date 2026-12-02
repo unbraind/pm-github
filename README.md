@@ -826,9 +826,11 @@ pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shippe
 Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply` it previews *both* directions and writes nothing.
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
-- `--pull` (board → pm): updates each linked pm item's status from the board's Status column (status only — never touches title/body/tags).
+- `--pull` (board → pm) syncs the Status of each linked item and preserves intervening native Status edits. Closing a blocker can automatically unblock native dependents. Pull checks each dependent's current board links and requires every prerequisite to have a terminal Status. It fences existing tracker items through the dependent write because any of them can add an incoming prerequisite. When a dependent has no actionable pull row, pull refuses automatic unblocking if the board Status option has no mapping, the local Status already matches the board, or the same command just pushed that Status. Pull uses its own committed changes when applying later rows and rechecks them before counting a fulfilled row.
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
+
+Automatic unblocking refusals emit warnings. JSON and TOON count successful planned pull rows in `pulled` and failed planned pull rows in `pullFailed`. If every attempted operation fails, sync exits with an error.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions
@@ -838,6 +840,16 @@ pm github project sync unbraind/5 --push --pull --apply --prefer pm
 pm github project sync unbraind/5 --push --apply --ids pm-1,pm-2  # scope by id
 pm github project sync unbraind/5 --push --apply --no-add-missing # only reconcile linked items
 ```
+
+For a tracker with items and no history directory, the `history-missing-stream-policy` setting can let the SDK create history on the first write.
+
+```bash
+pm config project set history-missing-stream-policy --policy auto_create
+```
+
+For automatic unblocking, missing history creation and its native write hooks finish before pull makes its final terminal-prerequisite check. A busy peer lock or an item set that grows during lock acquisition causes a refusal. A brand-new item created after the final scan is governed by the SDK's creation path.
+
+The history check detects native stream replacements, truncation, and changes to guarded fields in appended events. It assumes that an existing stream grows by append. An in-place rewrite that changes earlier bytes and grows the same file can escape this check.
 
 > The GitHub Projects v2 item node id is case-sensitive but pm normalizes tag values to lowercase, so the node id is hex-encoded inside the provenance tag to round-trip losslessly. This is what makes re-sync idempotent instead of silently double-adding.
 
