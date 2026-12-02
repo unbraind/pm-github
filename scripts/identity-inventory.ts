@@ -20,6 +20,7 @@ const additional = new Map([
   ["import-references.ts/guardLocalIssueReferences", "Classify the locked mirror with the same source matcher as preview before applying pending citation mutations."],
   ["import-references.ts/applyLocalIssueReferences", "Write native related edges on guarded mirrors only, with the citing endpoints rechecked in the mirror write hook."],
   ["import-ownership.ts/ownershipStateOf", "Identity-safe state read: the states map is keyed by object identity, so a separately allocated copy of a corpus record derives its claims instead of reading as unowned; every planner and selector uses it."],
+  ["index.ts/settleConfirmedProjectDraft", "Draft reservation settlement rechecks the confirmed card tag against the live tracker corpus before unlinking the journal; a competing claimant or a vanished tag retains the reservation and authorizes no new GitHub target."],
   ["import-ownership.ts/warnGithubOwnershipScope", "Diagnostics only: malformed native numbers and conflicts wholly outside selected targets emit warnings naming affected IDs; no warning chooses an owner or authorizes writes."],
   ["import-repair.ts/withReservedIdRepair", "Repair rendering only: it re-evaluates the refused item's post-link claims through the shared ownership-claims parser and withholds the link command when any claim contradicts the target issue; the offered command updates one declared field and authorizes no write by itself."],
 ]);

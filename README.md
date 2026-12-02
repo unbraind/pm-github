@@ -827,7 +827,7 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 
 - `--push` (pm → board): adds missing pm items to the board — attaching the existing GitHub issue when the pm item is issue-linked, otherwise creating a draft issue — and sets each item's **Status** from its pm status.
 - `--pull` (board → pm): updates each linked pm item's status from the board's Status column (status only — never touches title/body/tags).
-- `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
+- `--apply` writes. With neither direction flag, it applies the push plan.
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
 ```bash
@@ -839,7 +839,86 @@ pm github project sync unbraind/5 --push --apply --ids pm-1,pm-2  # scope by id
 pm github project sync unbraind/5 --push --apply --no-add-missing # only reconcile linked items
 ```
 
-> The GitHub Projects v2 item node id is case-sensitive but pm normalizes tag values to lowercase, so the node id is hex-encoded inside the provenance tag to round-trip losslessly. This is what makes re-sync idempotent instead of silently double-adding.
+Before a push writes, it rechecks the live board and every tracker claimant for
+the card. Status waves start with a shared board inventory and tracker snapshot
+for up to 16 cards. After Status pacing or draft settlement, each delayed row
+rechecks its individual card and reads the complete tracker again. A wave of 16
+Status writes on already-tagged cards can read the complete tracker 16 times.
+Concurrent pushes in the same tracker reuse a card that the first push attached.
+A board tag whose card is missing from the live inventory blocks
+replacement. Verify the tag against the board before clearing or replacing it.
+An opaque board card prevents confirming that an unmatched issue is absent,
+so preview and apply both block that attachment. Existing card bindings can
+still be used.
+
+Applied pushes with attempted entries return `pushReceipts` in JSON and TOON.
+Each row includes the tracker item ID, the confirmed card ID when available, and
+separate `attachment`, `status`, and `trackerTag` outcomes. A row is
+`partial` when it records at least one confirmed write alongside a failed or
+uncertain step, a journal `cleanupError`, or a workspace `leaseError`. `pushed`
+counts rows with confirmed writes, `pushPartial` counts the partial subset, and `pushFailed`
+counts failed rows with zero confirmed writes. An issue attachment acknowledgement
+returns `attachment.outcome: confirmed` and the card ID. GitHub can return an
+existing card, so the acknowledgement confirms only that the card exists.
+A batch with only failed writes exits nonzero and exposes those receipts in its
+error context. The message distinguishes unknown delivery from a rejected write.
+If settling a draft journal also fails, the row includes a separate
+`cleanupError` alongside the provider outcome. If releasing the workspace
+ownership lease fails after push steps finish, the row includes `leaseError`
+and retains those step outcomes.
+
+The tracker tag is recorded before the Status update. Existing cards are
+checked in bounded waves. After repairing local tags, the push refreshes the
+board and tracker bindings before it decides whether a Status write is needed.
+The check requires the exact card tag even if Status already matches or has no
+mapped option. A missing tag produces a failed Status step and preserves the
+earlier tag write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
+authority for its cards across push revalidation. The push can still repair
+their tracker tags. Under `--prefer github`, the push asks for a fresh plan
+before replacing an assigned Status on a card discovered after planning or
+when the selected option or its field-value timestamp changes. When an
+acknowledged issue card is missing from inventory, the push reads that card
+directly. A failed read also requires a fresh plan. Newly created drafts still
+get the mapped Status. GitHub Status writes run one at a time with at least a
+second between them. The per-row rechecks also cover delayed tag-only repairs.
+With `--prefer pm`, a mapped push Status choice discovered
+during revalidation suppresses the conflicting pull. A tag-only repair with a
+still-unmapped tracker status leaves the pull eligible after checking the live
+board Status, tracker binding, and original issue ownership again. A lost or
+changed binding is reported as a pull failure. A valid binding with an aligned
+Status or, under `--prefer pm`, a newly mapped local Status needs no pull.
+Each applied pull checks the planned starting Status under the tracker item lock.
+It refuses a later native Status edit even when the item returns to its starting
+Status. Edits to unrelated fields can proceed.
+If GitHub rejects Status, rerun the same push to update the attached card.
+
+The recovery journal in `runtime/github-project-push/` records a confirmed
+draft ID before writing the tracker tag and keeps it through Status. The push
+checks the live tag under the native item lock before removing that journal.
+A failed Status binding check or uncertain delivery retains the confirmed draft ID.
+Once a competing claim is cleared, a retry can reuse the draft and repair a
+missing tag. A definitive GitHub Status refusal allows cleanup after
+the live tag check. When draft delivery is uncertain, the next push reports
+`attachment.outcome: unknown` and retains the journal,
+even when the tracker already has a tag for a visible card. To reconcile the
+journal, stop pushes for that item and verify the specific draft created by
+the attempt. If you find it, set the journal's `cardId` to that draft's exact
+node ID, leave `boardId` intact, and rerun the push. The retry checks that the
+recorded ID and the live binding agree, including when Status already matches.
+If GitHub confirms that no draft was created, remove the matching journal
+before retrying. When GitHub explicitly refuses a draft, a retry can clear the
+recorded refusal automatically after storage is writable. A GraphQL
+request-level rate-limit response with neither data nor an execution path can
+be retried after the quota resets. Responses with data or a mutation error
+path keep the reservation when the card ID is unconfirmed. If the receipt says
+the refusal could not be recorded, use the definitive refusal to verify and
+remove the original journal after repairing storage. Recovery filenames are
+the SHA-256 of the JSON array `[lowercase owner, project number, tracker item ID]`
+with the suffix `.json`.
+
+The Projects tag encodes the case-sensitive card node ID as lowercase UTF-8
+hex, in the form `gh-project:<owner>/<number>#<hex node ID>`.
+Projects push accepts IDs that round-trip exactly through that encoding.
 
 ## Search (pm search → GitHub)
 

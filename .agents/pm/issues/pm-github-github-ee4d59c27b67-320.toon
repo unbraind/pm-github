@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-320
+title: Projects pull-only sync overwrites native Status edits made after planning
+description: "GH issue #320: https://github.com/unbraind/pm-github/issues/320 · author @unbraind · created 2026-11-30T18:46:27Z · updated 2026-11-30T18:46:27Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#320","github_author:unbraind"
+created_at: "2026-11-30T18:46:27Z"
+updated_at: "2026-11-30T18:47:05.391Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-30T18:46:27Z"
+github_link_only: false
+github_number: 320
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-30T18:46:27Z"
+github_url: "https://github.com/unbraind/pm-github/issues/320"
+body: "A Projects pull can overwrite a native Status edit made after the board-to-tracker plan was built. This also happens with pull as the only requested direction. PR #305 covers the interaction with Projects push under #303.\n\nIn a non-git tracker, link two items to project cards. Both items start blocked. Set the first card to Done and the second to In Progress. Run `pm github project sync acme/5 --apply --pull` against a synthetic board. While applying the first transition, update the second item to open using the native SDK. The pull currently counts both rows as successful and overwrites the second edit.\n\nFor pull-only sync, compare the pre-write native Status with the plan’s starting Status under the item lock, using the workspace status aliases. Route mismatches through the existing per-row refusal accounting. Cover close and update, a valid transition, and an unrelated item that can still proceed. Preserve ownership and lifecycle checks."
