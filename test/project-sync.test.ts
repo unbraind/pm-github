@@ -1040,6 +1040,35 @@ test("a paced Status wave rechecks every delayed binding after a refused row", a
   });
 });
 
+for (const state of ["matching Status", "unmapped tracker Status"] as const) test(`a paced Status wave rechecks a tag-only row (${state})`, async t => {
+  const root = await tracker(t);
+  const cardId = "tag-only-recheck";
+  const tag = projectItemTag(REF, cardId);
+  const matching = state === "matching Status";
+  const repaired = await create(root, "Card awaiting tag repair", [], matching ? "open" : "blocked");
+  await own(root, repaired, "https://github.com/acme/widgets/issues/7");
+  const writer = await create(root, "Earlier Status write", [projectItemTag(REF, "writer")]);
+  assert.equal(readPmItems(root)[0]?.id, writer);
+  const cards = [draft("writer"), { ...draft(cardId, matching ? "Todo" : "Done", matching ? "todo" : "done"),
+    content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  await withMockGithub(board(cards, async (_req, res, body) => {
+    const { variables } = JSON.parse(body) as GraphqlCall;
+    assert.equal(variables.i, "writer");
+    assert.deepEqual((await sdkGet(repaired, {}, { pmRoot: root })).item.tags, [tag]);
+    await sdkUpdate(repaired, { removeTags: [tag] }, { pmRoot: root });
+    jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "writer" } } } });
+  }), async server => {
+    const { result } = await sync(root, { push: true, apply: true });
+    const { pushPartial, pushReceipts } = result as { pushPartial: number; pushReceipts: Array<{ pmId: string }> };
+    assert.equal(pushPartial, 1);
+    assert.deepEqual(pushReceipts.find(row => row.pmId === repaired), { pmId: repaired, cardId, outcome: "partial",
+      attachment: { outcome: "reused" }, trackerTag: { outcome: "written" },
+      status: { outcome: "failed", error: "The tracker tag for the Projects card is missing." } });
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 1);
+  });
+  assert.deepEqual((await sdkGet(repaired, {}, { pmRoot: root })).item.tags ?? [], []);
+});
+
 test("a repaired Status wave retains tag writes when its single post-tag refresh fails", async t => {
   const root = await tracker(t);
   const id = await create(root, "Repair then refresh");

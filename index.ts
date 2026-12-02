@@ -7401,7 +7401,6 @@ async function applyProjectStatusBatch(
       const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, async () => {
         if (refresh.failure) throw refresh.failure.error;
         const binding = validatedStatusPlan(statusBinding.fresh, wave);
-        if (!binding.fresh.targetOptionId) return binding;
         // A refusal after the pause still leaves the other cards waiting on the same inventory.
         if (await waitForProjectStatus(preference)) waitedInWave = true;
         if (!waitedInWave) return binding;

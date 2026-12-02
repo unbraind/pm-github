@@ -874,8 +874,8 @@ authority for its cards across push revalidation. The push can still repair
 their tracker tags. The push refuses a Status write if GitHub's selected option
 or its field-value timestamp changed since planning under `--prefer github`.
 Build a fresh sync plan for that card. GitHub Status writes run one at a time
-with at least a second between them. A delayed write rechecks its card and
-tracker binding while sharing the wave's complete board inventory.
+with at least a second between them. Delayed rows, including tag-only repairs,
+recheck their card and tracker binding using the wave's shared board inventory.
 With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live
