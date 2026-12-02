@@ -2552,6 +2552,41 @@ test("draft settlement retains the journal while a competing tracker item claims
   });
 });
 
+test("draft settlement reports a deleted tracker item and retains its confirmed journal", async t => {
+  const root = await tracker(t);
+  const id = await create(root, "Tracker item deleted before settlement");
+  const cardId = "settlement-draft";
+  const cards: BoardNode[] = [];
+  const journal = projectDraftJournal(root, id);
+  const record = JSON.stringify({ boardId: "board", cardId });
+  await withMockGithub(board(cards, async (_req, res, body) => {
+    const { query } = JSON.parse(body) as GraphqlCall;
+    if (query.includes("addProjectV2DraftIssue")) {
+      cards.push(draft(cardId));
+      return jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+    }
+    assert.match(query, /updateProjectV2ItemFieldValue/);
+    assert.equal(fs.readFileSync(journal, "utf8"), record);
+    assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags, [projectItemTag(REF, cardId)]);
+    pm(root, ["delete", id, "--message", "Fixture delete before draft settlement"]);
+    jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+  }), async server => {
+    const { result } = await sync(root, { push: true, apply: true, ids: id });
+    const { pushPartial, pushReceipts } = result as {
+      pushPartial: number;
+      pushReceipts: Array<{ outcome: string; status: { outcome: string }; cleanupError?: string }>;
+    };
+    assert.equal(pushPartial, 1);
+    const [receipt] = pushReceipts;
+    assert.equal(receipt?.outcome, "partial");
+    assert.equal(receipt.status.outcome, "updated");
+    assert.match(receipt.cleanupError ?? "", /The tracker item is missing\. The draft journal was retained\./);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 2);
+  });
+  assert.deepEqual(await items(root), []);
+  assert.equal(fs.readFileSync(journal, "utf8"), record);
+});
+
 test("a pull refuses a native Status edit that restores the planned value inside the planning window", async t => {
   const root = await tracker(t);
   const cardId = "restored-status";
