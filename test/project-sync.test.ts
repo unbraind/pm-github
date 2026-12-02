@@ -1040,6 +1040,49 @@ test("a paced Status wave rechecks every delayed binding after a refused row", a
   });
 });
 
+test("a draft settling without a Status write makes the next row recheck its tag", async t => {
+  const root = await tracker(t);
+  const laterCard = "later-card";
+  const laterTag = projectItemTag(REF, laterCard);
+  const later = await create(root, "Status awaiting dispatch", [laterTag]);
+  await own(root, later, "https://github.com/acme/widgets/issues/7");
+  const settledCard = "settled-draft";
+  const settled = await create(root, "Recovered draft with matching Status", [projectItemTag(REF, settledCard)]);
+  assert.deepEqual(readPmItems(root).map(item => item.id), [settled, later]);
+  const journal = projectDraftJournal(root, settled);
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId: settledCard }));
+  const cards = [draft(settledCard, "Todo", "todo"), { ...draft(laterCard),
+    content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } }];
+  let editedDuringSettlement = false;
+  await withMockGithub(board(cards, (_req, res) => {
+    jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: laterCard } } } });
+  }), async server => {
+    const result = await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+      setActiveExtensionServices({ overrides: [{ layer: "project", name: "fixture-draft-settlement", service: "lock_acquire",
+        run: async ({ payload }) => {
+          const { id, owner } = payload as { id?: string; owner?: string };
+          if (id === settled && owner === "pm-github:project-draft") {
+            await sdkUpdate(later, { removeTags: [laterTag] }, { pmRoot: root });
+            editedDuringSettlement = true;
+          }
+          return { handled: false };
+        },
+      }] });
+      return sync(root, { push: true, apply: true });
+    }).catch((error: unknown) => error);
+    assert.equal(editedDuringSettlement, true);
+    assert.equal(fs.existsSync(journal), false);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0,
+      "The unlinked card must receive no Status write");
+    assert.ok(result instanceof Error && "context" in result);
+    const { pushReceipts } = result.context as { pushReceipts: Array<{ pmId: string; status: unknown }> };
+    assert.deepEqual(pushReceipts.find(row => row.pmId === settled)?.status, { outcome: "unchanged" });
+    assert.deepEqual(pushReceipts.find(row => row.pmId === later)?.status,
+      { outcome: "failed", error: "The tracker tag for the Projects card is missing." });
+  });
+});
+
 for (const state of ["matching Status", "unmapped tracker Status"] as const) test(`a paced Status wave rechecks a tag-only row (${state})`, async t => {
   const root = await tracker(t);
   const cardId = "tag-only-recheck";

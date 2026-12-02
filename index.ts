@@ -7225,10 +7225,12 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
 }
 
 /** Keep the draft ID through Status and settle it only against the live tracker tag. */
-async function completeProjectPush(prepared: PreparedProjectPush, { bindingRejected, ...status }: ProjectStatusAttempt, pmRoot: string, ref: ProjectRef):
-  Promise<ProjectPushSteps> {
+async function completeProjectPush(prepared: PreparedProjectPush, { bindingRejected, ...status }: ProjectStatusAttempt,
+  pmRoot: string, ref: ProjectRef, beforeDraftSettlement?: () => void,
+): Promise<ProjectPushSteps> {
   const { steps, draftJournal, statusBinding } = prepared;
   if (!draftJournal || status.outcome === "unknown") return { ...steps, status };
+  beforeDraftSettlement?.();
   const cleanupError = await settleConfirmedProjectDraft(pmRoot, ref, steps.cardId!, statusBinding!.fresh.pmId, draftJournal, bindingRejected);
   return cleanupError
     ? { ...steps, status, cleanupError, trackerTag: { ...steps.trackerTag, error: cleanupError } }
@@ -7364,7 +7366,7 @@ function validatedStatusPlan(entry: PushPlanEntry, wave: ReturnType<typeof planP
   return { fresh, current: wave.items.get(fresh.pmId)!, card: wave.cards.get(fresh.itemId!) };
 }
 
-/** Share complete wave validation, then recheck each Status write that waited to dispatch. */
+/** Share complete wave validation, then recheck delayed bindings after pacing or draft settlement. */
 async function applyProjectStatusBatch(
   entries: PushPlanEntry[], meta: ProjectMeta, ref: ProjectRef, pmRoot: string, token: string | undefined, options: PushPlanOptions,
   preference: ProjectStatusPreference,
@@ -7401,15 +7403,15 @@ async function applyProjectStatusBatch(
     }).catch((error: unknown) => ({ snapshot: initialWave, failure: { error } })) : { snapshot: initialWave, failure: undefined };
     let wave = refresh.snapshot;
     const completed: ProjectPushSteps[] = [];
-    let waitedInWave = false;
+    let needsLiveStatusCheck = false;
     for (const row of prepared) {
       const { steps, statusBinding } = row;
       const status = statusBinding ? await applyProjectPushStatus(meta, ref, steps, token, preference, async () => {
         if (refresh.failure) throw refresh.failure.error;
         const binding = validatedStatusPlan(statusBinding.fresh, wave);
         // A refusal after the pause still leaves the other cards waiting on the same inventory.
-        if (await waitForProjectStatus(preference)) waitedInWave = true;
-        if (!waitedInWave) return binding;
+        if (await waitForProjectStatus(preference)) needsLiveStatusCheck = true;
+        if (!needsLiveStatusCheck) return binding;
         const live = await fetchProjectStatusCard(meta.id, binding.fresh.itemId!, token);
         const corpus = await readProjectPushCorpus(pmRoot);
         if (!isDeepStrictEqual(corpus, wave.corpus) || !isDeepStrictEqual(live, binding.card)) {
@@ -7419,7 +7421,7 @@ async function applyProjectStatusBatch(
         }
         return binding;
       }) : steps.status;
-      completed.push(await completeProjectPush(row, status, pmRoot, ref));
+      completed.push(await completeProjectPush(row, status, pmRoot, ref, () => { needsLiveStatusCheck = true; }));
     }
     return completed;
   });
