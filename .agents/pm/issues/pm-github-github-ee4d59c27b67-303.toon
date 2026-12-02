@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-12-02T13:54:32.281Z"
+updated_at: "2026-12-02T14:16:57.359Z"
 author: pm-github
-comments[85]{created_at,author,text}:
+comments[87]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -94,6 +94,8 @@ comments[85]{created_at,author,text}:
   "2026-12-02T13:45:24.366Z",codex-sol,"Greptile returned 4/5 on 9cbc208 and opened PRRT_kwDOTbN4pM6-oo7A. Confirmed that the synthetic fallback can hide an assigned Status on a card acknowledged by addProjectV2ItemById. Under applied GitHub preference, read the acknowledged card directly when inventory lags. If the read is unavailable, preserve the confirmed tag and withhold the Status write."
   "2026-12-02T13:47:20.973Z",codex-sol,"For PRRT_kwDOTbN4pM6-oo7A, reverting index.ts to 9cbc208 in a disposable copy with the new acknowledgement-lag cases retained exited 1 with all three cases failing. Both assigned-Status fixtures changed Done to Todo and the unset fixture performed zero direct card reads. The fix passed all seven late-card cases, including all three acknowledgement-lag cases. It preserves assigned and unreadable Status, and writes Todo after verifying an unset option."
   "2026-12-02T13:54:30.490Z",codex-sol,"The acknowledgement-lag follow-up passed the existing linked Node command against test/project-sync.test.ts, 136/136 with zero skips, and nine focused cases under Bun. Build, test typecheck, docstrings, lint and duplication passed again. The new read uses the existing card and board identity checks. Await exact-head CI after the next fast-forward push."
+  "2026-12-02T14:15:32.212Z",codex-sol,Node 22 reported four failures on 9ad6c0a in test/identity-inventory.test.ts. The source edits shifted generated ownership anchors in docs/identity-ownership-inventory.md. Regenerate the tracked inventory using its generator and verify only its named test file and the inventory check.
+  "2026-12-02T14:16:52.260Z",codex-sol,"Ownership inventory CI fix and revert proof. Node 22 on 9ad6c0a reported 2,504 passes and four failures, all in test/identity-inventory.test.ts. Keeping the corrected source and reverting only the generated inventory in a disposable copy reproduced one pass and four failures under Node 22.23.4. The regenerated inventory passed the existing linked command node --test --test-concurrency=2 test/identity-inventory.test.ts, five of five with zero skips, and the generator check verified all anchors."
 files[8]:
   - path: index.ts
     scope: project
@@ -303,7 +305,7 @@ tests[24]:
       source_kind: local_mutation
       source_ref: fix/projects-push-fence-and-partial-receipts
 docs[2]{path,scope,note}:
-  docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Round eight regenerated ownership anchors after merging current main."
+  docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Round eight regenerated ownership anchors after merging current main.; Regenerate syntax-derived ownership anchors after the Projects source line shifts."
   README.md,project,"Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Describe disputed draft recovery and native Status conflicts after bidirectional planning.; Explain the board Status baseline and paced dispatch and define lost pull binding receipts.; Describe the shared Status wave snapshot and delayed per-row card and complete tracker reads."
 github_close_reason: ""
 github_closed_at: ""
