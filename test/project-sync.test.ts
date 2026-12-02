@@ -1512,6 +1512,51 @@ for (const scenario of ["changed option", "restored option", "untouched option"]
   assert.equal((await sdkGet(id, {}, { pmRoot: root })).item.status, scenario === "restored option" ? "in_progress" : "open");
 });
 
+for (const scenario of [
+  { name: "issue reused during lookup", arrival: "issueOrPullRequest", attachment: "reused", assigned: true, preserve: true },
+  { name: "issue confirmed by attachment", arrival: "addProjectV2ItemById", attachment: "confirmed", assigned: true, preserve: true },
+  { name: "unset Status on a reused issue", arrival: "issueOrPullRequest", attachment: "reused", assigned: false, preserve: false },
+  { name: "new draft", arrival: "addProjectV2DraftIssue", attachment: "attached", assigned: true, preserve: false },
+]) test(`GitHub preference fences newly discovered card Status (${scenario.name})`, async t => {
+  const root = await tracker(t);
+  const id = await create(root, "Card missing during planning");
+  const newDraft = scenario.attachment === "attached";
+  if (!newDraft) await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "discovered-card";
+  const card: BoardNode = { ...draft(cardId), content: newDraft ? { __typename: "DraftIssue", title: cardId }
+    : { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } };
+  if (!scenario.assigned) delete card.fieldValueByName;
+  const cards: BoardNode[] = [];
+  await withMockGithub(board(cards, (_req, res, body) => {
+    const { query, variables } = JSON.parse(body) as GraphqlCall;
+    if (query.includes(scenario.arrival)) cards.push(card);
+    if (query.includes("issueOrPullRequest")) {
+      jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
+    } else if (query.includes("addProjectV2ItemById")) {
+      jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: cardId } } } });
+    } else if (query.includes("addProjectV2DraftIssue")) {
+      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: cardId } } } });
+    } else {
+      assert.match(query, /updateProjectV2ItemFieldValue/);
+      card.fieldValueByName = { name: "Todo", optionId: String(variables.o) };
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+    }
+  }), async server => {
+    const { result } = await sync(root, { push: true, pull: true, apply: true, prefer: "github", ids: id });
+    assert.equal(card.fieldValueByName?.optionId, scenario.preserve ? "done" : "todo");
+    const writes = server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue"));
+    assert.equal(writes.length, scenario.preserve ? 0 : 1);
+    assert.deepEqual(result, { project: "acme/5", prefer: "github", pushed: 1, pushPartial: scenario.preserve ? 1 : 0,
+      pushFailed: 0, pulled: 0, pullFailed: 0, pushReceipts: [{ pmId: id, cardId, outcome: scenario.preserve ? "partial" : "applied",
+        attachment: { outcome: scenario.attachment }, trackerTag: { outcome: "written" },
+        status: scenario.preserve ? { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." }
+          : { outcome: "updated" } }] });
+  });
+  const item = (await sdkGet(id, {}, { pmRoot: root })).item;
+  assert.deepEqual(item.tags, [projectItemTag(REF, cardId)]);
+  assert.equal(item.status, "open");
+});
+
 for (const phase of ["changed", "already matching", "unmapped"] as const) for (const batched of [true, false])
   test(`Status requires the tracker tag after repair (${batched ? "wave" : "standalone"}, ${phase})`, async t => {
   const root = await tracker(t);

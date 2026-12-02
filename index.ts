@@ -7137,10 +7137,10 @@ function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId
 }
 
 /** Decide and send push-owned Status only while the latest certified tracker item has its exact tag. */
-async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, binding: ProjectStatusBinding, token: string | undefined,
+async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, steps: ProjectPushSteps, token: string | undefined,
   preference: ProjectStatusPreference, recheck: () => Promise<ProjectStatusBinding>,
 ): Promise<ProjectStatusAttempt> {
-  const cardId = binding.fresh.itemId!;
+  const cardId = steps.cardId!;
   if (!meta.statusField || preference.pull.has(cardId)) return { outcome: "skipped" };
   try {
     const { fresh, current, card } = await recheck();
@@ -7149,9 +7149,15 @@ async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, bindin
       throw new CommandError("The tracker tag for the Projects card is missing.");
     }
     if (!fresh.targetOptionId) return { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
-    const baseline = preference.boardBaseline?.get(cardId);
-    if (baseline && (baseline.statusOptionId !== card!.statusOptionId || baseline.statusUpdatedAt !== card!.statusUpdatedAt)) {
-      return { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." };
+    if (preference.boardBaseline) {
+      const baseline = preference.boardBaseline.get(cardId);
+      // Only a draft acknowledgement proves this push created the card.
+      const changedSincePlanning = baseline
+        ? baseline.statusOptionId !== card!.statusOptionId || baseline.statusUpdatedAt !== card!.statusUpdatedAt
+        : steps.attachment.outcome !== "attached" && card!.statusOptionId !== undefined;
+      if (changedSincePlanning) {
+        return { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." };
+      }
     }
     preference.pendingStatusPause = true;
     const result = await gqlSetStatus(meta.id, cardId, meta.statusField.id, fresh.targetOptionId, token);
@@ -7239,7 +7245,7 @@ async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
   if (!statusBinding) return steps;
   const statusPlan = statusBinding.fresh;
   const cardId = statusPlan.itemId!;
-  const status = await applyProjectPushStatus(meta, ref, statusBinding, token, preference, async () => {
+  const status = await applyProjectPushStatus(meta, ref, steps, token, preference, async () => {
     const cards = await fetchProjectItems(meta.id, token, true);
     // The provider may acknowledge a new card before it reaches an inventory page.
     if (steps.attachment.outcome !== "reused" && !cards.some(card => card.id === cardId)) {
@@ -7398,7 +7404,7 @@ async function applyProjectStatusBatch(
     let waitedInWave = false;
     for (const row of prepared) {
       const { steps, statusBinding } = row;
-      const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, async () => {
+      const status = statusBinding ? await applyProjectPushStatus(meta, ref, steps, token, preference, async () => {
         if (refresh.failure) throw refresh.failure.error;
         const binding = validatedStatusPlan(statusBinding.fresh, wave);
         // A refusal after the pause still leaves the other cards waiting on the same inventory.
