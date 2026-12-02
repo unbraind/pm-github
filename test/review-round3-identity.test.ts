@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, readdirSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, delimiter, relative } from "node:path";
 import { spawnSync } from "node:child_process";
-import { init, create, get, comments, listAllComplete, mutateItem, readSettings, readHistorySnapshot, getHistoryPath, restore, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { init, create, get, comments, listAllComplete, mutateItem, readSettings, readHistorySnapshot, getHistoryPath, readLocatedItem, serializeItemDocument, restore, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { runImport, parseImportOptions, importGithubAtomic, resumeGithubImport, readGithubImportPlan, listUnfinishedGithubImports, planSync, buildExportPlan, parseBlockerReferences, exploreGithubIdentities, prepareGithubImport, scanGithubImportPreflight, type GhIssue } from "../index.ts";
 import { githubOwnedIdentityKeys } from "../import-ownership.ts";
 import { importIdentityKeys, legacyGithubIdentityConflict } from "../import-fidelity.ts";
@@ -308,11 +308,57 @@ for (const route of ["gated API", "gated command", "ungated API", "legacy API"] 
   }, route === "gated command"));
 }
 
+test("ownership inventory enumerates every call to the durable import target builder", () => {
+  const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+  const inventory = readFileSync(new URL("../docs/identity-ownership-inventory.md", import.meta.url), "utf8");
+  const calls = source.split("\n").flatMap((line, index) =>
+    /\bgithubImportOwnershipTarget\(/.test(line) && !/function githubImportOwnershipTarget\(/.test(line) ? [index + 1] : []);
+  assert.ok(calls.length > 1);
+  const indexed = [...inventory.matchAll(/`index\.ts:(\d+)` githubImportOwnershipTarget\(\)/g)].map(match => Number(match[1]));
+  assert.deepEqual(indexed.sort((left, right) => left - right), calls);
+});
+
 test("comment-lock TTL documentation scopes the fallback to an unusable owner PID", () => {
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
   const description = /\/\*\* ([^\n]+) \*\/\nexport const IMPORT_LOCK_TTL_MS_DEFAULT/.exec(source)?.[1];
   assert.match(description ?? "", /no usable owner PID/i);
 });
+
+/** Store the same native document at its released Markdown path. */
+async function storeMarkdownMirror(root: string, id: string): Promise<void> {
+  const itemPath = join(root, "tasks", `${id}.toon`);
+  const { document } = await readLocatedItem({ id, type: "Task", itemPath, item_format: "toon" });
+  writeFileSync(join(root, "tasks", `${id}.md`), serializeItemDocument(document, { format: "json_markdown" }));
+  rmSync(itemPath);
+}
+
+for (const route of ["replay", "locked write"] as const) test(`atomic format move checks the live source path (${route})`, async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const { item } = await createImportMirror({ title: "Existing mirror", type: "Task", tags: `gh:${repo}#7`,
+    expectedResult: "/" + "tmp/retained-on-format-move" }, { pmRoot: root });
+  const match = (await get(item.id, {}, { pmRoot: root })).item;
+  const entry = (await prepareGithubImport(issue(repo), repo, parseImportOptions({ type: "Task" }), undefined, match, undefined,
+    { items: [match], releases: [], timeline: async () => [] }))!;
+  const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([file]) => !file.startsWith("runtime/")));
+  if (route === "replay") {
+    // Update-only content rows omit the type, but can still convert the source file.
+    await assert.rejects(() => importGithubAtomic(root, repo, [entry], { updateOnly: true, onTransition: context => {
+      if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Keep the original update-only plan");
+    } }), /interrupted/);
+    const [journal] = await listUnfinishedGithubImports(root);
+    const record = (await readGithubImportPlan(root, journal!.transactionId))!;
+    await storeMarkdownMirror(root, item.id);
+    const before = durable();
+    await assert.rejects(() => resumeGithubImport(root, record), { code: "github_import_preflight_failed" });
+    assert.ok(JSON.stringify(durable()) === JSON.stringify(before), "Format refusal preserves the journal, plan, item and history");
+  } else {
+    const history = readFileSync(join(root, "history", `${item.id}.jsonl`), "utf8");
+    await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onPlanStaged: () => storeMarkdownMirror(root, item.id) }), /changed after relocation preflight/);
+    assert.ok(durable()[`tasks/${item.id}.md`]);
+    assert.equal(durable()[`tasks/${item.id}.toon`], undefined);
+    assert.equal(readFileSync(join(root, "history", `${item.id}.jsonl`), "utf8"), history);
+  }
+}));
 
 test("atomic relocation replay scans live retained fields before mutating a plain tracker", async () => tracker(async root => {
   const repo = "fixture/issues";

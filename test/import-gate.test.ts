@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { init, create, get, mutateItem, readSettings, normalizeItemId } from "@unbrained/pm-cli/sdk";
+import { init, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
@@ -373,6 +373,97 @@ test("atomic type moves scan the full new file in preview and apply", async () =
       }
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   }
+});
+
+/** Convert an existing task fixture to the released native Markdown representation. */
+async function storeLegacyMarkdownTask(id: string, toon: string, markdown: string): Promise<void> {
+  const { document } = await readLocatedItem({ id, type: "Task", itemPath: toon, item_format: "toon" });
+  fs.writeFileSync(markdown, serializeItemDocument(document, { format: "json_markdown" }));
+  fs.unlinkSync(toon);
+}
+
+for (const atomic of [true, false]) for (const dryRun of [true, false]) test(`format moves scan retained fields in a committed Markdown mirror (atomic=${atomic}, dryRun=${dryRun})`, async () => {
+  for (const field of ["expected_result", "local_review_note", undefined]) {
+    const { root, base, git } = initSyncRepo();
+    const pmRoot = path.join(root, ".agents/pm");
+    const stale = "/" + "tmp/format-move-fixture";
+    const source = issue(44, "Current source", "Clean body");
+    try {
+      const { item } = await createImportMirror({ title: "Existing mirror", type: "Task", tags: "gh:acme/widgets#44",
+        body: stale, expectedResult: "Local acceptance" }, { pmRoot });
+      if (field) await mutateItem({ pmRoot, id: item.id, settings: await readSettings(pmRoot), author: "fixture", op: "update",
+        mutate: document => {
+          Object.assign(document.metadata, { [field]: stale });
+          return { changedFields: [field] };
+        } });
+      const newFile = path.join(pmRoot, "tasks", `${item.id}.toon`);
+      const oldFile = path.join(pmRoot, "tasks", `${item.id}.md`);
+      const history = path.join(pmRoot, "history", `${item.id}.jsonl`);
+      await storeLegacyMarkdownTask(item.id, newFile, oldFile);
+      assert.equal(git(["add", ".agents/pm"]).status, 0);
+      assert.equal(git(["commit", "-m", "Earlier Markdown mirror"]).status, 0);
+      const before = [fs.readFileSync(oldFile, "utf8"), fs.readFileSync(history, "utf8")];
+      const invoke = () => runImport("acme/widgets", root, parseImportOptions({ gate: true, atomic, dryRun, type: "Task" }),
+        { fetchIssues: async () => [source], resolveToken: () => undefined });
+      if (field) await assert.rejects(invoke, (error: unknown) => {
+        assert.ok(error instanceof CommandError);
+        assert.equal(Reflect.get(error, "code"), "github_import_preflight_failed");
+        const findings = JSON.parse(error.message).findings as { item_id: string; field: string }[];
+        assert.ok(findings.some(hit => hit.item_id === item.id && hit.field === field));
+        assert.ok(!findings.some(hit => hit.field === "body"));
+        assert.ok(!error.message.includes(stale));
+        return true;
+      }); else await invoke();
+      if (dryRun || field) {
+        assert.deepEqual([fs.readFileSync(oldFile, "utf8"), fs.readFileSync(history, "utf8")], before);
+        assert.equal(fs.existsSync(newFile), false);
+        assert.equal(fs.existsSync(path.join(pmRoot, "transactions/pm-github")), false);
+      }
+      if (!field && !dryRun) {
+        assert.equal(fs.existsSync(oldFile), false);
+        assert.equal(fs.existsSync(newFile), true);
+        const stored = (await get(item.id, {}, { pmRoot })).item;
+        assert.equal(stored.body, source.body);
+        assert.equal(stored.expected_result, "Local acceptance");
+      }
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  }
+});
+
+for (const sideData of ["annotations", "dependencies"] as const) test(`format preflight checks ${sideData} on an unchanged Markdown mirror`, async () => {
+  const { root, base, git } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const repo = "acme/widgets";
+  const issues = [issue(44, "Current source", "Depends on #45"), issue(45, "Peer", "Clean peer")];
+  const note = { id: 8, body: "Public annotation", user: { login: "octocat" }, created_at: issues[0]!.created_at };
+  const fetchIssues = async () => issues;
+  try {
+    await runImport(repo, root, parseImportOptions({ atomic: true, type: "Task" }), { fetchIssues, resolveToken: () => undefined });
+    const settings = await readSettings(pmRoot);
+    const id = deriveAtomicItemId(repo, 44, settings.id_prefix, normalizeItemId);
+    await mutateItem({ pmRoot, id, settings, author: "fixture", op: "update", mutate: document => {
+      document.metadata.expected_result = "/" + "tmp/retained-on-side-write";
+      return { changedFields: ["expected_result"] };
+    } });
+    const toon = path.join(pmRoot, "tasks", `${id}.toon`);
+    const markdown = path.join(pmRoot, "tasks", `${id}.md`);
+    const history = path.join(pmRoot, "history", `${id}.jsonl`);
+    await storeLegacyMarkdownTask(id, toon, markdown);
+    assert.equal(git(["add", ".agents/pm"]).status, 0);
+    assert.equal(git(["commit", "-m", "Unchanged Markdown mirror"]).status, 0);
+    const before = [fs.readFileSync(markdown, "utf8"), fs.readFileSync(history, "utf8")];
+    const control = await runImport(repo, root, parseImportOptions({ gate: true, atomic: true, dryRun: true, type: "Task" }),
+      { fetchIssues, resolveToken: () => undefined });
+    assert.equal(Reflect.get(control, "wouldUpdate"), 0);
+    for (const dryRun of [true, false]) {
+      await assert.rejects(() => runImport(repo, root, parseImportOptions({ gate: true, atomic: true, dryRun, type: "Task",
+        ...(sideData === "annotations" ? { commentsMode: "annotations" } : { linkDeps: true }) }),
+        { fetchIssues, resolveToken: () => undefined, fetchIssueComments: async source => source.number === 44 ? [note] : [] }),
+      { code: "github_import_preflight_failed" });
+      assert.deepEqual([fs.readFileSync(markdown, "utf8"), fs.readFileSync(history, "utf8")], before);
+      assert.equal(fs.existsSync(toon), false);
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test("gated preview discloses the effective type and comment projection across import modes", async () => {
