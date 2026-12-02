@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { close, create, get, update, getHistoryPath, init, listAllComplete, mutateItem, readSettings, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { close, create, get, update, getHistoryPath, init, listAllComplete, mutateItem, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, rethrowImportPolicy, runImport, validateGithubImportPlan, type GhIssue } from "../index.ts";
 import { withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
@@ -106,6 +106,31 @@ test("round three: closure fences replay their own recorded steps and admit olde
     assert.equal(current.github_closed_at, next.closed_at);
     assert.equal(current.resolution, undefined);
   }
+});
+
+test("round three: fenced closure commits forward ambient index events through the fence", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const options = parseImportOptions({ atomic: true });
+  await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] });
+  const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+  await update(row!.id, { resolution: "Evidence for the first closure" }, { pmRoot });
+  const { item } = await get(row!.id, { full: true }, { pmRoot });
+  const next = { ...issue(1, "closed"), title: "Later closure", closed_at: "2026-03-01T10:00:00Z", updated_at: "2026-03-01T10:00:00Z" };
+  const entry = (await prepareGithubImport(next, repo, options, undefined, item, undefined,
+    { items: [item], releases: [], timeline: async () => [] }))!;
+  let indexed = 0;
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onRead: [], onWrite: [],
+      onIndex: [{ layer: "project", name: "observe-fence-index", run: () => { indexed++; } }] });
+    const result = await importGithubAtomic(pmRoot, repo, [entry], { onTransition: async context => {
+      // The transition callback is awaited inside the fenced commit, so an ambient
+      // index event must reach the caller's hooks through the fence's delegates.
+      if (context.transition === "committed") await runActiveOnIndexHooks({ mode: "fixture-fence" });
+    } });
+    assert.ok("updated" in result && result.updated >= 1);
+  });
+  assert.ok(indexed > 0, "The fenced closure commit must forward ambient index events to the caller's hooks");
+  assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, undefined);
 });
 
 test("round three: a failed policy audit aborts ordinary preflight before any admitted write", async t => {

@@ -2030,7 +2030,10 @@ function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImpor
               { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_import_closure_changed" } });
           }
         }
-        await sourceGuard({ ...context, author: context.actor.author });
+        // Older SDKs supply the mutation document but have no actor field.
+        const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
+        const input = { ...context, author };
+        await sourceGuard(input);
       } }],
     });
     return run();
@@ -3576,7 +3579,9 @@ export async function linkImportedDependencies(
       res = await applyEdge(edge, pmRoot);
     } catch (error: unknown) {
       if (previewPolicy || !(error instanceof PmCliError) || error.code !== "workflow_policy_refused") throw error;
-      const { policy_violations, policy_violation_count, side_effects } = error.context;
+      // Older published SDK declarations predate the workspace audit receipt.
+      const { policy_violations, policy_violation_count } = error.context;
+      const { side_effects } = error.context as typeof error.context & { side_effects?: readonly ImportPolicySideEffect[] };
       policyRefusals.push({ issue: edge.sourceIssue, source_item: edge.sourceId, target_item: edge.targetId, kind: edge.kind,
         code: error.code, policy_violations, policy_violation_count, side_effects });
       res = { ok: false, stderr: error.message };

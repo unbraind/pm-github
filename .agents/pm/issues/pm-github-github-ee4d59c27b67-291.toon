@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-02T03:51:37.695Z"
+updated_at: "2026-12-02T05:34:55.309Z"
 author: pm-github
-comments[37]{created_at,author,text}:
+comments[38]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -46,6 +46,7 @@ comments[37]{created_at,author,text}:
   "2026-12-01T11:03:45.810Z",codex-agent,"The focused round-three cases now pass for stale and ABA closure plans, durable replay of prior steps, an obstructed native policy audit, live dependency receipts, typed staged policy and guard refusals, ordered replay acceptance and refusal, all-skipped plan parity, and strict creation deferrals. The ordered recovery cases assert either both journals commit or the selected source remains byte-identical. The staged policy case omits its disposable audit hash and repair command. Strict creation was verified through the SDK preset rather than writing a derived governance default."
   "2026-12-01T11:07:21.592Z",codex-agent,"Eight isolated behavioral reverts produced ten expected failures. Removing the locked closure guard admitted the stale closure, and retaining only the visible closure comparison admitted the ABA case. Dropping the audit failure classification hid a native workspace audit error. Reverting dependency error projection removed durable rule evidence, and reverting the all-skipped receipt lost the gated plan and digest. Separate replay snapshots failed both cross-journal guard decisions. Replacing staged error promotion with the generic message failed both guard and workflow-policy diagnostic cases. Reverting the README qualification failed the strict-create documentation case. All mutations were restored in the disposable copy."
   "2026-12-02T03:51:37.689Z",pi-glm,"Round four continued the uncommitted review fixes, merged origin/main, and left this item open and unclaimed. Focused files passed 153 tests: test/import-workflow-policy.test.ts, test/refresh.test.ts, and test/import-fidelity.test.ts. Typecheck passed. The ownership inventory was regenerated after the merge.\n\nThread dispositions: PRRT_kwDOTbN4pM69048y is outdated and already caught PlainImportStepError in 2f09751. PRRT_kwDOTbN4pM69049F is outdated; 1d5c872 uses \"Offline tracker operations require ordinary schema files\" and the isolated schema test matches that wording. PRRT_kwDOTbN4pM69049O is outdated; e1953df restored full-import scope and 1d5c872 states that curated and link-only imports do not retain the assignee. PRRT_kwDOTbN4pM69495i is fixed in 1d5c872: updates apply explicit unassignment, omitted assignees are preserved, and strict creation defers both null and omitted assignees. PRRT_kwDOTbN4pM69495l is outdated and factually wrong at the pinned SDK boundary: a primitive guard rejection is wrapped before the staged catch, covered by \"round two: the SDK normalizes primitive guard failures at the staged boundary\". PRRT_kwDOTbN4pM695ckS is factually wrong on the pinned SDK: open and link-only finalization refusals keep fixture_finalize_refused, and \"plain finalization keeps native refusals\" passed unchanged. PRRT_kwDOTbN4pM69-FkJ was already clarified in b8acafd; policy-free apply attempts annotations once after finalization so a failed annotation stays retryable, and the annotation cases still pass.\n\nPRRT_kwDOTbN4pM69_Pnu, PRRT_kwDOTbN4pM69_Pn4, PRRT_kwDOTbN4pM69_PoC, PRRT_kwDOTbN4pM69_PoL, PRRT_kwDOTbN4pM69_PoU, and PRRT_kwDOTbN4pM69_Poe are fixed in 1d5c872. Revert proof recorded before that commit: eight isolated behavioral reverts produced ten expected failures (stale closure, ABA closure, audit-failure classification, dependency receipt, all-skipped plan, separate replay snapshots, generic recovery message, and the README qualification). Those mutations were restored before the commit."
+  "2026-12-02T05:34:52.455Z",pi-glm,"Exact-head CI on 29c4e2b failed in the test (26) lane with two real causes, both fixed for the next push. First, the packed minimum-SDK consumer (2026.10.23) rejected three new index.ts accesses: the fence guard passed a fresh object literal with an author key the older BeforeMutationHookContext type lacks and read context.actor directly, and the live dependency refusal read side_effects from PmCliErrorContext before that field existed. The fence now derives the author through the same optional-actor cast the staged preview guard uses and forwards a variable, and the dependency refusal reads the audit receipt through a widened context view, matching rethrowImportPolicy's compatibility cast. test/minimum-sdk-consumer.test.ts passes: the packed extension type-checks and imports against the declared minimum SDK.\n\nSecond, the release gate's exact coverage measured index.ts functions at 99.59 percent: the closure fence's onIndex delegate was never invoked because the SDK dispatches index hooks only from its reindex and gc paths. A focused instrumented run of the fence tests confirmed counts of 226 (onRead), 168 (onWrite) and 0 (onIndex) for the three delegates. The new case \"fenced closure commits forward ambient index events through the fence\" awaits an SDK index dispatch inside the committed transition of a fenced closure commit and asserts the caller's ambient hook observes it, mirroring the owner wrapper's existing index-forwarding guarantee. Revert proof: removing the fence's onIndex forwarding made the new case fail its assertion; restoring it passed. The full round-three set, the staged-guard author cases and the minimum-SDK consumer all pass after both fixes."
 files[7]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
@@ -54,7 +55,7 @@ files[7]{path,scope}:
   test/import-workflow-policy.test.ts,project
   test/refresh.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[2]:
+tests[3]:
   - command: node --test --test-concurrency=1 test/import-workflow-policy.test.ts
     path: test/import-workflow-policy.test.ts
     scope: project
@@ -69,6 +70,13 @@ tests[2]:
     provenance:
       author: codex-agent
       created_at: "2026-12-01T03:21:18.547Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts
+    scope: project
+    provenance:
+      author: pi-glm
+      created_at: "2026-12-02T05:34:55.215Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:
