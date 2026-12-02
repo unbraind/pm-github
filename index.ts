@@ -6535,13 +6535,13 @@ async function fetchProjectItems(projectId: string, token: string | undefined, r
   return items;
 }
 
-/** Recheck a delayed Status target on its board without repaging the board inventory. */
+/** Read a single Status target and verify its board and card identity. */
 async function fetchProjectStatusCard(projectId: string, cardId: string, token: string | undefined): Promise<ProjectItem> {
   const query = `query($card:ID!){ node(id:$card){ ... on ProjectV2Item { project{ id } ${projectItemSelection} } } }`;
   const response = await githubGraphQLResponse<{ node: (GraphqlProjectItemNode & { project?: { id: string } }) | null }>(token, query, { card: cardId });
   const node = response.data!.node;
   if (response.errors?.length || node?.id !== cardId || node.project?.id !== projectId || !hasProjectInventoryIdentity(node)) {
-    throw new CommandError("Projects Status card binding changed or could not be verified after waiting to dispatch.");
+    throw new CommandError("Projects Status card binding changed or could not be verified. Build a fresh Projects sync plan.");
   }
   return normalizeProjectItemNode(node);
 }
@@ -7251,9 +7251,14 @@ async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
     const cards = await fetchProjectItems(meta.id, token, true);
     // The provider may acknowledge a new card before it reaches an inventory page.
     if (steps.attachment.outcome !== "reused" && !cards.some(card => card.id === cardId)) {
-      cards.push({ id: cardId, content: statusPlan.issueRepo
-        ? { typename: "Issue", title: statusPlan.title, repo: statusPlan.issueRepo, number: statusPlan.issueNumber }
-        : { typename: "DraftIssue", title: statusPlan.title } });
+      if (steps.attachment.outcome === "confirmed" && preference.boardBaseline) {
+        // An issue acknowledgement can refer to an existing card with an assigned Status.
+        cards.push(await fetchProjectStatusCard(meta.id, cardId, token));
+      } else {
+        cards.push({ id: cardId, content: statusPlan.issueRepo
+          ? { typename: "Issue", title: statusPlan.title, repo: statusPlan.issueRepo, number: statusPlan.issueNumber }
+          : { typename: "DraftIssue", title: statusPlan.title } });
+      }
     }
     return replanProjectPush(statusPlan, meta, ref, pmRoot, cards, options);
   });

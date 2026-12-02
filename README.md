@@ -876,10 +876,11 @@ earlier tag write in the receipt. With `--push --pull --prefer github`, the pull
 authority for its cards across push revalidation. The push can still repair
 their tracker tags. Under `--prefer github`, the push asks for a fresh plan
 before replacing an assigned Status on a card discovered after planning or
-when the selected option or its field-value timestamp changes. Newly created
-drafts still get the mapped Status. GitHub Status writes run one at a time with
-at least a second between them. The per-row rechecks also cover delayed tag-only
-repairs.
+when the selected option or its field-value timestamp changes. When an
+acknowledged issue card is missing from inventory, the push reads that card
+directly. A failed read also requires a fresh plan. Newly created drafts still
+get the mapped Status. GitHub Status writes run one at a time with at least a
+second between them. The per-row rechecks also cover delayed tag-only repairs.
 With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live

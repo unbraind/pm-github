@@ -1566,6 +1566,12 @@ for (const scenario of ["changed option", "restored option", "untouched option"]
 for (const scenario of [
   { name: "issue reused during lookup", arrival: "issueOrPullRequest", attachment: "reused", assigned: true, preserve: true },
   { name: "issue confirmed by attachment", arrival: "addProjectV2ItemById", attachment: "confirmed", assigned: true, preserve: true },
+  { name: "acknowledgement lag with assigned Status", arrival: "addProjectV2ItemById", attachment: "confirmed",
+    assigned: true, preserve: true, visibility: "direct" },
+  { name: "acknowledgement lag with unset Status", arrival: "addProjectV2ItemById", attachment: "confirmed",
+    assigned: false, preserve: false, visibility: "direct" },
+  { name: "acknowledgement lag with unavailable card", arrival: "addProjectV2ItemById", attachment: "confirmed",
+    assigned: true, preserve: true, visibility: "unavailable" },
   { name: "unset Status on a reused issue", arrival: "issueOrPullRequest", attachment: "reused", assigned: false, preserve: false },
   { name: "new draft", arrival: "addProjectV2DraftIssue", attachment: "attached", assigned: true, preserve: false },
 ]) test(`GitHub preference fences newly discovered card Status (${scenario.name})`, async t => {
@@ -1578,9 +1584,9 @@ for (const scenario of [
     : { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } };
   if (!scenario.assigned) delete card.fieldValueByName;
   const cards: BoardNode[] = [];
-  await withMockGithub(board(cards, (_req, res, body) => {
+  const provider = board(cards, (_req, res, body) => {
     const { query, variables } = JSON.parse(body) as GraphqlCall;
-    if (query.includes(scenario.arrival)) cards.push(card);
+    if (query.includes(scenario.arrival) && !scenario.visibility) cards.push(card);
     if (query.includes("issueOrPullRequest")) {
       jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
     } else if (query.includes("addProjectV2ItemById")) {
@@ -1592,16 +1598,29 @@ for (const scenario of [
       card.fieldValueByName = { name: "Todo", optionId: String(variables.o) };
       jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
     }
-  }), async server => {
+  });
+  await withMockGithub((req, res, body, base) => {
+    const { query, variables } = JSON.parse(body) as GraphqlCall;
+    if (scenario.visibility === "direct" && query.includes("node(id:$card)")) {
+      assert.equal(variables.card, cardId);
+      jsonResponse(res, 200, { data: { node: { ...card, project: { id: "board" } } } });
+    } else {
+      provider(req, res, body, base);
+    }
+  }, async server => {
     const { result } = await sync(root, { push: true, pull: true, apply: true, prefer: "github", ids: id });
     assert.equal(card.fieldValueByName?.optionId, scenario.preserve ? "done" : "todo");
+    const directReads = server.requests.filter(request => request.body.includes("node(id:$card)"));
+    assert.equal(directReads.length, scenario.visibility ? 1 : 0);
     const writes = server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue"));
     assert.equal(writes.length, scenario.preserve ? 0 : 1);
+    const statusError = scenario.visibility === "unavailable"
+      ? "Projects Status card binding changed or could not be verified. Build a fresh Projects sync plan."
+      : "GitHub Status changed after planning. Build a fresh Projects sync plan.";
     assert.deepEqual(result, { project: "acme/5", prefer: "github", pushed: 1, pushPartial: scenario.preserve ? 1 : 0,
       pushFailed: 0, pulled: 0, pullFailed: 0, pushReceipts: [{ pmId: id, cardId, outcome: scenario.preserve ? "partial" : "applied",
         attachment: { outcome: scenario.attachment }, trackerTag: { outcome: "written" },
-        status: scenario.preserve ? { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." }
-          : { outcome: "updated" } }] });
+        status: scenario.preserve ? { outcome: "failed", error: statusError } : { outcome: "updated" } }] });
   });
   const item = (await sdkGet(id, {}, { pmRoot: root })).item;
   assert.deepEqual(item.tags, [projectItemTag(REF, cardId)]);
