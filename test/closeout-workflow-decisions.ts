@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { get } from "@unbrained/pm-cli/sdk";
 import type { runCloseout } from "../closeout.ts";
-import { branch, claimKinds, fixture, setup } from "./helpers/closeout-workflow.ts";
+import { branch, claimKinds, finish, fixture, preparePublication, setup, verifyPreparedTracker } from "./helpers/closeout-workflow.ts";
 import type { DecisionCase, WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 /** Reuse immutable input baselines; the workflow resets Git and tracker state before every cell. */
@@ -161,8 +161,8 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
   const expected = expectedDecision(cell);
   test(`item decision end to end: ${selection} / ${competitor} / ${peer} / primary=${primaryClaim} / competitor=${competitorClaim}`, async () => {
     const f = await decisionFixture(cell);
-    const result = await f.run(["Prepare sync branch from default branch", "Close delivered tracker items", "Gate proposed commit",
-      "Check caller changelog policy", "Commit gated closeout changes and open review PR"]);
+    const result = await f.run(["Prepare sync branch from default branch", "Close delivered tracker items", preparePublication,
+      "Gate proposed commit", verifyPreparedTracker, "Check caller changelog policy", "Commit gated closeout changes and open review PR"]);
     const report = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as Awaited<ReturnType<typeof runCloseout>>;
     const item = (await get(f.id, {}, { pmRoot: f.pmRoot, noExtensions: true })).item;
     assert.equal(f.env.PEER_RETAG_APPLIED === "true", peer === "retag mid-run");
@@ -203,6 +203,13 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
       assert.deepEqual(report.plan.filter(row => row.code !== "not_delivery").sort((a, b) => a.pr - b.pr).map(row => [row.pr, row.action, row.code]),
         expected.candidates.map(pr => [pr, pr === chosen ? "close" : "skip", pr === chosen ? "head_checks_passed" : "duplicate_selection"]));
       assert.match(body, new RegExp(`"pr": ${chosen},\\s*"action": "close"`));
+      const summary = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { skipped_evidence?: unknown[] };
+      assert.deepEqual(summary.skipped_evidence ?? [], report.plan.filter(row => row.code === "duplicate_selection").map(row => {
+        const check = report.checks.find(entry => entry.pr === row.pr);
+        return { item: row.item, pr: row.pr, action: row.action, code: row.code,
+          ...(check ? { check_evidence: { code: check.code, rule: check.rule, reason: check.reason } } : {}),
+          commit_evidence: { selection: "unreported", recheck: competitor === "failed evidence fetch" ? "unavailable" : "readable" } };
+      }));
       assert.doesNotMatch(body, /"action": "needs_review"|"action": "refuse"/);
       assert.equal(f.git("ls-tree", "--name-only", published, ".agents/pm/closeout-review.json"), "");
     } else if (expected.held) {
@@ -210,8 +217,11 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
       assert.deepEqual(held.map(row => [row.pr, row.action, row.code, row.candidates]),
         expected.candidates.map(pr => [pr, "needs_review", "needs_review", expected.candidates]));
       for (const row of held) assert.ok(row.missing_evidence?.every(gap => expected.candidates.includes(gap.pr)) ?? true);
-      const review = JSON.parse(f.git("show", `${published}:.agents/pm/closeout-review.json`)) as { needs_review: { candidates: number[] }[] };
+      const review = JSON.parse(f.git("show", `${published}:.agents/pm/closeout-review.json`)) as { needs_review: { candidates: number[]; reason: string }[] };
       assert.deepEqual(review.needs_review.map(row => row.candidates), [expected.candidates]);
+      assert.deepEqual(review.needs_review.map(row => row.reason), [held[0]!.reason]);
+      const summary = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { plan: { action: string; reason?: string }[] };
+      assert.deepEqual(summary.plan.filter(row => row.action === "needs_review").map(row => row.reason), held.map(row => row.reason));
       assert.match(body, /"action": "needs_review"/);
       assert.doesNotMatch(body, /"action": "close"|"action": "refuse"/);
     } else {
@@ -220,4 +230,30 @@ for (const cell of decisionCases.slice(0, testDepth(decisionCases.length))) {
     }
     if (!closes) assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge .*--auto/);
   });
+}
+
+for (const [competitor, recheck] of [
+  ["failed commit fetch", "unavailable"],
+  ["truncated commits", "unavailable"],
+  ["commit fetch recovered", "readable"],
+] as const) {
+  test(`superseded attribution evidence survives ${competitor} with passing head checks`, async () => fixture(async f => {
+    const result = await f.run([...setup, ...finish]);
+    assert.equal(result.code, 0, result.out);
+    assert.doesNotMatch(result.out, /Private commit response body/);
+    if (competitor !== "truncated commits") assert.equal(f.env.COMPETITOR_COMMIT_REQUESTED, "true");
+    const report = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as Awaited<ReturnType<typeof runCloseout>>;
+    assert.equal(report.closed, 1);
+    assert.ok(report.plan.some(row => row.pr === 1 && row.code === "duplicate_selection"));
+    assert.equal(report.checks.find(check => check.pr === 1)?.code, "head_checks_passed");
+    const body = readFileSync(f.env.PR_BODY!, "utf8");
+    assert.doesNotMatch(body, /Private commit response body|Automatic merge is disabled/);
+    assert.match(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge 7 .*--auto --squash/);
+    const published = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(body)![1]!) as { skipped_evidence?: {
+      pr: number; check_evidence: { code: string }; commit_evidence: { selection: string; recheck: string };
+    }[] };
+    const superseded = published.skipped_evidence?.find(row => row.pr === 1);
+    assert.equal(superseded?.check_evidence.code, "head_checks_passed");
+    assert.deepEqual(superseded?.commit_evidence, { selection: "unreported", recheck });
+  }, { selection: "explicit delivery tag", competitor, peer: "none", primaryClaim: "closing keyword", competitorClaim: "commit claim" }));
 }

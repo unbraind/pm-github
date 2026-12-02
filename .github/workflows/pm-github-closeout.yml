@@ -409,6 +409,7 @@ jobs:
           cat >> "${RUNNER_TEMP}/pm-github-sync-scope.sh" <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
+            local publication="${4:-No branch was published.}" safe_fallback="${5:-}"
             local diagnostic="${RUNNER_TEMP}/pm-github-diagnostic.json" patch="${RUNNER_TEMP}/pm-github-diagnostic.patch" compatibility_hint=""
             # Only the preflight hint grammar is allowed in a failure annotation.
             local hint_pattern='^pm CLI (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2} is newer than the newest host this pm-github release was tested with \((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\); continuing\. If the apply step fails, (move the workflow pin to a newer pm-github release\.|remove or update the pm-github-version hold that selected pm-github (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9]+)?, or move the workflow pin to a newer pm-github release\.)$'
@@ -417,15 +418,147 @@ jobs:
             fi
             if ! pm github workflow-diagnostic --report "${report_file}" --error-file "${error_file}" --diff "${diff_file}" --json > "${diagnostic}" 2>/dev/null ||
               ! jq -se 'length == 1 and (.[0].reason | type == "string")' "${diagnostic}" >/dev/null 2>&1; then
-              printf '::error::%sFailure diagnostic unavailable. Review the failed step before retrying. No branch was published.\n' "${compatibility_hint:+${compatibility_hint} }"
+              printf '::error::%s%s %s\n' "${compatibility_hint:+${compatibility_hint} }" "${safe_fallback:-Failure diagnostic unavailable. Review the failed step before retrying.}" "${publication}"
               return 0
             fi
             { printf '%s\n' '--- /dev/null' '+++ b/workflow-diagnostic.txt' '@@ -0,0 +1 @@'; jq -r '"+" + (.reason | gsub("[\\r\\n]"; " "))' "${diagnostic}"; } > "${patch}"
             if pm github gate --diff "${patch}" --json > "${RUNNER_TEMP}/pm-github-diagnostic-gate.json" 2> "${RUNNER_TEMP}/pm-github-diagnostic-gate.err"; then
-              jq -r --arg hint "${compatibility_hint}" '"::error::" + (if $hint == "" then "" else $hint + " " end) + (.reason | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
+              jq -r --arg hint "${compatibility_hint}" --arg publication "${publication}" '"::error::" + (if $hint == "" then "" else $hint + " " end) + (.reason | sub("No branch was published\\.$"; $publication) | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
             else
-              echo "::error::${compatibility_hint:+${compatibility_hint} }Failure diagnostic blocked by the privacy gate; review source content before retrying. No branch was published."
+              echo "::error::${compatibility_hint:+${compatibility_hint} }Failure diagnostic blocked by the privacy gate; review source content before retrying. ${publication}"
             fi
+          }
+          # Scan complete generated text in the same added-diff form as a tracker change.
+          gate_closeout_text() {
+            local content_file="$1" public_name="$2" patch="${RUNNER_TEMP}/pm-github-closeout-text.patch"
+            {
+              printf '%s\n' '--- /dev/null' "+++ b/${public_name}"
+              printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${content_file}")"
+              sed 's/^/+/' "${content_file}"
+            } > "${patch}"
+            pm github gate --diff "${patch}" --json
+          }
+          # Compare the bytes Git would stage, including its clean conversion.
+          # An existing index entry must already match before we reuse its path.
+          place_closeout_report() {
+            local input="$1" target="$2" expected="$3"
+            # Git exempts tracked paths from ignore rules. Accept only status 1
+            # (not ignored), and let reservation try the alternate otherwise.
+            if git check-ignore --quiet -- "./${target}"; then
+              return 1
+            else
+              [[ $? == 1 ]] || return 1
+            fi
+            if git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1; then
+              [[ "$(git rev-parse --verify ":${target}" 2>/dev/null)" == "${expected}" ]] || return 1
+            elif git cat-file -e "HEAD:${target}" 2>/dev/null; then
+              # Respect a staged deletion even if a worktree file is present.
+              return 1
+            elif [[ ! -e "${target}" && ! -L "${target}" ]]; then
+              [[ "$(git hash-object --path="${target}" -- "${input}" 2>/dev/null)" == "${expected}" ]] || return 1
+              cp --no-clobber --no-target-directory -- "${input}" "${target}" || return 1
+            fi
+            [[ -f "${target}" && ! -L "${target}" ]] &&
+              [[ "$(git hash-object --path="${target}" -- "${target}" 2>/dev/null)" == "${expected}" ]]
+          }
+          # Each blob stays below GitHub’s 50 MiB warning and 100 MiB block.
+          closeout_report_blob_limit=16777216
+          reserve_closeout_report() {
+            local input="$1" target="$2" expected fingerprint bytes
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes > closeout_report_blob_limit )); then
+              echo "::error::A closeout report file exceeds the Git blob budget." >&2
+              return 1
+            fi
+            expected="$(git hash-object --no-filters -- "${input}")" || return 1
+            if ! place_closeout_report "${input}" "${target}" "${expected}"; then
+              fingerprint="$(sha256sum < "${input}")" || return 1
+              target="${target%.*}-${fingerprint%% *}.${target##*.}"
+              if ! place_closeout_report "${input}" "${target}" "${expected}"; then
+                echo "::error::Cannot reserve the closeout report path. Both destinations are ignored, occupied by different content, or unavailable." >&2
+                return 1
+              fi
+            fi
+            printf '%s\n' "${target}"
+          }
+          # Record every output so the staged and committed blobs can be verified.
+          record_closeout_report_file() {
+            local input="$1" target="$2" receipt="$3" stored
+            stored="$(reserve_closeout_report "${input}" "${target}")" || return 1
+            printf '%s\0%s\0' "${input}" "${stored}" >> "${receipt}" || return 1
+            printf '%s\n' "${stored}"
+          }
+          # Keep ordinary reports as JSON. Larger reports use ordered UTF-8 parts
+          # and a Markdown table of contents with links relative to the index.
+          prepare_closeout_report() {
+            local input="$1" target="$2" receipt="$3" bytes directory digest piece stored
+            local marker='-- end of closeout part --'
+            : > "${receipt}" || return 1
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes <= closeout_report_blob_limit )); then
+              record_closeout_report_file "${input}" "${target}" "${receipt}"
+              return
+            fi
+            digest="$(sha256sum < "${input}")" || return 1
+            digest="${digest%% *}"
+            directory="$(mktemp -d "${RUNNER_TEMP}/pm-github-closeout-parts.XXXXXXXX")" || return 1
+            if ! node --input-type=module - "${input}" "${directory}" "${closeout_report_blob_limit}" "${marker}" <<'REPORT_PARTS'
+          import { closeSync, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          const [input, directory, byteLimit, marker] = process.argv.slice(2);
+          // A cut inside a JSON string can leave significant trailing spaces.
+          const trailer = Buffer.from(marker + "\n");
+          const limit = Number(byteLimit) - trailer.length;
+          const buffer = Buffer.alloc(limit + 1);
+          const fd = openSync(input, "r");
+          try {
+            const { size } = fstatSync(fd);
+            for (let offset = 0, part = 1; offset < size; part++) {
+              const length = Math.min(buffer.length, size - offset);
+              for (let read = 0; read < length;) {
+                const count = readSync(fd, buffer, read, length - read, offset + read);
+                if (count === 0) throw new Error("Closeout report ended unexpectedly.");
+                read += count;
+              }
+              let end = Math.min(limit, length);
+              if (end < length) {
+                // Prefer a nearby newline. A single long line can still span parts.
+                const newline = buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
+                if (newline >= limit / 2) end = newline;
+                else while ((buffer[end] & 0xc0) === 0x80) end--;
+              }
+              const name = "part-" + String(part).padStart(8, "0") + ".txt";
+              writeFileSync(join(directory, name), Buffer.concat([buffer.subarray(0, end), trailer]));
+              offset += end;
+            }
+          } finally {
+            closeSync(fd);
+          }
+          REPORT_PARTS
+            then
+              return 1
+            fi
+            {
+              printf '# Closeout report parts\n\n'
+              printf 'Download the raw parts. Remove the final `%s` marker and its terminating newline from each part. Concatenate the remaining bytes in the listed order to recover the JSON report.\n\n' "${marker}"
+              printf 'Bytes: %s\n\nSHA-256: `%s`\n\n' "${bytes}" "${digest}"
+              local number=0
+              for piece in "${directory}"/part-*.txt; do
+                stored="$(record_closeout_report_file "${piece}" "${target%.json}-${digest}-${piece##*/}" "${receipt}")" || return 1
+                number=$((number + 1))
+                printf -- '- [Part %s](%s)\n' "${number}" "${stored##*/}"
+              done
+            } > "${directory}/index.md" || return 1
+            record_closeout_report_file "${directory}/index.md" "${target%.json}-parts.md" "${receipt}"
+          }
+          verify_closeout_report() {
+            local revision="$1" receipt="$2" input target
+            [[ -s "${receipt}" ]] || return 1
+            while IFS= read -r -d '' input; do
+              IFS= read -r -d '' target || return 1
+              git show "${revision}:${target}" 2>/dev/null | cmp -s -- "${input}" - || return 1
+            done < "${receipt}"
+            [[ -z "${input}" ]]
           }
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
@@ -718,10 +851,28 @@ jobs:
             report_workflow_failure "${RUNNER_TEMP}/pm-github-closeout.json" "${RUNNER_TEMP}/pm-github-closeout.err"
             exit 1
           fi
-          jq -e '.command == "github closeout" and .dry_run == false and .failed == 0 and (.closed | type == "number")' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null
+          # Require a single complete closeout receipt before projecting public evidence.
+          # A dependent-hold row carries its blocker evidence in missing_evidence without
+          # delivery candidates, so candidate-less review rows are valid only with evidence.
+          if ! jq -se '
+            def number_id: type == "number" and . >= 1 and floor == .;
+            length == 1 and (.[0] | .command == "github closeout" and .dry_run == false and .failed == 0
+              and (.closed | type == "number" and . >= 0 and floor == .)
+              and (if has("checks") then (.checks | type == "array" and all(.[];
+                (.pr | number_id) and (.code | type == "string") and (.rule | type == "string") and (.reason | type == "string"))) else true end)
+              and (.plan | type == "array" and all(.[];
+                (.item | type == "string") and (.pr | number_id) and (.code | type == "string")
+                and (.reason | type == "string")
+                and (.action == "close" or .action == "skip" or .action == "needs_review" or .action == "refuse")
+                and (if has("candidates") then (.candidates | type == "array" and all(.[]; number_id)) else .action != "needs_review" or has("missing_evidence") end)
+                and (if has("missing_evidence") then (.missing_evidence | type == "array" and all(.[];
+                  (.pr | number_id) and (.code | type == "string") and (.reason | type == "string"))) else true end))))
+          ' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null 2>&1; then
+            echo "::error::Malformed closeout receipt. Cannot publish review evidence."
+            exit 1
+          fi
           # Only a local tracker refusal makes missing head evidence actionable.
           # Foreign, terminal, excluded and unlinked PRs cannot block this run.
-          jq -e 'all(.plan[]; (.code | type) == "string")' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null
           if jq -e 'any(.plan[]; .action == "skip" and (.code == "head_evidence_unavailable" or .code == "required_checks_unverified"))' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null; then
             report_workflow_failure "${RUNNER_TEMP}/pm-github-closeout.json" /dev/null
             exit 1
@@ -734,23 +885,209 @@ jobs:
           # Persist only safe attribution facts so an all-held run can still open a review PR.
           # A close-policy refusal is per-item actionable data, so it joins the same review
           # artifact: the item stays open and the refusal must stay visible after publication.
-          review_file="${PM_SYNC_TRACKER}/closeout-review.json"
+          review_file=""
           review_count="$(jq '([.plan[] | select(.action == "needs_review")] | length) + ([.plan[] | select(.action == "refuse")] | length)' "${RUNNER_TEMP}/pm-github-closeout.json")"
           if [[ "${review_count}" != 0 ]]; then
             jq '
+              def distinct_decisions: unique_by([.item, .reason, .pr, .candidates, .missing_evidence]);
               ([.plan[] | select(.action == "refuse")
                 | {item, action, pr: (first(.missing_evidence[]? | select(.code == "close_refused") | .pr) // .pr), reason}
                   + (if .candidates then {candidates} else {} end)
-                  + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item)) as $refused
+                  + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions) as $refused
               | {needs_review: ([.plan[] | select(.action == "needs_review")
-                  | {item, action, candidates} + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item))}
+                  | {item, action, reason}
+                    + (if .candidates then {candidates} else {} end)
+                    + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions)}
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
-            ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${review_file}"
-          elif [[ -f "${review_file}" ]]; then
-            rm -- "${review_file}"
+            ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
+            gate_closeout_text "${RUNNER_TEMP}/pm-github-closeout-review.json" closeout-review.json
+            review_file="$(prepare_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" \
+              "${PM_SYNC_TRACKER}/closeout-review.json" "${RUNNER_TEMP}/pm-github-closeout-review.paths")"
           fi
           printf 'CLOSEOUT_REVIEW=%s\n' "${review_count}" >> "${GITHUB_ENV}"
+          printf 'CLOSEOUT_REVIEW_FILE=%s\n' "${review_file}" >> "${GITHUB_ENV}"
           printf 'CLOSEOUT_CLOSED=%s\n' "$(jq -r '.closed' "${RUNNER_TEMP}/pm-github-closeout.json")" >> "${GITHUB_ENV}"
+
+      - name: Prepare bounded closeout publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow" "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          check_sync_scope
+          stage_sync_paths "${tracker_scope[@]}"
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
+             ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
+            echo "::error::The staged closeout review report differs from the generated evidence."
+            exit 1
+          fi
+          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
+            exit 0
+          fi
+          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
+          : > "${links_file}"
+          while IFS= read -r changed; do
+            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
+              item_id="${changed##*/}"
+              item_id="${item_id%.toon}"
+              # The default-branch link is the permanent one after merge; the branch link
+              # shows the proposed item while the review PR is open.
+              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
+            fi
+          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+            review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${review_url_path}" >> "${links_file}"
+          fi
+          if [[ ! -s "${links_file}" ]]; then
+            echo "::error::Closeout changed tracker state but no item link could be generated."
+            exit 1
+          fi
+          # The receipt retains head checks after selection but omits the
+          # original commit read for superseded candidates. Report a separate,
+          # bounded recheck without publishing any GitHub response content.
+          commit_reads="${RUNNER_TEMP}/pm-github-closeout-commit-reads.jsonl"
+          : > "${commit_reads}"
+          recheck_request() {
+            case "${recheck_kind}" in
+              metadata)
+                gh api "${recheck_endpoint}" |
+                  jq -ser --argjson pr "${recheck_value}" --arg repo "${REPOSITORY}" '
+                    select(length == 1) | .[0] | select(.number == $pr and .merged == true
+                      and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
+                    | .commits | select(type == "number" and . >= 0 and floor == .)'
+                ;;
+              commits)
+                gh api "${recheck_endpoint}" --paginate |
+                  jq -se --argjson expected "${recheck_value}" '
+                    length > 0 and all(.[]; type == "array") and
+                    (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))'
+                ;;
+              *) return 2 ;;
+            esac
+          }
+          export -f recheck_request
+          recheck_deadline=$((SECONDS + 30))
+          # A single hard timeout covers each API call and its validation.
+          # Literal durations keep the command visible to release attestation.
+          recheck_api() {
+            local -x recheck_kind="$1" recheck_endpoint="$2" recheck_value="$3"
+            local remaining=$((recheck_deadline - SECONDS))
+            (( remaining > 0 )) || return 124
+            case "${remaining}" in
+              1) timeout --signal=KILL 1s bash -o pipefail -c recheck_request ;;
+              2) timeout --signal=KILL 2s bash -o pipefail -c recheck_request ;;
+              3) timeout --signal=KILL 3s bash -o pipefail -c recheck_request ;;
+              4) timeout --signal=KILL 4s bash -o pipefail -c recheck_request ;;
+              *) timeout --signal=KILL 5s bash -o pipefail -c recheck_request ;;
+            esac 2>/dev/null
+          }
+          while IFS= read -r pr; do
+            (( SECONDS < recheck_deadline )) || break
+            endpoint="repos/${REPOSITORY}/pulls/${pr}"
+            status=unavailable
+            if expected="$(recheck_api metadata "${endpoint}" "${pr}")" &&
+              recheck_api commits "${endpoint}/commits?per_page=100" "${expected}" >/dev/null; then
+              status=readable
+            fi
+            jq -nc --argjson pr "${pr}" --arg status "${status}" '{$pr, $status}' >> "${commit_reads}"
+          done < <(jq -r '[.plan[] | select(.code == "duplicate_selection") | .pr] | unique[]' "${RUNNER_TEMP}/pm-github-closeout.json")
+
+          # Keep actionable decisions, informational candidate evidence, and counts.
+          summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
+          jq --slurpfile commit_reads "${commit_reads}" '.plan as $all
+            | def routine: .code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged";
+              def decision_fields: {item, pr, action, code} + (if has("candidates") then {candidates} else {} end)
+                + (if has("missing_evidence") then {missing_evidence} else {} end);
+              INDEX(.checks[]?; .pr | tostring) as $checks
+            | INDEX($commit_reads[]; .pr | tostring) as $reads
+            | [$all[] | select(routine | not) | {reason} as $explanation | decision_fields
+                | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end
+                | if .action == "needs_review" or .action == "refuse" then . + $explanation else . end] as $plan
+            | {plan: $plan,
+               counts: {close: ([$plan[] | select(.action == "close")] | length),
+                        refuse: ([$plan[] | select(.action == "refuse")] | length),
+                        skip: ([$plan[] | select(.action == "skip")] | length),
+                        needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
+               skipped: ([$all[] | select(routine)] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}
+              + ([$all[] | select(routine and (.code == "duplicate_selection" or has("candidates") or has("missing_evidence")))
+                  | decision_fields | (.pr | tostring) as $pr
+                  | if .code == "duplicate_selection" then
+                      . + {commit_evidence: {selection: "unreported", recheck: ($reads[$pr].status // "not_checked")}}
+                        + (if $checks[$pr] then {check_evidence: ($checks[$pr] | {code, rule, reason})} else {} end)
+                    else . end]
+                 | if length == 0 then {} else {skipped_evidence: .} end)' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
+          # The PR title, summary sentence and commit message all come from the
+          # per-action counts the projection above derived from the same plan
+          # JSON the run wrote, never from a second computation. A plan without
+          # a close action publishes review evidence, never closure wording.
+          closeout_publication_text() {
+            local counts
+            counts="$(jq -r '"close \(.counts.close), skip \(.counts.skip), refuse \(.counts.refuse), needs_review \(.counts.needs_review)"' "${summary_file}")"
+            if [[ "$(jq -r '.counts.close' "${summary_file}")" != 0 ]]; then
+              printf '%s\n' "chore(pm): close items delivered by merged pull requests"
+              printf '%s\n' "The closeout command verified delivery and head checks for closed items. Items held for review remain open. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
+            else
+              printf '%s\n' "chore(pm): record merged-PR closeout review candidates"
+              printf '%s\n' "No items were closed by this closeout run; it records merged-PR closeout review candidates only. Plan actions: ${counts}; items held for review remain open. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
+            fi
+          }
+          mapfile -t closeout_publication < <(closeout_publication_text)
+          if [[ ${#closeout_publication[@]} != 2 || -z "${closeout_publication[0]}" || -z "${closeout_publication[1]}" ]]; then
+            echo "::error::Cannot derive the closeout PR title and summary from the plan action counts."
+            exit 1
+          fi
+          printf '%s\n' "${closeout_publication[0]}" > "${RUNNER_TEMP}/pm-github-closeout-title"
+          closeout_summary="${closeout_publication[1]}"
+          gate_closeout_text "${summary_file}" closeout-summary.json
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          closeout_body_intro() {
+            printf '%s\n\n' "Automated pm-github merged-PR closeout for ${REPOSITORY}."
+            printf '%s\n\n' "${closeout_summary}"
+            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+              printf '%s\n\n' "Automatic merge is disabled because the plan holds items for review (delivery attribution or policy-refused closes); every candidate, evidence gap and refusal requires human review before landing. Any previous auto-merge request was explicitly disabled before this run."
+            fi
+          }
+          {
+            closeout_body_intro
+            printf '%s\n\n' "Tracker items changed:"
+            cat "${links_file}"
+            printf '\n%s\n\n%s\n' 'Closeout plan (routine skips counted by reason):' '```json'
+            cat "${summary_file}"
+            printf '%s\n' '```'
+          } > "${body_file}"
+          # UTF-8 bytes conservatively bound GitHub's character count. Compare
+          # the complete rendered body, including its Markdown and trailing newline.
+          if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
+            report_path="$(prepare_closeout_report "${summary_file}" "${PM_SYNC_TRACKER}/closeout-summary.json" \
+              "${RUNNER_TEMP}/pm-github-closeout-summary.paths")"
+            stage_sync_paths "${tracker_scope[@]}"
+            if ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
+              echo "::error::The staged closeout summary differs from the generated evidence."
+              exit 1
+            fi
+            {
+              closeout_body_intro
+              printf '%s\n\n' "The inline decisions and tracker links exceeded the PR body budget. The complete report linked below contains all actionable decisions and the reported candidate evidence."
+              printf '%s\n\n%s\n' 'Routine skip counts and action totals:' '```json'
+              jq 'del(.plan, .skipped_evidence)' "${summary_file}"
+              printf '%s\n\n' '```'
+            } > "${body_file}"
+            printf '%s\n' "${report_path}" > "${RUNNER_TEMP}/pm-github-closeout-overflow"
+          fi
+          # Caller generators can read the index. Freeze their tracker inputs
+          # only after every workflow-owned report has been staged.
+          git write-tree > "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+
+      # The npm script and its lifecycle hooks can read and log the index.
+      - name: Gate prepared closeout changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          gate_sync_change
 
       - name: Run caller post-closeout script
         shell: bash
@@ -769,6 +1106,20 @@ jobs:
           set -euo pipefail
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           gate_sync_change
+
+      - name: Verify prepared closeout tracker
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          snapshot="${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          if [[ -f "${snapshot}" ]]; then
+            IFS= read -r prepared_tree < "${snapshot}"
+            if ! git diff --cached --quiet "${prepared_tree}" -- "${tracker_scope[@]}"; then
+              echo "::error::The caller post-script changed the prepared tracker. Generate artifacts from the staged tracker without changing its inputs."
+              exit 1
+            fi
+          fi
 
       # The caller check can log a diff. Run it after the privacy scan and only
       # when publication is needed, so no-op runs can clean up stale review PRs.
@@ -852,7 +1203,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trap 'echo "::error::Closeout publication refused; token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs."' ERR
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           verify_changelog_policy
           gate_sync_change
@@ -887,64 +1237,9 @@ jobs:
             exit 0
           fi
           git diff --cached --check
-          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
-          : > "${links_file}"
-          while IFS= read -r changed; do
-            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
-              item_id="${changed##*/}"
-              item_id="${item_id%.toon}"
-              # The default-branch link is the permanent one after merge; the branch link
-              # shows the proposed item while the review PR is open.
-              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
-            fi
-          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
-          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s/closeout-review.json)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${PM_SYNC_TRACKER}" >> "${links_file}"
-          fi
-          if [[ ! -s "${links_file}" ]]; then
-            echo "::error::Closeout changed tracker state but no item link could be generated."
-            exit 1
-          fi
-          # Publish only actionable decisions and counts, with no API prose.
-          summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
-          jq '.plan as $all
-            | [$all[] | select(.code != "already_terminal" and .code != "other_repository" and .code != "duplicate_selection" and .code != "explicit_skip" and .code != "not_merged") | {item, pr, action: (if .action == "skip" and .code != "not_delivery" then "refuse" else .action end), code} + (if .candidates then {candidates} else {} end) + (if .missing_evidence then {missing_evidence} else {} end)] as $plan
-            | {plan: $plan,
-               counts: {close: ([$plan[] | select(.action == "close")] | length),
-                        refuse: ([$plan[] | select(.action == "refuse")] | length),
-                        skip: ([$plan[] | select(.action == "skip")] | length),
-                        needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
-               skipped: ([$all[] | select(.code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged")] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
-          # The PR title, summary sentence and commit message all come from the
-          # per-action counts the projection above derived from the same plan
-          # JSON the run wrote, never from a second computation. A plan without
-          # a close action publishes review evidence, never closure wording.
-          closeout_publication_text() {
-            local counts
-            counts="$(jq -r '"close \(.counts.close), skip \(.counts.skip), refuse \(.counts.refuse), needs_review \(.counts.needs_review)"' "${summary_file}")"
-            if [[ "$(jq -r '.counts.close' "${summary_file}")" != 0 ]]; then
-              printf '%s\n' "chore(pm): close items delivered by merged pull requests"
-              printf '%s\n' "The closeout command verified delivery and head checks for closed items; needs_review items remain open with every candidate listed below. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            else
-              printf '%s\n' "chore(pm): record merged-PR closeout review candidates"
-              printf '%s\n' "No items were closed by this closeout run; it records merged-PR closeout review candidates only. Plan actions: ${counts}; needs_review items remain open with every candidate listed below. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            fi
-          }
-          mapfile -t closeout_publication < <(closeout_publication_text)
-          if [[ ${#closeout_publication[@]} != 2 || -z "${closeout_publication[0]}" || -z "${closeout_publication[1]}" ]]; then
-            echo "::error::Cannot derive the closeout PR title and summary from the plan action counts."
-            exit 1
-          fi
-          closeout_title="${closeout_publication[0]}"
-          closeout_summary="${closeout_publication[1]}"
-          # Scan the public summary as added diff content before any publication.
-          summary_patch="${RUNNER_TEMP}/pm-github-closeout-summary.patch"
-          {
-            printf '%s\n' '--- /dev/null' '+++ b/closeout-summary.json'
-            printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${summary_file}")"
-            sed 's/^/+/' "${summary_file}"
-          } > "${summary_patch}"
-          pm github gate --diff "${summary_patch}" --json
+          IFS= read -r closeout_title < "${RUNNER_TEMP}/pm-github-closeout-title"
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          [[ -s "${body_file}" ]]
           # Re-enumerate all status paths, re-stage and re-scan immediately before
           # committing. --only prevents any unrelated staged path from leaking
           # even if the scope check is bypassed. NUL paths preserve odd filenames.
@@ -959,26 +1254,59 @@ jobs:
             echo "::error::Cannot publish: committed changelog or tracker differs from the verified index, or a declared generated file differs."
             exit 1
           fi
-          gh auth setup-git
-          git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"
-          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
-          {
-            printf '%s\n\n' "Automated pm-github merged-PR closeout for ${REPOSITORY}."
-            printf '%s\n\n' "${closeout_summary}"
-            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-              printf '%s\n\n' "Automatic merge is disabled because the plan holds items for review (delivery attribution or policy-refused closes); every candidate, evidence gap and refusal requires human review before landing. Any previous auto-merge request was explicitly disabled before this run."
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
+             ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
+            echo "::error::The committed closeout review report differs from the generated evidence."
+            exit 1
+          fi
+          if [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]; then
+            IFS= read -r report_path < "${RUNNER_TEMP}/pm-github-closeout-overflow"
+            if ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
+              echo "::error::The committed closeout summary differs from the generated evidence."
+              exit 1
             fi
-            printf '%s\n\n' "Tracker items changed:"
-            cat "${links_file}"
-            printf '\n%s\n\n%s\n' 'Closeout plan (routine skips counted by reason):' '```json'
-            cat "${summary_file}"
-            printf '%s\n' '```'
-          } > "${body_file}"
+            revision="$(git rev-parse HEAD)"
+            base_revision="$(git rev-parse HEAD^)"
+            report_url_path="$(jq -nr --arg path "${report_path}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Complete closeout report](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${report_url_path}" >> "${body_file}"
+            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+              review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+              printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${review_url_path}" >> "${body_file}"
+            fi
+            printf -- '- [Tracker changes at the proposed revision](https://github.com/%s/compare/%s...%s)\n' "${REPOSITORY}" "${base_revision}" "${revision}" >> "${body_file}"
+          fi
+          if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
+            echo "::error::The rendered closeout PR body exceeds its size budget. The workflow stopped before pushing the branch."
+            exit 1
+          fi
+          gate_closeout_text "${body_file}" closeout-pr.md
+          gh auth setup-git
+          if ! git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"; then
+            echo "::error::Closeout branch push failed. Check the branch lease. If the remote denies write access, the token requires contents:write access."
+            exit 1
+          fi
           pr_number="$(own_open_pr)"
           if [[ -z "${pr_number}" ]]; then
-            gh pr create -R "${REPOSITORY}" --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}" --title "${closeout_title}" --body-file "${body_file}"
+            pr_command=(create --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}")
           else
-            gh pr edit "${pr_number}" -R "${REPOSITORY}" --title "${closeout_title}" --body-file "${body_file}"
+            pr_command=(edit "${pr_number}")
+          fi
+          pr_error="${RUNNER_TEMP}/pm-github-closeout-pr.err"
+          if ! gh pr "${pr_command[@]}" -R "${REPOSITORY}" --title "${closeout_title}" --body-file "${body_file}" > /dev/null 2> "${pr_error}"; then
+            # Recognize known GitHub errors without disclosing arbitrary response text.
+            if grep -qiF 'Body is too long' "${pr_error}"; then
+              refusal_reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)."
+            elif grep -qiE 'rate[- ]limit (exceeded|reached)|secondary rate limit|too many requests|HTTP 429' "${pr_error}"; then
+              refusal_reason="GitHub rate-limited the closeout PR operation. Wait for the rate limit to reset before retrying."
+            elif grep -qiE 'resource not accessible by integration|not permitted to create or approve pull requests' "${pr_error}"; then
+              refusal_reason="Closeout PR publication refused. The token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs."
+            else
+              refusal_reason="GitHub refused to create or update the closeout PR. Review the GitHub PR operation and retry."
+            fi
+            # The fixed message is safe even if a legacy extension cannot render it.
+            printf 'error: %s\n' "${refusal_reason}" > "${pr_error}"
+            report_workflow_failure /dev/null "${pr_error}" /dev/null "The closeout branch was pushed. Rerun closeout to retry publication." "${refusal_reason}"
+            exit 1
           fi
           pr_number="$(own_open_pr)"
           [[ "${pr_number}" =~ ^[0-9]+$ ]] || { echo "::error::Cannot resolve the owned automation PR number."; exit 1; }

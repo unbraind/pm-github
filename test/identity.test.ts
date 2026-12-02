@@ -329,3 +329,14 @@ test("an authenticated audit hint without its SDK journal cannot start a new tra
   await assert.rejects(applyGithubIdentityRepair(root, { ...proposed, author: "fixture" }), code("stale_approval"));
   assert.deepEqual(snapshot(root), before);
 }));
+
+test("Only the exact persisted reference tag can authorize detachment", async () => tracker(async root => {
+  const owner = await item(root, { github_url: url, github_link_only: false });
+  const prose = await item(root, { tags: ["keep", "gh:fixture/repo#2"] }, `Related to ${url}`);
+  const tagged = await item(root, { tags: [key, "keep"] }, `Related to ${url}`);
+  const before = snapshot(root);
+  await assert.rejects(planGithubIdentityRepair(root, key, owner, prose), code("ambiguous_identity"));
+  const plan = await planGithubIdentityRepair(root, key, owner, tagged);
+  assert.deepEqual(plan.changes, [{ field: "tags", before: [key, "keep"], after: ["keep"] }]);
+  assert.deepEqual(snapshot(root), before);
+}));

@@ -6,17 +6,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { create, get } from "@unbrained/pm-cli/sdk";
-import { branch, fixture, finish, reviewTitle, setup, shell, title } from "./helpers/closeout-workflow.ts";
+import { branch, fixture, finish, preparePublication, reviewTitle, setup, shell, title } from "./helpers/closeout-workflow.ts";
 
 /** The published summary block embedded in the PR body between json fences. */
 interface PublishedSummary {
-  plan: { item: string; pr: number; action: string; code: string }[];
+  plan: { item: string; pr: number; action: string; code: string; reason?: string }[];
   counts: { close: number; refuse: number; skip: number; needs_review: number };
   skipped: Record<string, number>;
+  skipped_evidence?: (PlanRow & {
+    check_evidence?: { code: string; rule: string; reason: string };
+    commit_evidence?: { selection: string; recheck: string };
+  })[];
 }
 
 /** Every plan row as the closeout command's JSON receipt writes it. */
-interface PlanRow { item: string; pr: number; action: string; code: string }
+interface PlanRow {
+  item: string;
+  pr: number;
+  action: string;
+  code: string;
+  reason?: string;
+  candidates?: number[];
+  missing_evidence?: { pr: number; code: string; reason: string }[];
+}
 
 /** Codes the workflow projection folds into per-reason skip counts. */
 const routineCodes = ["already_terminal", "other_repository", "duplicate_selection", "explicit_skip", "not_merged"] as const;
@@ -84,13 +96,114 @@ test("a plan with at least one close action keeps the closure title, summary and
   assert.ok(receipts.includes(`--title ${title}`), "a closing plan keeps the closure PR title");
   assert.ok(!receipts.includes(`--title ${reviewTitle}`));
   const body = readFileSync(f.env.PR_BODY!, "utf8");
-  assert.match(body, /The closeout command verified delivery and head checks for closed items; needs_review items remain open with every candidate listed below\./);
+  assert.match(body, /The closeout command verified delivery and head checks for closed items\. Items held for review remain open\./);
   assert.doesNotMatch(body, /No items were closed by this closeout run/);
   const summary = publishedSummary(body);
   assert.deepEqual(summary.counts, { close: 1, refuse: 0, skip: 0, needs_review: 0 });
   assert.deepEqual(summary.counts, actionCounts(planReceipt(f.base)));
   assert.equal(summary.skipped["other_repository"], 1);
 }));
+
+test("attribution documentation ties review rows to unresolved attribution", () => {
+  const guide = readFileSync(new URL("../docs/explicit-closeout-attribution.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert.match(guide, /When attribution is unresolved, all candidates for that item appear in `needs_review` plan rows/);
+  assert.match(guide, /superseded candidates remain `duplicate_selection` skips/);
+  assert.match(guide, /A policy refusal uses `refuse` rows/);
+  assert.match(guide, /The separate JSON review report records the reasons and evidence for holds and refusals\. The PR links to the report\. The tracker diff shows the changes proposed by the run\./);
+});
+
+test("superseded commit rechecks cap requests and validation at the remaining shared budget", () => {
+  const publication = shell(preparePublication);
+  const recheck = /^commit_reads=[\s\S]*?(?=^# Keep actionable decisions)/m.exec(publication);
+  assert.ok(recheck, "extract the actual recheck loop and both API calls");
+  // Share the virtual clock through a file because pipeline commands run in subshells.
+  const timedRecheck = recheck[0].replaceAll(/\bSECONDS\b/g, '$(<"$FIXTURE_CLOCK")');
+  const timeout = String.raw`
+    gh() {
+      local endpoint="$2" pr
+      IFS=/ read -r _ _ _ _ pr _ <<< "$endpoint"
+      if [[ "$endpoint" == */commits\?per_page=100 ]]; then
+        printf '%s\n' '[{"commit":{"message":"Fixture commit"}}]'
+      else
+        printf '{"number":%s,"merged":true,"base":{"repo":{"full_name":"acme/widgets"}},"commits":1}\n' "$pr"
+      fi
+    }
+    jq() {
+      if [[ "$1" == -ser || "$1" == -se ]]; then
+        if [[ "$FIXTURE_TIMED_REQUEST" != true ]]; then
+          printf 'outside\n' >> "$FIXTURE_PARSERS"
+          return 1
+        fi
+        printf 'inside\n' >> "$FIXTURE_PARSERS"
+      fi
+      command jq "$@"
+    }
+    export -f gh jq
+    export FIXTURE_TIMED_REQUEST=false
+    timeout() {
+      local limit grace=0 endpoint now call elapsed
+      case "$1" in
+        --signal=KILL) shift ;;
+        -k) grace=$(cut -d s -f 1 <<< "$2"); shift 2 ;;
+      esac
+      limit=$(cut -d s -f 1 <<< "$1")
+      shift
+      case "$1" in
+        bash) endpoint="$recheck_endpoint" ;;
+        gh) endpoint="$3" ;;
+        *) return 1 ;;
+      esac
+      now=$(<"$FIXTURE_CLOCK")
+      call=$(wc -l < "$FIXTURE_CALLS")
+      printf '%s %s %s\n' "$now" "$((limit + grace))" "$endpoint" >> "$FIXTURE_CALLS"
+      elapsed=$(sed -n "$((call + 1))p" "$FIXTURE_TIMES")
+      [[ -n "$elapsed" ]] || return 1
+      if (( elapsed > limit + grace )); then
+        printf '%s\n' "$((now + limit + grace))" > "$FIXTURE_CLOCK"
+        return 124
+      fi
+      printf '%s\n' "$((now + elapsed))" > "$FIXTURE_CLOCK"
+      FIXTURE_TIMED_REQUEST=true "$@"
+    }`;
+  for (const times of [
+    [4, 4, 4, 4, 4, 4, 4, 4], // Final commit call starts with two seconds left.
+    [4, 4, 4, 4, 4, 3, 4, 2, 1], // Final metadata call uses the entire remainder.
+    [4, 4, 4, 4, 4, 4, 3, 4], // Final commit call starts with three seconds left.
+    [4, 4, 4, 4, 4, 4, 2, 5], // Final commit call starts with four seconds left.
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), "closeout-recheck-"));
+    try {
+      const clock = join(root, "clock");
+      const calls = join(root, "calls");
+      const parsers = join(root, "parsers");
+      const durations = join(root, "times");
+      writeFileSync(clock, "0\n");
+      writeFileSync(calls, "");
+      writeFileSync(parsers, "");
+      writeFileSync(durations, times.join("\n") + "\n");
+      writeFileSync(join(root, "pm-github-closeout.json"), JSON.stringify({
+        plan: Array.from({ length: 6 }, (_, index) => ({ pr: index + 1, code: "duplicate_selection" })),
+      }));
+      const result = spawnSync("bash", ["-c", `set -euo pipefail\n${timeout}\n${timedRecheck}`], {
+        encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root, REPOSITORY: "acme/widgets",
+          FIXTURE_CLOCK: clock, FIXTURE_CALLS: calls, FIXTURE_PARSERS: parsers, FIXTURE_TIMES: durations },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(readFileSync(parsers, "utf8"), /outside/, "both parsers run inside the request timeout");
+      const recorded = readFileSync(calls, "utf8").trim().split("\n");
+      assert.equal(recorded.length, times.length, "no API call starts after the shared deadline");
+      for (const [index, call] of recorded.entries()) {
+        const [start, allocated, endpoint] = call.split(" ");
+        assert.equal(Number(allocated), Math.min(5, 30 - Number(start)), `API budget for ${call}`);
+        assert.equal(endpoint, `repos/acme/widgets/pulls/${Math.floor(index / 2) + 1}${index % 2 ? "/commits?per_page=100" : ""}`);
+      }
+      assert.equal(Number(readFileSync(clock, "utf8")), 30);
+      const reads = readFileSync(join(root, "pm-github-closeout-commit-reads.jsonl"), "utf8").trim().split("\n");
+      assert.deepEqual(reads.map(line => JSON.parse(line)), Array.from({ length: Math.ceil(times.length / 2) },
+        (_, index) => ({ pr: index + 1, status: index * 2 + 2 < times.length ? "readable" : "unavailable" })));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
 
 /** Deterministic linear-congruential generator so the property corpus is reproducible. */
 function seeded(seed: number): () => number {
@@ -99,8 +212,8 @@ function seeded(seed: number): () => number {
 }
 
 test("for random action mixes the workflow's real title, summary and counts always agree with the plan", () => {
-  const publication = shell("Commit gated closeout changes and open review PR");
-  const filter = /jq '(\.plan as \$all[\s\S]*?)' "\$\{RUNNER_TEMP\}\/pm-github-closeout\.json" > "\$\{summary_file\}"/.exec(publication);
+  const publication = shell(preparePublication);
+  const filter = /jq --slurpfile commit_reads "\$\{commit_reads\}" '(\.plan as \$all[\s\S]*?)' "\$\{RUNNER_TEMP\}\/pm-github-closeout\.json" > "\$\{summary_file\}"/.exec(publication);
   assert.ok(filter, "the publication step derives the summary from the run's plan JSON");
   const derivation = /^closeout_publication_text\(\) \{[\s\S]*?^\}/m.exec(publication);
   assert.ok(derivation, "the publication step derives its title and summary sentence from the counts");
@@ -110,23 +223,33 @@ test("for random action mixes the workflow's real title, summary and counts alwa
     "github_import_owner_conflict", "github_identity_conflict"] as const;
   const actions = ["close", "skip", "needs_review"] as const;
   const random = seeded(20261122);
+  const check = { pr: 42, code: "incomplete_merge", rule: "unavailable", reason: "Missing merge commit SHA." };
+  const { pr: _pr, ...checkEvidence } = check;
+  const commitReads = [{ pr: 42, status: "unavailable" }, { pr: 43, status: "readable" }];
   const explicit: PlanRow[][] = [
     [],
+    [{ item: "a", pr: 42, action: "skip", code: "duplicate_selection", candidates: [42, 43],
+      missing_evidence: [{ pr: 42, code: "head_evidence_unavailable", reason: "Commit evidence unavailable." }] },
+    { item: "b", pr: 43, action: "skip", code: "already_terminal", candidates: [43] },
+    { item: "c", pr: 44, action: "skip", code: "explicit_skip" }],
     [{ item: "a", pr: 42, action: "skip", code: "not_delivery" }, { item: "b", pr: 42, action: "skip", code: "unknown_item" }, { item: "c", pr: 42, action: "needs_review", code: "needs_review" }],
-    [{ item: "a", pr: 42, action: "close", code: "head_checks_passed" }, { item: "b", pr: 42, action: "skip", code: "not_delivery" }],
+    [{ item: "a", pr: 42, action: "close", code: "head_checks_passed" }, { item: "b", pr: 42, action: "skip", code: "not_delivery" },
+      { item: "c", pr: 43, action: "refuse", code: "close_refused" }],
     [{ item: "a", pr: 42, action: "skip", code: "already_terminal" }, { item: "b", pr: 43, action: "skip", code: "not_merged" }],
   ];
   for (let round = 0; round < 250; round++) {
-    const rows: PlanRow[] = explicit[round] ?? Array.from({ length: Math.floor(random() * 13) }, (_, index) => ({
+    const rows: PlanRow[] = (explicit[round] ?? Array.from({ length: Math.floor(random() * 13) }, (_, index) => ({
       item: `pm-github-p${index}`, pr: 42 + Math.floor(random() * 3),
       action: actions[Math.floor(random() * actions.length)]!, code: codes[Math.floor(random() * codes.length)]!,
-    }));
+    }))).map((row, index) => ({ ...row, reason: `Fixture reason ${round}/${index}` }));
     const root = mkdtempSync(join(tmpdir(), "closeout-title-"));
     try {
       const closeoutFile = join(root, "pm-github-closeout.json");
       const summaryFile = join(root, "pm-github-closeout-summary.json");
-      writeFileSync(closeoutFile, JSON.stringify({ command: "github closeout", repo: "acme/widgets", dry_run: false, plan: rows, checks: [], closed: 0, failed: 0 }));
-      const projection: SpawnSyncReturns<string> = spawnSync("jq", [filter[1]!, closeoutFile], { encoding: "utf8" });
+      writeFileSync(closeoutFile, JSON.stringify({ command: "github closeout", repo: "acme/widgets", dry_run: false, plan: rows, checks: [check], closed: 0, failed: 0 }));
+      const readsFile = join(root, "commit-reads.jsonl");
+      writeFileSync(readsFile, commitReads.map(read => JSON.stringify(read)).join("\n"));
+      const projection: SpawnSyncReturns<string> = spawnSync("jq", ["--slurpfile", "commit_reads", readsFile, filter[1]!, closeoutFile], { encoding: "utf8" });
       assert.equal(projection.status, 0, projection.stderr);
       writeFileSync(summaryFile, projection.stdout);
       const summary = JSON.parse(projection.stdout) as PublishedSummary;
@@ -134,17 +257,28 @@ test("for random action mixes the workflow's real title, summary and counts alwa
       // The published counts match an independent computation over the same plan.
       assert.deepEqual(summary.counts, counts, JSON.stringify(rows));
       assert.deepEqual(summary.plan.map(row => [row.action, row.code]), projectedPlan(rows).map(row => [row.action, row.code]));
+      assert.deepEqual(summary.plan.map(row => row.reason), rows.filter(row => !routineCodes.some(code => code === row.code))
+        .map(row => row.action === "needs_review" || row.action === "refuse" || (row.action === "skip" && row.code !== "not_delivery")
+          ? row.reason : undefined));
       const expectedSkipped: Record<string, number> = {};
       for (const row of rows) if (routineCodes.some(code => code === row.code)) expectedSkipped[row.code] = (expectedSkipped[row.code] ?? 0) + 1;
       assert.deepEqual(summary.skipped, expectedSkipped);
+      const expectedEvidence = rows.filter(row => routineCodes.some(code => code === row.code) &&
+        (row.code === "duplicate_selection" || row.candidates || row.missing_evidence))
+        .map(({ reason: _reason, ...row }) => row.code === "duplicate_selection" ? {
+          ...row,
+          ...(row.pr === check.pr ? { check_evidence: checkEvidence } : {}),
+          commit_evidence: { selection: "unreported", recheck: commitReads.find(read => read.pr === row.pr)?.status ?? "not_checked" },
+        } : row);
+      assert.deepEqual(summary.skipped_evidence ?? [], expectedEvidence, JSON.stringify(rows));
       // The real workflow function picks title and summary wording from those counts.
       const text: SpawnSyncReturns<string> = spawnSync("bash", ["-c", `${derivation[0]}\ncloseout_publication_text`],
-        { encoding: "utf8", env: { ...process.env, summary_file: summaryFile, DEFAULT_BRANCH: "trunk" } });
+        { encoding: "utf8", env: { ...process.env, NODE_V8_COVERAGE: "", summary_file: summaryFile, DEFAULT_BRANCH: "trunk" } });
       assert.equal(text.status, 0, text.stderr);
       const [derivedTitle, derivedSummary] = text.stdout.split("\n");
       if (counts.close > 0) {
         assert.equal(derivedTitle, title, JSON.stringify(rows));
-        assert.match(derivedSummary!, /^The closeout command verified delivery and head checks for closed items;/, JSON.stringify(rows));
+        assert.match(derivedSummary!, /^The closeout command verified delivery and head checks for closed items\./, JSON.stringify(rows));
         assert.ok(!derivedSummary!.includes("No items were closed"), JSON.stringify(rows));
       } else {
         assert.equal(derivedTitle, reviewTitle, JSON.stringify(rows));
