@@ -9,12 +9,12 @@ import { mkdtemp, cp, rm, chmod, readdir, lstat, readFile, writeFile, copyFile, 
 import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, isAbsolute, sep, dirname } from "node:path";
-import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, previewItemMutations, resolvePmRoot } from "@unbrained/pm-cli/sdk";
+import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, resolvePmRoot, PmCliError, createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import {
-  CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, githubImportSdkMutations, importGithubAtomic, previewGithubTransaction, rethrowImportPolicy,
+  CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, rethrowImportPolicy,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
   resolveGitHubToken, resumeGithubImport, assertGithubImportReplayPreflight, validateGithubImportFidelity, validateGithubImportPlan,
-  type GhIssue, type PmItem, type PreparedGithubImport,
+  type GhIssue, type GithubImportPlanRecord, type PmItem, type PreparedGithubImport,
 } from "./index.ts";
 import { fetchImportTimeline, type LegacyGithubIdentityConflict, githubLifecycleFields, normalizeImportValue, readImportReleases } from "./import-fidelity.ts";
 
@@ -156,7 +156,7 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
         const info = await stat(configured).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
         });
-        if (info && !info.isFile()) throw new CommandError("Isolated tracker reads require ordinary schema files.");
+        if (info && !info.isFile()) throw new CommandError("Offline tracker operations require ordinary schema files.");
         if (info) await copyFile(configured, copy);
         external.set(configured, copy);
       }
@@ -172,6 +172,12 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
 
 /** Retain the origin of guard errors without changing the extension's diagnostic. */
 const stagedGuardRefusals = new WeakSet<object>();
+
+/** Native refusals whose actionable diagnostics survive recovery staging. */
+const recoveryRefusalCodes = new Set<string | undefined>([
+  "workflow_policy_refused", "workflow_policy_audit_failed", "github_import_closure_changed",
+  "github_import_owner_conflict", "github_identity_conflict", "item_revision_conflict",
+]);
 
 /** Identify a staged guard denial even when an extension chooses its own refusal code. @internal */
 export function isStagedGuardRefusal(error: unknown): boolean {
@@ -304,7 +310,7 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       throw new CommandError(`Refresh cannot preview while GitHub transaction ${[...recovery.keys()].join(", ")} is unfinished for selected linked items. Re-run without --dry-run to complete it.`);
     }
     // Validate the complete recovery set before the first transaction can write.
-    const records = [];
+    const records: GithubImportPlanRecord[] = [];
     for (const journal of recovery.values()) {
       const record = await readGithubImportPlan(pmRoot, journal.transactionId);
       if (!record || record.transactionId !== journal.transactionId) {
@@ -318,14 +324,24 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       if (record.repo.toLowerCase() !== repo) {
         throw new CommandError(`Refresh cannot replay GitHub transaction ${journal.transactionId} for ${record.repo} while refreshing ${repo}. Re-run refresh for ${record.repo} first; nothing was refreshed.`);
       }
-      const mutations = githubImportSdkMutations(record);
-      try {
-        await withSourceMutationGuards(pmRoot, pmRoot,
-          () => previewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations }));
-      } catch {
-        throw new CommandError(`Refresh cannot replay unfinished GitHub transaction ${journal.transactionId}: its persisted plan cannot resume the durable journal; nothing was refreshed.`);
-      }
       records.push(record);
+    }
+    let staging = records[0]!.transactionId;
+    try {
+      await withIsolatedGithubTracker(pmRoot, async root => {
+        for (const record of records) {
+          staging = record.transactionId;
+          await resumeGithubImport(root, record, {}, pmRoot);
+        }
+      });
+    } catch (error) {
+      const prefix = `Refresh cannot replay unfinished GitHub transaction ${staging}`;
+      if (error instanceof PmCliError && (isStagedGuardRefusal(error) || recoveryRefusalCodes.has(error.code))) {
+        const { code, reason, nextSteps, policy_violations, policy_violation_count } = error.context;
+        throw createPmCliExpectedError(`${prefix}: ${error.message} Nothing was refreshed.`,
+          { exitCode: error.exitCode, context: { code, reason, nextSteps, policy_violations, policy_violation_count } });
+      }
+      throw new CommandError(`${prefix}: its persisted plan cannot resume the durable journal; nothing was refreshed.`);
     }
     for (const record of records) {
       const result = await resumeGithubImport(pmRoot, record);

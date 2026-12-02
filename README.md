@@ -517,7 +517,9 @@ SDK workspace writer transaction with rollback; otherwise each changed item gets
 its own transaction. Every update transaction persists its exact plan beside the
 SDK journal before writing. If a run dies mid-transaction, the next refresh
 detects unfinished journals for the selected items, validates every saved plan
-before any replay, and refuses recovery from another repository. It replays the original
+in replay order on one disposable tracker, and refuses recovery from another
+repository. A guard refusal identifies the blocked journal and includes its
+diagnostic without disposable audit receipts. It replays the original
 plan — committing the journal without duplicating the audit comment — before
 unchanged items are skipped, and reports it in `resumed`. A preview
 (`--dry-run`) validates fresh changes against configured workflow policy and active mutation guards in a disposable tracker. It refuses while such a journal is open; a missing plan fails closed
@@ -681,10 +683,12 @@ issues will be admitted with deferrals. A gated sync lists each newly deferred
 mirror, its GitHub issue number, and its deferred fields under **Needs curation**
 in the sync PR body and job summary.
 
-Full issue imports mirror the GitHub assignee, including explicit unassignment,
-subject to the tracker’s ownership checks. A newly unassigned mirror in a strict
-tracker stays unassigned and records assignee as a deferred field. If a strict tracker refuses that assignee, the atomic import
-fails and compensation rolls back linked updates from the same batch. This
+Updates to existing full GitHub mirrors apply explicit unassignment. An omitted
+GitHub assignee preserves the current assignment. For a new mirror under strict
+creation, both an explicit null and an omitted assignee leave the item
+unassigned and record assignee as a deferred field. If a strict tracker refuses
+a supplied assignee, the atomic import fails and compensation rolls back linked
+updates from the same batch. This
 limitation is tracked in [pm-github-s6xa](.agents/pm/issues/pm-github-s6xa.toon).
 Updates to existing items still follow the tracker's normal mutation policy.
 Other create errors also trigger compensation in an atomic import.
@@ -736,10 +740,10 @@ Both bare `#N` (resolved against the imported repo) and explicit `owner/repo#N` 
 
 - **Idempotent** — edges dedupe by id + kind, so re-running import never duplicates them.
 - **Path-agnostic** — runs identically after the normal and `--atomic` import.
-- **Safe** — references inside fenced/inline code spans are ignored; self-references and references to issues not in the workspace are skipped (the latter counted as `unresolvedDependencyRefs`); a failed individual edge never fails the import (it is reported in `dependencyLinkFailures` and the pass is re-runnable).
+- **Safe** — references inside fenced/inline code spans are ignored; self-references and references to issues not in the workspace are skipped (the latter counted as `unresolvedDependencyRefs`); individual live edge failures remain retryable and are reported in `dependencyLinkFailures`. A configured policy refusal also includes a structured receipt in `dependencyPolicyRefusals`, with rule details, the total violation count and the durable workspace audit hash when available. If the SDK cannot record a mandatory policy audit, the command refuses.
 - **Cycle-aware, not cycle-blocking** — ordering cycles the mapped edges introduce are reported in `orderingCycleWarnings` (computed via the pm SDK `collectNewOrderingCycleWarnings` advisory over the workspace before/after the pass) rather than rejected, mirroring the SDK's warn-don't-reject contract for legacy graph debt.
 
-The import result gains `linkedDependencies` (edges added during this run), `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` when non-empty). A `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`.
+The import result gains `linkedDependencies` (edges added during this run), `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` or `dependencyPolicyRefusals` when nonempty). A `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`.
 
 ## Export (pm → GitHub)
 
@@ -1587,13 +1591,13 @@ Release attribution uses the actual dates of locally available calendar tags, in
 
 Before creating an item, import checks the complete tracker for authoritative ownership: `github_repo` plus `github_number`, a whole-value `github_url` (including supported aliases), a GitHub `external_ref`, a verified importer-created ID, or a compatible leading native `GitHub issue` / `GH issue #N` declaration. Generic provenance, URLs in other link fields, body URLs and `gh:` reference tags alone never select an existing owner. Linear/Jira/ADO backlinks in the incoming issue body can authorize a separate first-link match; a unique external owner then receives source metadata while retaining its curated content and provider identity. A persisted `github_link_only` marker preserves the linked-owner treatment on later syncs. Contradictory or competing claims refuse in-scope targets before writes; conflicts between unrelated, unselected items produce warnings. All import modes resolve the complete identity plan before writing.
 
-With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. Plain and atomic issue imports record GitHub closure, cancellation and reopening as source lifecycle changes under the SDK’s `import` operation. Rules scoped to native `close` still govern local closes. Unscoped rules and rules selecting `import` can refuse source finalization. A GitHub closure supplies its source dates and reason. Structured fields such as `resolution` require independent evidence. When GitHub supplies a different closure instant, the previous resolution expires even if the importer missed the reopen. An undated closed observation retains the last known source closure instant. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
+With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. When preparation skips every issue in a nonempty selection, gated preview returns an empty `plan`, the source digest and the skipped count. Apply refuses the all-skipped batch. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. Plain and atomic issue imports record GitHub closure, cancellation and reopening as source lifecycle changes under the SDK’s `import` operation. Rules scoped to native `close` still govern local closes. Unscoped rules and rules selecting `import` can refuse source finalization. A GitHub closure supplies its source dates and reason. Structured fields such as `resolution` require independent evidence. When GitHub supplies a different closure instant, the previous resolution expires even if the importer missed the reopen. An undated closed observation retains the last known source closure instant. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
 
 With PM CLI 2026.11.22 and newer, atomic imports and refreshes use an SDK
 `finalize` row for source lifecycle changes. The journal owns the exact source
 timestamps and GitHub metadata, so compensation restores them together with
 earlier item mutations if a later step fails. The SDK's history ownership
-check protects intervening writes by other actors.
+check protects intervening writes by other actors. A new finalize row that clears resolution checks its observed closure and history head under the item lock, so intervening edits require a fresh plan.
 
 Recovery replays the original journal and its persisted mutation rows. Plans
 created by older hosts keep their original finalization path. Hosts from

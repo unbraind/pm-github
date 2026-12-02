@@ -750,10 +750,87 @@ test("round two: recovery preflight lets source-scoped guards reject the entire 
         if (context.pm_root === pmRoot && context.after?.metadata.id === blockedId)
           return { allow: false, code: "fixture_recovery_denied", message: "Recovery refused for the selected tracker", remediation: "Use a permitted issue." };
       } }] });
-    await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }),
-      /its persisted plan cannot resume the durable journal; nothing was refreshed/);
+    await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }), (error: PmCliError) => {
+      assert.equal(error.code, "fixture_recovery_denied");
+      assert.match(error.message, new RegExp(last.transactionId));
+      assert.match(error.message, /Recovery refused for the selected tracker.*Nothing was refreshed/);
+      assert.ok(error.context.nextSteps?.includes("Use a permitted issue."));
+      return true;
+    });
   });
   assert.deepEqual(snapshot(pmRoot), before, "the admitted journal must remain pending when a later replay is refused");
+}));
+
+for (const allow of [true, false]) {
+  test(`round three: retained replay guards see previous journals on one staged tracker (allow=${allow})`, async () => tracker(async (_directory, pmRoot) => {
+    interruptedPlan(pmRoot, 1, "current", "prepared");
+    interruptedPlan(pmRoot, 2, "current", "prepared");
+    const [first, second] = await listUnfinishedGithubImports(pmRoot);
+    const firstPlan = (await readGithubImportPlan(pmRoot, first!.transactionId))!;
+    const secondPlan = (await readGithubImportPlan(pmRoot, second!.transactionId))!;
+    const firstId = firstPlan.entries[0]!.match!.id;
+    const secondId = secondPlan.entries[0]!.match!.id;
+    const before = snapshot(pmRoot);
+    const staged: boolean[] = [];
+    await withMockGithub(transport({ i1: { ...node(1, "CLOSED", "COMPLETED"), title: "New upstream title" },
+      i2: { ...node(2, "CLOSED", "COMPLETED"), title: "New upstream title" } }), async () => {
+      await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+        setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+          beforeMutation: [{ layer: "project", name: "fixture-ordered-replay", run: async context => {
+            if (context.pm_root !== pmRoot || context.operation !== "update" || context.after?.metadata.id !== secondId) return;
+            staged.push(context.dry_run);
+            const firstDone = (await context.sdk.list()).some(item => item.id === firstId && item.title === "New upstream title");
+            if (firstDone !== allow) return { allow: false, code: "fixture_ordered_replay_denied", message: "Recovery order changed the decision", remediation: "Review the earlier journal." };
+          } }] });
+        if (allow) {
+          const result = await runRefresh("fixture/repo", pmRoot, { atomic: true });
+          assert.equal(result.resumed, 2);
+          assert.deepEqual(staged, [true, false]);
+        } else {
+          await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }), (error: PmCliError) => {
+            assert.equal(error.code, "fixture_ordered_replay_denied");
+            assert.match(error.message, new RegExp(second!.transactionId));
+            assert.match(error.message, /Recovery order changed the decision/);
+            assert.ok(error.context.nextSteps?.some(step => step.includes("Review the earlier journal")));
+            return true;
+          });
+          assert.deepEqual(staged, [true]);
+          assert.deepEqual(snapshot(pmRoot), before);
+        }
+      });
+    });
+  }));
+}
+
+test("round three: staged recovery policy diagnostics exclude disposable audit and repair instructions", async () => tracker(async (_directory, pmRoot) => {
+  const record = interruptedPlan(pmRoot, 1, "current", "prepared");
+  writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+    id: "required-recovery-evidence", subject: { operations: ["import"], statuses: ["closed"] }, effect: "refuse",
+    rule: { kind: "require_fields", fields: ["resolution"] },
+  }] }));
+  const before = snapshot(pmRoot);
+  await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }), (error: PmCliError) => {
+    assert.equal(error.code, "workflow_policy_refused");
+    assert.match(error.message, new RegExp(record.transactionId));
+    assert.match(error.message, /required-recovery-evidence.*resolution/);
+    assert.equal(error.context.policy_violation_count, 1);
+    assert.equal(error.context.side_effects, undefined);
+    assert.equal(error.context.nextSteps, undefined);
+    return true;
+  });
+  assert.deepEqual(snapshot(pmRoot), before);
+  const history = join(pmRoot, "history/_workspace.jsonl");
+  rmSync(history, { force: true });
+  mkdirSync(history);
+  const obstructed = snapshot(pmRoot);
+  await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }), (error: PmCliError) => {
+    assert.equal(error.code, "workflow_policy_audit_failed");
+    assert.match(error.message, new RegExp(record.transactionId));
+    assert.equal(error.context.side_effects, undefined);
+    assert.equal(error.context.nextSteps, undefined);
+    return true;
+  });
+  assert.deepEqual(snapshot(pmRoot), obstructed);
 }));
 
 test("every recovery plan is validated before any journal writes", async () => tracker(async (_directory, pmRoot) => {

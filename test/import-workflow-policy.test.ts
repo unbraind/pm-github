@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { close, create, get, update, getHistoryPath, init, listAllComplete, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError } from "@unbrained/pm-cli/sdk";
-import { parseImportOptions, rethrowImportPolicy, runImport, type GhIssue } from "../index.ts";
+import { close, create, get, update, getHistoryPath, init, listAllComplete, mutateItem, readSettings, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, rethrowImportPolicy, runImport, validateGithubImportPlan, type GhIssue } from "../index.ts";
 import { withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
 import { seedExistingItem } from "./helpers/import-mirror.ts";
@@ -18,12 +18,12 @@ const repo = "fixture/project";
 const packageRoot = join(import.meta.dirname, "..");
 
 /** A real tracker with a closed-state evidence policy, optionally scoped to native close. */
-async function tracker(t: TestContext, operations?: string[], git = false) {
+async function tracker(t: TestContext, operations?: string[], git = false, preset?: "strict") {
   const directory = mkdtempSync(join(tmpdir(), "pm-import-policy-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   if (git) execFileSync("git", ["init", "-q", directory]);
   const pmRoot = join(directory, ".agents/pm");
-  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot, cwd: directory, noExtensions: true });
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip", preset }, { pmRoot, cwd: directory, noExtensions: true });
   const policy = { id: "closed-evidence", subject: { statuses: ["closed"], operations }, effect: "refuse",
     rule: { kind: "require_fields", fields: ["resolution"] } };
   writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [policy] }));
@@ -48,6 +48,167 @@ function snapshot(root: string) {
 function durableSnapshot(root: string) {
   return snapshot(root).filter(([file]) => !file!.startsWith("runtime/") && !file!.startsWith("search/"));
 }
+
+test("round three: atomic closure evidence is fenced against a newer closure and an ABA change", async t => {
+  for (const aba of [false, true]) {
+    const { pmRoot } = await tracker(t, ["close"]);
+    const first = issue(1, "closed");
+    const next = { ...first, closed_at: "2026-03-01T10:00:00Z", updated_at: "2026-03-01T10:00:00Z" };
+    const options = parseImportOptions({ atomic: true });
+    await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [first] });
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+    await update(row!.id, { resolution: "Original evidence" }, { pmRoot });
+    const { item } = await get(row!.id, { full: true }, { pmRoot });
+    const plan = (await prepareGithubImport(next, repo, options, undefined, item, undefined,
+      { items: [item], releases: [], timeline: async () => [] }))!;
+    const currentClosure = aba ? first.closed_at : next.closed_at;
+    const currentResolution = aba ? "Original evidence" : "Evidence for the newer closure";
+    await assert.rejects(importGithubAtomic(pmRoot, repo, [plan], { onPlanStaged: async () => {
+      for (const [closedAt, resolution] of [[next.closed_at, "Evidence for the newer closure"], ...(aba ? [[currentClosure, currentResolution]] : [])]) {
+        await mutateItem({ pmRoot, id: row!.id, settings: await readSettings(pmRoot), author: "fixture", op: "import", mutate: document => {
+          Object.assign(document.metadata, { github_closed_at: closedAt, closed_at: closedAt, completed_at: closedAt, resolution });
+          return { changedFields: ["github_closed_at", "closed_at", "completed_at", "resolution"] };
+        } });
+      }
+    } }), /closure evidence changed/i);
+    const { item: current } = await get(row!.id, {}, { pmRoot });
+    assert.equal(current.github_closed_at, currentClosure);
+    assert.equal(current.resolution, currentResolution);
+  }
+});
+
+test("round three: closure fences replay their own recorded steps and admit older plans", async t => {
+  for (const legacy of [false, true]) {
+    const { pmRoot } = await tracker(t, ["close"]);
+    const options = parseImportOptions({ atomic: true });
+    await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] });
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+    await update(row!.id, { resolution: "Evidence for the first closure" }, { pmRoot });
+    const { item } = await get(row!.id, { full: true }, { pmRoot });
+    const next = { ...issue(1, "closed"), title: "Later closure", closed_at: "2026-03-01T10:00:00Z", updated_at: "2026-03-01T10:00:00Z" };
+    const entry = (await prepareGithubImport(next, repo, options, undefined, item, undefined,
+      { items: [item], releases: [], timeline: async () => [] }))!;
+    await assert.rejects(importGithubAtomic(pmRoot, repo, [entry], { onTransition: context => {
+      if (context.transition === "step_recorded" && context.stepId?.includes("-update-"))
+        throw new WorkspaceTransactionInterruptedError("Fixture interrupted before finalization");
+    } }), /durable journal is resumable/);
+    const [record] = await listRetainedGithubImportPlans(pmRoot);
+    assert.ok(record?.resolutionHeads?.[row!.id]);
+    for (const resolutionHeads of [{}, { [row!.id]: "invalid" }])
+      assert.throws(() => validateGithubImportPlan({ ...record, resolutionHeads }), /invalid closure evidence history heads/);
+    if (legacy) {
+      const { resolutionHeads: _omitted, ...older } = record;
+      writeFileSync(join(pmRoot, "transactions/pm-github", `${record.transactionId}.json`), JSON.stringify(older));
+    }
+    const again = await importGithubAtomic(pmRoot, repo, [entry]);
+    assert.equal(again.recovered, true);
+    const current = (await get(row!.id, {}, { pmRoot })).item;
+    assert.equal(current.github_closed_at, next.closed_at);
+    assert.equal(current.resolution, undefined);
+  }
+});
+
+test("round three: a failed policy audit aborts ordinary preflight before any admitted write", async t => {
+  const { directory, pmRoot } = await tracker(t);
+  const existing = issue(1, "open");
+  const run = (sources: GhIssue[], opts = {}) => runImport(repo, pmRoot, parseImportOptions(opts), {
+    resolveToken: () => undefined, fetchIssues: async () => sources,
+  });
+  await run([existing]);
+  writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+    id: "required-create-field", subject: { operations: ["create"] }, effect: "refuse",
+    rule: { kind: "require_fields", fields: ["resolution"] },
+  }] }));
+  const history = join(pmRoot, "history/_workspace.jsonl");
+  renameSync(history, join(directory, "workspace-history.jsonl"));
+  mkdirSync(history);
+  const before = durableSnapshot(pmRoot);
+  await assert.rejects(run([issue(2, "open"), { ...existing, title: "Must not update" }]), { code: "workflow_policy_audit_failed" });
+  assert.deepEqual(durableSnapshot(pmRoot), before);
+});
+
+test("round three: live dependency refusals retain policy evidence for both import modes", async t => {
+  for (const atomic of [true, false]) {
+    const { directory, pmRoot } = await tracker(t, ["close"]);
+    const issues = [{ ...issue(1, "open"), body: "Blocked by #2" }, issue(2, "open")];
+    const run = (opts = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic, ...opts }), {
+      resolveToken: () => undefined, fetchIssues: async () => issues,
+    });
+    await run();
+    const policyFile = join(pmRoot, "schema/policies.json");
+    const policy = JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+      id: "required-edge-field", subject: { operations: ["update"] }, effect: "refuse",
+      rule: { kind: "require_fields", fields: ["resolution"] },
+    }] });
+    writeFileSync(policyFile, policy);
+    const before = durableSnapshot(pmRoot);
+    await assert.rejects(run({ gate: true, dryRun: true, linkDeps: true }), { code: "workflow_policy_refused" });
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+    // Let policy change during a live plain import. A policy already present
+    // would correctly refuse in the no-write preflight tested above.
+    const apply = async () => {
+      if (atomic) return run({ linkDeps: true });
+      rmSync(policyFile);
+      issues[1] = { ...issues[1]!, updated_at: "2026-03-01T10:00:00Z" };
+      return runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+        setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+          beforeMutation: [{ layer: "project", name: "fixture-new-policy", run: context => {
+            if (context.operation === "import") writeFileSync(policyFile, policy);
+          } }] });
+        return run({ linkDeps: true });
+      });
+    };
+    const result = await apply() as { dependencyLinkFailures?: string[]; dependencyPolicyRefusals?: {
+      issue: number; code: string; policy_violation_count: number;
+      policy_violations: { policy_id: string }[]; side_effects: { path: string; record_hash?: string }[];
+    }[] };
+    assert.equal(result.dependencyLinkFailures?.length, 1);
+    assert.equal("unchanged" in result, false);
+    const [refusal] = result.dependencyPolicyRefusals ?? [];
+    assert.ok(refusal);
+    assert.deepEqual([refusal.issue, refusal.code, refusal.policy_violation_count, refusal.policy_violations[0]?.policy_id],
+      [1, "workflow_policy_refused", 1, "required-edge-field"]);
+    const [audit] = refusal.side_effects;
+    assert.ok(audit?.record_hash);
+    assert.equal(audit.path, "history/_workspace.jsonl");
+    assert.match(readFileSync(join(pmRoot, audit.path), "utf8"), new RegExp(audit.record_hash));
+    if (atomic) {
+      renameSync(join(pmRoot, audit.path), join(directory, "workspace-history.jsonl"));
+      mkdirSync(join(pmRoot, audit.path));
+      await assert.rejects(run({ linkDeps: true }), { code: "workflow_policy_audit_failed" });
+    }
+  }
+});
+
+test("round three: gated all-skipped selections report an empty plan and source digest", async t => {
+  for (const atomic of [true, false]) {
+    const { pmRoot } = await tracker(t, ["close"], true);
+    const deps = { resolveToken: () => undefined, fetchIssues: async () => [{ ...issue(1, "open"), title: " " }] };
+    const before = durableSnapshot(pmRoot);
+    const preview = await runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true, dryRun: true }), deps);
+    assert.ok("wouldSkip" in preview && preview.wouldSkip === 1);
+    assert.deepEqual("plan" in preview && preview.plan, []);
+    assert.match(String("source_snapshot" in preview && preview.source_snapshot), /^[a-f0-9]{64}$/);
+    await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ atomic, gate: true }), deps), /Imported 0 issue\(s\); 1 failed/);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  }
+});
+
+test("round three: the strict-create documentation distinguishes missing assignees from updates", async t => {
+  const { pmRoot } = await tracker(t, ["close"], true, "strict");
+  const { assignee: _omitted, ...absent } = issue(2, "open");
+  const sources = [issue(1, "open"), absent as GhIssue];
+  for (const atomic of [false, true]) {
+    const result = await runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic, dryRun: true }), {
+      resolveToken: () => undefined, fetchIssues: async () => sources,
+    });
+    const curation = ("needs_curation" in result ? result.needs_curation : undefined) as { issue: number; fields: string[] }[];
+    assert.deepEqual(curation.map(row => [row.issue, row.fields.includes("assignee")]), [[1, true], [2, true]]);
+  }
+  const readme = readFileSync(join(packageRoot, "README.md"), "utf8");
+  assert.match(readme, /existing full GitHub mirrors apply explicit unassignment\. An omitted\s+GitHub assignee preserves the current assignment/);
+  assert.match(readme, /both an explicit null and an omitted assignee leave the item\s+unassigned and record assignee as a deferred field/);
+});
 
 for (const atomic of [true, false]) {
   test(`${atomic ? "atomic" : "plain"} import preserves source lifecycle under a native close policy`, async t => {
@@ -598,7 +759,7 @@ test("gated previews isolate absolute schema inputs and SDK scaffolding", async 
   assert.equal(readFileSync(external, "utf8"), schema);
   settings.schema.files.fields = directory;
   writeFileSync(file, JSON.stringify(settings));
-  await assert.rejects(preview(), /tracker reads require ordinary schema files/i);
+  await assert.rejects(preview(), /offline tracker operations require ordinary schema files/i);
 });
 
 test("comment-only repeats validate each pending annotation before reporting an unchanged mirror", async t => {
