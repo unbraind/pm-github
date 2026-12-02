@@ -468,6 +468,54 @@ test("atomic relocation rejects a local edit after preflight under the native lo
   assert.equal(stored.expected_result, stale);
 }));
 
+for (const mode of ["restore", "resume", "peer edit"] as const) test(`atomic relocation compensation preserves the correct item version (${mode})`, async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: `gh:${repo}#7` }, { pmRoot: root });
+  const match = (await get(item.id, {}, { pmRoot: root })).item;
+  const corpus = { items: [match], releases: [], timeline: async () => [] };
+  const first = (await prepareGithubImport(issue(repo), repo, parseImportOptions({ type: "Issue" }), undefined, match, undefined, corpus))!;
+  const next = { ...issue(repo), number: 8, html_url: `https://github.com/${repo}/issues/8` };
+  const second = (await prepareGithubImport(next, repo, parseImportOptions({}), undefined, undefined, undefined, corpus))!;
+  const failure = "Fixture failed after relocating the first mirror";
+  await assert.rejects(() => importGithubAtomic(root, repo, [first, second], { onTransition: async context => {
+    if (mode === "resume" && context.transition === "step_compensating") {
+      throw new WorkspaceTransactionInterruptedError("Retain the rollback");
+    }
+    if (context.transition === "step_recorded" && /^\d+-update-/.test(context.stepId ?? "")) {
+      assert.equal((await get(item.id, {}, { pmRoot: root })).item.type, "Issue");
+      if (mode === "peer edit") await mutateItem({
+        pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update",
+        mutate: document => {
+          document.metadata.title = "Local edit after the move";
+          return { changedFields: ["title"] };
+        },
+      });
+      throw new Error(failure);
+    }
+  } }), mode === "restore" ? new RegExp(`completed its normal compensation path.*${failure}`) :
+    /completed its normal compensation path|compensation was incomplete/);
+  if (mode === "resume") {
+    const [journal] = await listUnfinishedGithubImports(root);
+    assert.ok(journal);
+    const record = (await readGithubImportPlan(root, journal.transactionId))!;
+    await assert.rejects(() => resumeGithubImport(root, record, { onTransition: context => {
+      if (context.transition === "compensated") throw new WorkspaceTransactionInterruptedError("Pause after rollback");
+    } }), /Pause after rollback/);
+  }
+  const stored = (await get(item.id, {}, { pmRoot: root })).item;
+  const history = await readHistorySnapshot(getHistoryPath(root, item.id), item.id);
+  if (mode === "peer edit") {
+    assert.equal(stored.type, "Issue");
+    assert.equal(stored.title, "Local edit after the move");
+    assert.equal(history.entries.at(-1)?.op, "update");
+  } else {
+    assert.equal(stored.type, "Task");
+    assert.equal(stored.title, "Original Task");
+    assert.equal(history.entries.at(-1)?.op, "restore");
+    assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  }
+}));
+
 test("default preflight scans the same mirror projection as atomic staging", async () => tracker(async root => {
   const repo = "fixture/issues";
   const stale = "/" + "tmp/stale-projection";

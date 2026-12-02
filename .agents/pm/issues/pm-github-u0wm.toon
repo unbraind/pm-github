@@ -3,15 +3,13 @@ title: Allow gated import to replace stale mirrored content and attribute findin
 description: Track the import privacy preflight and recovery plan for source-owned issue mirrors.
 type: Issue
 pm_format_version: 2
-status: in_progress
+status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-02T06:55:42.834Z"
-assignee: codex-agent
-claim_principal: codex-agent
+updated_at: "2026-12-02T07:02:23.437Z"
 author: codex-agent
-comments[32]{created_at,author,text}:
+comments[34]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -44,13 +42,15 @@ comments[32]{created_at,author,text}:
   "2026-12-01T11:23:28.176Z",codex-agent,"Round 6. Reproduced a committed Markdown mirror whose unsafe retained field passed gated preview on ad42465. Rule: compare the SDK's complete destination path for every existing item write, including the native TOON extension, before admitting any batch. The ownership ledger also needs to inventory every call of the new durable-target builder."
   "2026-12-02T06:55:37.189Z",codex-agent,"Continuation of round 6. The merged base and existing branch were preserved. The ownership ledger now seeds githubImportOwnershipTarget in its existing syntax-derived helper list and inventories all four call sites. In a disposable copy with the prior source and ledger, all nine new cases failed: four Markdown preview and apply combinations, two unchanged Markdown side-data cases, replay and locked-write path changes, and the ownership target census. The fixed source passed the 16 selected Markdown, relocation and inventory cases."
   "2026-12-02T06:55:42.802Z",codex-agent,"PRRT_kwDOTbN4pM69zro2: this generated work item intentionally keeps the required issue association; the source body is empty and the sync matcher uses the issue tag and URL to match the existing local item. PRRT_kwDOTbN4pM693JiV describes an intermediate regression introduced by 92644b6. The base branch SDK API uses gate to require complete side data and accepts plain trackers. b898595 restored that contract and keeps the Git prerequisite on the publishable CLI route and explicit requireGitGate API opt-in. PRRT_kwDOTbN4pM6928iV was fixed by the same commit, with terminal receipt verification before retirement."
+  "2026-12-02T07:02:00.918Z",codex-agent,"PRRT_kwDOTbN4pM6-Gud9. A relocated mirror can be restored by the declared SDK floor only when the current native revision still matches the active rollback step, its history belongs to that transaction, and the locked restore projects the journaled version. In an isolated install of SDK 2026.10.23, reverting index.ts to 5b1da54 failed direct rollback and interrupted rollback recovery. The peer edit survived. Restoring the fix passed all three; the focused pinned-SDK tracker run passed nine cases."
+  "2026-12-02T07:02:09.206Z",codex-agent,"Round 6 verification passed all 14 linked Markdown and inventory cases. Independent recheck at 92644b6 reproduced both plain-tracker Git prerequisite failures in Round 7 and Round 17; the current code passed both unchanged fixtures. Exact-head status is at https://github.com/unbraind/pm-github/pull/325/checks."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[13]:
+tests[14]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -152,6 +152,14 @@ tests[13]:
     provenance:
       author: codex-agent
       created_at: "2026-12-02T06:54:14.900Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: node --test --test-concurrency=2 --test-name-pattern='atomic relocation compensation|atomic relocation rejects a local edit|gated import write routes|gated recovery retires|Round7 failed atomic preflight|a recovered target deleted before publication' test/review-round3-identity.test.ts test/round-seven.test.ts test/round-seventeen.test.ts
+    scope: project
+    timeout_seconds: 600
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-02T06:59:53.029Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
 docs[2]{path,scope}:

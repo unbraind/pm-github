@@ -86,6 +86,7 @@ import {
   toImportTags,
   getHistoryPath as sdkGetHistoryPath,
   getItemPath as sdkGetItemPath,
+  hashDocument as sdkHashDocument,
   readHistorySnapshot as sdkReadHistorySnapshot,
   type BulkItemMutation,
   type CommitItemMutationsOptions,
@@ -1784,6 +1785,7 @@ interface SdkTransactionJournal {
   status?: unknown;
   stepIds?: unknown;
   recoveryData?: unknown;
+  compensationData?: Record<string, { target_updated_at?: unknown }>;
 }
 
 /** Extract the mutation target ids from journal step ids like `1-update-<item>-<hash>`. @internal */
@@ -2014,12 +2016,20 @@ async function commitGithubImportTransactionUnchecked(config: {
 
 /** Bind every recorded target to its source owner before replay and during each locked SDK write. */
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
+  let compensation: GithubImportMoveCompensation | undefined;
   const targets = config.entries.map(entry => {
     const id = config.itemIds.get(entry.issueNumber)!;
     const target = githubImportTarget(config.repo, entry, id, !config.opts.updateOnly && !entry.match?.id);
-    return guardGithubImportFileMove(config.pmRoot, target, config.moves);
+    return guardGithubImportFileMove(config.pmRoot, target, config.moves, () => compensation);
   });
   try { return await commitGithubImportTransactionUnchecked({ ...config,
+    opts: { ...config.opts, onTransition: async context => {
+      compensation = undefined;
+      await config.opts.onTransition?.(context);
+      if (context.transition === "step_compensating" && context.stepId) {
+        compensation = await readGithubImportMoveCompensation(config, context.stepId);
+      }
+    } },
     commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input))),
   }); }
   catch (error: unknown) {
@@ -3894,13 +3904,53 @@ interface GithubImportMoveProof {
   destination(id: string, type: unknown): string | undefined;
 }
 
+/** Bind one reverse move to the SDK's active rollback step and the live revision it owns. */
+interface GithubImportMoveCompensation {
+  id: string;
+  targetUpdatedAt: string;
+  revision: ReturnType<typeof githubImportMoveRevision>;
+}
+
+/** Read the rollback target and confirm that no other writer followed the type change. */
+async function readGithubImportMoveCompensation(
+  config: Pick<Parameters<typeof commitGithubImportTransactionUnchecked>[0], "pmRoot" | "transactionId" | "mutations">,
+  stepId: string,
+): Promise<GithubImportMoveCompensation | undefined> {
+  const { pmRoot, transactionId, mutations } = config;
+  const row = mutations[Number(stepId.split("-", 1)[0]) - 1];
+  if (row?.op !== "update" || typeof row.options?.type !== "string") return;
+  const { id } = row;
+  const journal = JSON.parse(await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")) as SdkTransactionJournal;
+  const targetUpdatedAt = ownValue(journal.compensationData, stepId)?.target_updated_at;
+  if (typeof targetUpdatedAt !== "string") return;
+  const { settings, types } = await readGithubWorkspace(pmRoot);
+  const located = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
+  if (!located) return;
+  const { document } = await sdkReadLocatedItem(located, { schema: settings.schema });
+  const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, located.id), located.id);
+  if (history.entries.at(-1)?.after_hash !== sdkHashDocument(document)) return;
+  const transactionMarker = `bulk-item-transaction ${transactionId} `;
+  const applyMarker = `${transactionMarker}${stepId} apply`;
+  for (let index = history.entries.length - 1; index >= 0; index--) {
+    const entry = history.entries[index]!;
+    if (entry.message === applyMarker || entry.message?.startsWith(`${applyMarker} | `)) {
+      return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
+        historyBytes: Buffer.byteLength(history.raw!) } };
+    }
+    if (entry.op !== "restore" || !entry.message?.startsWith(transactionMarker) || !entry.message.endsWith(" compensate")) return;
+  }
+}
+
 /** Creation uses a new document or leaves an existing upsert target untouched. */
 function writesGithubImportItemFile(row: GithubImportMutation): boolean {
   return row.op !== "create";
 }
 
 /** Recheck the authorized source at the native lock for every write to a new path. */
-function guardGithubImportFileMove(pmRoot: string, target: GithubOwnedTarget, proof: GithubImportMoveProof): GithubOwnedTarget {
+function guardGithubImportFileMove(
+  pmRoot: string, target: GithubOwnedTarget, proof: GithubImportMoveProof,
+  activeCompensation?: () => GithubImportMoveCompensation | undefined,
+): GithubOwnedTarget {
   const { id } = target;
   return { ...target, verifyPeers: (peers, before, after) => {
     target.verifyPeers?.(peers, before, after);
@@ -3910,9 +3960,13 @@ function guardGithubImportFileMove(pmRoot: string, target: GithubOwnedTarget, pr
     // the unique item already occupies the destination, this is a same-file write.
     if (destination && fs.existsSync(destination)) return;
     assertGithubImportOwner(before, target, peers);
+    const revision = githubImportMoveRevision(pmRoot, id, before);
+    const compensation = activeCompensation?.();
+    if (compensation?.id === id && after.updated_at === compensation.targetUpdatedAt &&
+        isDeepStrictEqual(compensation.revision, revision)) return;
     const approved = proof.moves.get(id);
     if (!approved || approved.destination !== destination || !fs.existsSync(approved.source) ||
-        !isDeepStrictEqual(approved.revision, githubImportMoveRevision(pmRoot, id, before))) {
+        !isDeepStrictEqual(approved.revision, revision)) {
       throw new GithubImportRecoveryError("github_import_plan_drift", `GitHub import target ${id} changed after relocation preflight. Re-plan before moving its item file.`);
     }
   } };
