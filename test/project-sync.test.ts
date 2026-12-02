@@ -989,6 +989,14 @@ test("Status waves on initially untagged issue cards reuse the board inventory t
   }
 });
 
+test("Projects sync documents board snapshots and per-row tracker reads", () => {
+  const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const wave = readme.match(/Before a push writes,[\s\S]*?(?=Concurrent pushes)/)?.[0].replace(/\s+/g, " ") ?? "";
+  assert.match(wave, /each delayed row rechecks its individual card and reads the complete tracker again/);
+  assert.match(wave, /shared board inventory and tracker snapshot for up to 16 cards/);
+  assert.match(wave, /16 Status writes on already-tagged cards can read the complete tracker 16 times/);
+});
+
 test("a paced Status wave rechecks every delayed binding after a refused row", async t => {
   const root = await tracker(t);
   const cards = Array.from({ length: 10 }, (_, i) => draft(`paced-${i}`));

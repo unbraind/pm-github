@@ -840,9 +840,12 @@ pm github project sync unbraind/5 --push --apply --no-add-missing # only reconci
 ```
 
 Before a push writes, it rechecks the live board and every tracker claimant for
-the card. Status-only updates to already-tagged cards share one fresh board
-and tracker read per wave of up to 16 cards. Concurrent pushes in the same tracker reuse a card that the first push
-attached. A board tag whose card is missing from the live inventory blocks
+the card. Status waves start with a shared board inventory and tracker snapshot
+for up to 16 cards. After Status pacing or draft settlement, each delayed row
+rechecks its individual card and reads the complete tracker again. A wave of 16
+Status writes on already-tagged cards can read the complete tracker 16 times.
+Concurrent pushes in the same tracker reuse a card that the first push attached.
+A board tag whose card is missing from the live inventory blocks
 replacement. Verify the tag against the board before clearing or replacing it.
 An opaque board card prevents confirming that an unmatched issue is absent,
 so preview and apply both block that attachment. Existing card bindings can
@@ -871,11 +874,12 @@ The check requires the exact card tag even if Status already matches or has no
 mapped option. A missing tag produces a failed Status step and preserves the
 earlier tag write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
 authority for its cards across push revalidation. The push can still repair
-their tracker tags. The push refuses a Status write if GitHub's selected option
-or its field-value timestamp changed since planning under `--prefer github`.
-Build a fresh sync plan for that card. GitHub Status writes run one at a time
-with at least a second between them. Delayed rows, including tag-only repairs,
-recheck their card and tracker binding using the wave's shared board inventory.
+their tracker tags. Under `--prefer github`, the push asks for a fresh plan
+before replacing an assigned Status on a card discovered after planning or
+when the selected option or its field-value timestamp changes. Newly created
+drafts still get the mapped Status. GitHub Status writes run one at a time with
+at least a second between them. The per-row rechecks also cover delayed tag-only
+repairs.
 With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live
