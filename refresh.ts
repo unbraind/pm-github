@@ -1,6 +1,6 @@
 import { applyLocalIssueReferences, canLinkImportReferences, localIssueReferenceReceipt, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, githubOwnedIdentityKeys, GithubImportOwnershipError, ownershipStateOf } from "./import-ownership.ts";
-import { parseGithubIssueUrl } from "./github-url.ts";
+import { normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
 import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { importTagValues } from "./import-tags.ts";
@@ -33,9 +33,15 @@ export interface RefreshEntry {
 /** Select only explicit provenance, refusing conflicting links and duplicate local owners. */
 export function selectRefreshTargets(items: readonly PmItem[], repo: string, numbers?: readonly number[]): RefreshTarget[] {
   const targets = new Map<number, RefreshTarget>();
+  repo = normalizeGithubRepository(repo) ?? "";
   const ownership = buildGithubOwnershipIndex(items, [repo]);
-  const requested = numbers && new Set(numbers.map(number => `${repo.toLowerCase()}#${number}`));
-  const selected = items.filter(item => !requested || ownershipStateOf(ownership, item).claims.some(key => requested.has(key)));
+  const requested = numbers && new Set(numbers.map(number => `${repo}#${number}`));
+  const selected = items.filter(item => {
+    const { claims } = ownershipStateOf(ownership, item);
+    if (requested) return claims.some(key => requested.has(key));
+    return claims.some(key => key.startsWith(`${repo}#`)) ||
+      typeof item.github_number === "number" && normalizeGithubRepository(item.github_repo) === repo;
+  });
   warnGithubOwnershipScope(ownership, selected);
   for (const item of selected) {
     if (!item.id) continue;
@@ -49,7 +55,7 @@ export function selectRefreshTargets(items: readonly PmItem[], repo: string, num
     }
     // Invalid explicit numbers remain a refusal even when they cannot form a
     // valid ownership key. Neither this validation nor tags create ownership.
-    if (typeof item.github_repo === "string" && item.github_repo.toLowerCase() === repo && typeof item.github_number === "number") numbers.add(item.github_number);
+    if (typeof item.github_number === "number" && normalizeGithubRepository(item.github_repo) === repo) numbers.add(item.github_number);
     for (const number of numbers) if (!Number.isSafeInteger(number) || number < 1) throw new CommandError(`Refresh found an invalid issue number for ${item.id}.`);
     if (numbers.size > 1) throw new GithubImportOwnershipError(item.id, `Refresh found conflicting GitHub identities in ${repo}`, state.claims);
     githubOwnedIdentityKeys(item, ownership, repo);

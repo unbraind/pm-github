@@ -9,7 +9,7 @@ import { workflowCorpus } from "./support/corpus.ts";
 const publicationCorpus = workflowCorpus(test, "closeout-publication");
 const publicationTest = publicationCorpus.test;
 import { get, update } from "@unbrained/pm-cli/sdk";
-import { bash, branch, cli, command, finish, fixture, repoRoot, setup, shell, sync, title, unpublished, workflow, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
+import { bash, branch, cli, command, finish, fixture, preparePublication, repoRoot, setup, shell, sync, title, unpublished, workflow, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 publicationTest("closeout contract keeps sync safety helpers, exact pins, env bindings and least privilege", () => {
   assert.match(workflow, /^on:\n  workflow_call:/m);
@@ -70,7 +70,7 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
 
 for (const [kind, source, script] of [["sync", sync, "POST_IMPORT_SCRIPT"], ["closeout", workflow, "POST_CLOSEOUT_SCRIPT"]] as const) {
   const validate = shell(`Validate ${kind} inputs`, source);
-  const env = { ...process.env, REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
+  const env = { ...process.env, NODE_V8_COVERAGE: "", REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
     PM_GITHUB_VERSION: "2026.11.24", DEFAULT_BRANCH: "main",
     SYNC_BRANCH: kind === "sync" ? "automation/fixture" : branch, [script]: "self-host:write" };
 
@@ -144,11 +144,14 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
     git("add", "--", "CHANGELOG.md", "tracker/item.toon");
     writeFileSync(join(root, "pm-github-sync-commit-paths"), "CHANGELOG.md\0tracker/item.toon\0");
     const publication = shell(`Commit gated ${kind} changes and open review PR`, source);
-    const boundary = publication.slice(publication.lastIndexOf("\nverify_changelog_policy\n") + 1, publication.indexOf("\ngh auth setup-git"));
+    const afterCommitChecks = kind === "closeout" ? '\nif [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]' : "\ngh auth setup-git";
+    const end = publication.indexOf(afterCommitChecks);
+    assert.ok(end > 0, kind);
+    const boundary = publication.slice(publication.lastIndexOf("\nverify_changelog_policy\n") + 1, end);
     // The closeout slice starts after the plan-derived title, so supply it as the
     // workflow environment would; the sync boundary keeps its literal message.
     const result = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.equal(result.code, 0, result.out);
     assert.equal(existsSync(join(root, "hook-ran")), false, kind);
     assert.equal(git("show", "HEAD:CHANGELOG.md"), "verified changelog");
@@ -156,7 +159,7 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
 
     writeFileSync(join(root, "CHANGELOG.md"), "unstaged changelog\n");
     const drift = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.notEqual(drift.code, 0, drift.out);
     assert.match(drift.out, /committed changelog or tracker differs from the verified index/);
   }
@@ -337,6 +340,53 @@ publicationTest("malicious tracker acceptance criteria fails the final privacy g
   assert.equal(existsSync(f.env.PR_STATE!), false);
 }));
 
+for (const mode of ["automatic", "explicit", "generated"] as const) {
+  test(`closeout scans staged tracker evidence before the ${mode} npm hook can log it`, async () => fixture(async f => {
+    const secret = "ghp_" + "A".repeat(36);
+    const script = mode === "automatic" ? "changelog:full" : "closeout:dump";
+    const dump = 'cd ../.. && touch "$RUNNER_TEMP/caller-hook-ran" && git diff --cached';
+    installChangelogCheck(f, {
+      [script]: mode === "generated" ? dump + " && printf generated > selfhost.bundle" : dump,
+    });
+    Object.assign(f.env, {
+      POST_CLOSEOUT_SCRIPT: mode === "automatic" ? "@auto" : script,
+      GENERATED_PATHS: mode === "generated" ? "selfhost.bundle" : "",
+      PROTECTION_DENIED: "true",
+      REQUIRED_CHECKS: "CI\n" + secret,
+      HEAD_NAMES: JSON.stringify(["CI", secret]),
+    });
+
+    const result = await f.run([...setup, ...finish]);
+    assert.ok(f.git("diff", "--cached").includes(secret), "the required check name is in the staged tracker");
+    assert.equal(result.out.includes(secret), false, "the required check name reached the workflow log");
+    assert.equal(existsSync(join(f.base, "caller-hook-ran")), false);
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, /github-token-classic/);
+    unpublished(f.git);
+    assert.equal(existsSync(f.env.PR_STATE!), false);
+  }));
+}
+
+test("closeout scans newly generated content before the caller policy can log it", async () => fixture(async f => {
+  const secret = "ghp_" + "A".repeat(36);
+  installChangelogCheck(f, {
+    "closeout:generate": 'printf "%s\\n" "$FIXTURE_PRIVATE_CHECK" > ../../selfhost.bundle',
+    "changelog:check": 'cd ../.. && touch "$RUNNER_TEMP/caller-policy-ran" && git diff --cached',
+  });
+  Object.assign(f.env, {
+    FIXTURE_PRIVATE_CHECK: secret, POST_CLOSEOUT_SCRIPT: "closeout:generate", GENERATED_PATHS: "selfhost.bundle",
+  });
+
+  const result = await f.run([...setup, ...finish]);
+  assert.ok(f.git("diff", "--cached", "--", "selfhost.bundle").includes(secret), "the staged bundle contains the fixture value");
+  assert.equal(result.out.includes(secret), false, "the generated value reached the workflow log");
+  assert.equal(existsSync(join(f.base, "caller-policy-ran")), false);
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.out, /github-token-classic/);
+  unpublished(f.git);
+  assert.equal(existsSync(f.env.PR_STATE!), false);
+}));
+
 publicationTest("a no-op closeout skips a failing caller check, discards changelog drift and closes a stale review", async () => fixture(async f => {
   installChangelogCheck(f, { "changelog:check": "node -e 'process.exit(23)'" });
   const changelog = join(f.root, "CHANGELOG.md");
@@ -479,18 +529,22 @@ publicationTest("behavioural revert: removing only the staged privacy scan publi
   assert.equal(existsSync(f.env.PR_STATE!), true);
 }));
 
-publicationTest("behavioural revert: removing only the no-op guard opens a PR with zero closes", async () => fixture(async f => {
+publicationTest("behavioural revert: removing the publication no-op guards opens a PR with zero closes", async () => fixture(async f => {
   f.env.NO_DELIVERY = "true";
   const prepared = await f.run(setup);
   assert.equal(prepared.code, 0, prepared.out);
   await update(f.id, { title: "Caller observation without delivery" }, { pmRoot: f.pmRoot, noExtensions: true });
-  const publication = workflow.indexOf("      - name: Commit gated closeout changes and open review PR");
-  assert.ok(publication >= 0);
-  const mutant = workflow.slice(0, publication) + workflow.slice(publication).replace(
-    'if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then',
-    "if false; then",
-  );
-  assert.notEqual(mutant, workflow);
+  const guard = 'if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then';
+  const prepare = workflow.indexOf("      - name: " + preparePublication);
+  const policy = workflow.indexOf("      - name: Check caller changelog policy");
+  const publish = workflow.indexOf("      - name: Commit gated closeout changes and open review PR");
+  assert.ok(prepare >= 0 && prepare < policy && policy < publish);
+  // Removing the publication guard also needs to let the prepare step render.
+  const preparation = workflow.slice(prepare, policy);
+  const publication = workflow.slice(publish);
+  assert.ok(preparation.includes(guard) && publication.includes(guard));
+  const mutant = workflow.slice(0, prepare) + preparation.replace(guard, "if false; then") +
+    workflow.slice(policy, publish) + publication.replace(guard, "if false; then");
   const result = await f.run(finish, mutant);
   assert.equal(result.code, 0, result.out);
   assert.equal(existsSync(f.env.PR_STATE!), true);
@@ -621,8 +675,13 @@ publicationTest("ambiguous deliveries open a review-only PR listing every candid
   assert.match(body, /closeout-review\.json/);
   assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge .*--auto/);
   assert.match(result.out, /automatic landing is disabled/);
+  const receipt = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as {
+    plan: { item: string; action: string; reason: string }[];
+  };
+  const held = receipt.plan.find(row => row.item === f.id && row.action === "needs_review");
+  assert.ok(held?.reason);
   const published = f.git("show", `refs/remotes/origin/${branch}:.agents/pm/closeout-review.json`);
-  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43] }] });
+  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43], reason: held.reason }] });
 }));
 
 

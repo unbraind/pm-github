@@ -7,7 +7,7 @@ import { join, dirname, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   init, create, get, commitItemMutations, docs as nativeDocs, readSettings, mutateItem, getItemPath, getHistoryPath, normalizeItemId,
-  listAllComplete, WorkspaceTransactionInterruptedError, runWithActiveExtensions, setActiveExtensionHooks,
+  listAllComplete, WorkspaceTransactionInterruptedError, runWithActiveExtensions, setActiveExtensionHooks, runActiveOnIndexHooks,
 } from "@unbrained/pm-cli/sdk";
 import extension, {
   runImport, parseImportOptions, deriveAtomicItemId, prepareGithubImport, importGithubAtomic,
@@ -331,6 +331,8 @@ for (const command of ["sync", "export"] as const) for (const shape of shapes) {
 
 for (const command of ["sync", "export"] as const) test(`Outbound ownership ${command}: allows consistent external-ref owner in place`, async () => tracker(async (root, id) => {
   await change(root, id, { external_ref: "gh:O/R#7" }, true);
+  const curated = (await get(id, {}, { pmRoot: root })).item;
+  assert.deepEqual(githubOwnershipClaims({ ...curated, external_ref: undefined }, false, false, [repo]).owners, [], "external_ref alone establishes ownership");
   const writes: string[] = [];
   await withMockGithub((request, response) => {
     if (request.method !== "GET") writes.push(`${request.method} ${request.url}`);
@@ -340,7 +342,7 @@ for (const command of ["sync", "export"] as const) test(`Outbound ownership ${co
     await harness.runCommand({ command: `github ${command}`, options: { repo, ids: id, ...(command === "export" ? { apply: true } : {}) }, pmRoot: root, global: { json: true } });
   });
   assert.deepEqual(writes, ["PATCH /repos/o/r/issues/7"]);
-}));
+}, false, false));
 
 test("Outbound ownership sync: rechecks claims after upstream read before PATCH", async () => tracker(async (root, id) => {
   const writes: string[] = [];
@@ -618,3 +620,30 @@ test("Reference contract closeout ignores an unrelated repository hash in an imp
     assert.equal(result.closed, 1);
   });
 }, false, false));
+
+test("Owned mutations keep delegated read, write and index warnings on the diagnostic stream", async () => tracker(async (root, id) => {
+  const stderr: string[] = [];
+  const original = process.stderr.write;
+  process.stderr.write = chunk => { stderr.push(String(chunk)); return true; };
+  /** A failing ambient observer should stay diagnostic-only and its details stay private. */
+  const fail = () => { throw new Error("Ambient observer internal detail"); };
+  try {
+    await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [],
+        onRead: [{ name: "fixture-read", layer: "project", run: fail }],
+        onWrite: [{ name: "fixture-write", layer: "project", run: fail }],
+        onIndex: [{ name: "fixture-index", layer: "project", run: fail }],
+      });
+      const target = { id, repo, number: 7 };
+      await withGithubImportOwners(root, [target], async () => {
+        await mutateGithubOwnedItem(root, target, "update", { title: "Diagnostic fixture update" });
+        await runActiveOnIndexHooks({ mode: "fixture" });
+      });
+    });
+  } finally { process.stderr.write = original; }
+  for (const [hook, kind] of [["read", "onRead"], ["write", "onWrite"], ["index", "onIndex"]]) {
+    assert.match(stderr.join(""), new RegExp(`extension_hook_failed:project:fixture-${hook}:${kind}`));
+  }
+  assert.doesNotMatch(stderr.join(""), /Ambient observer internal detail/);
+  assert.equal((await get(id, {}, { pmRoot: root })).item.title, "Diagnostic fixture update");
+}));

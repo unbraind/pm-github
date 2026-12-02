@@ -113,3 +113,9 @@ The candidate's gated previews passed for all three. The released dry run did no
 | pm-jev | [run](https://github.com/unbraind/pm-jev/actions/runs/40855060531) | Gated GitHub to pm import |
 | pm-rust | [run](https://github.com/unbraind/pm-rust/actions/runs/40833731516) | Gated GitHub to pm import |
 | pm-rl | [run](https://github.com/unbraind/pm-rl/actions/runs/40833288273) | Gate tracker and regenerated changelog |
+
+When the tracker diff is empty, the job summary still lists the safe title and lifecycle conflict receipts from preview. Review runs with tracker changes include those receipts in the PR body.
+
+A complete import plan can become visible before its publisher finishes flushing the directory. Before starting or resuming an SDK journal, the importer flushes the plan directory and its parents through the tracker root on platforms that support directory fsync. This applies when refresh replays an import too. If the publisher flush fails, it reports the error and retains the visible plan. A peer can finish the flush and safely replay it. A successful publication flush includes removal of the staging name. Live comment-sync leases return their release handle once published, even if a directory flush fails.
+
+A failed directory flush, ownership lease acquisition, or other transient pre-write guard leaves the published original plan in place even when its SDK journal does not exist yet. Retry the original operation after the failure clears. The transaction adapter uses its existing plan-preservation refusal, with a diagnostic identifying the pre-write boundary. A definitive ownership refusal still follows its normal cleanup policy.

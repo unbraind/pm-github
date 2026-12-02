@@ -109,10 +109,11 @@ test("packed package type-checks and imports against its exact declared minimum 
     run(node, [join(consumer, "node_modules/typescript/bin/tsc"), "--project", "tsconfig.json"], consumer, environment);
     writeFileSync(join(consumer, "probe.mjs"), `import assert from "node:assert/strict";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import extension, { planGithubLabelMigration, validateGithubLabelMigrationReport, buildAtomicImportMutations } from "pm-github";
 import { readGithubImportOwner, mutateGithubOwnedItem } from "pm-github/dist/import-ownership.js";
-import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease } from "@unbrained/pm-cli/sdk";
+import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease, getItemPath, getHistoryPath } from "@unbrained/pm-cli/sdk";
 assert.ok(extension);
 const root = join(process.cwd(), "tracker");
 await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, cwd: process.cwd(), noExtensions: true });
@@ -168,7 +169,10 @@ const revision = await readGithubImportOwner(root, target);
 assert.match(revision, /^[a-f0-9]{64}$/);
 await mutateGithubOwnedItem(root, target, "update", { title: "Owned minimum-SDK update" }, revision);
 assert.equal((await get(item.id, {}, { pmRoot: root })).item.title, "Owned minimum-SDK update");
+const files = [getItemPath(root, item.type, item.id), getHistoryPath(root, item.id)];
+const before = files.map(file => readFileSync(file));
 await assert.rejects(() => mutateGithubOwnedItem(root, target, "update", { title: "Stale revision rejected" }, revision), /revision|hash|changed/i);
+assert.deepEqual(files.map(file => readFileSync(file)), before, "stale refusal must preserve item and append-only history bytes");
 
 console.log(JSON.stringify({ sdk: ${JSON.stringify(minimum)}, extension_import: true, encoded_rows: true, native_comma: true, json_tag: true, non_git: true }));
 `);

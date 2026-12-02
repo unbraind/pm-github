@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-319
+title: Bound gated issue sync PR bodies and preserve review evidence
+description: "GH issue #319: https://github.com/unbraind/pm-github/issues/319 · author @unbraind · created 2026-11-30T18:19:09Z · updated 2026-11-30T18:19:09Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#319","github_author:unbraind"
+created_at: "2026-11-30T18:19:09Z"
+updated_at: "2026-11-30T18:20:22.585Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-30T18:19:09Z"
+github_link_only: false
+github_number: 319
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-30T18:19:09Z"
+github_url: "https://github.com/unbraind/pm-github/issues/319"
+body: "The reusable gated **issue sync** workflow has its own PR renderer. Both create and edit pass an uncapped body containing every tracker link and any conflict, reference and curation sections. The workflow builds that body after the leased branch push.\n\nThe [sync publication step](https://github.com/unbraind/pm-github/blob/0c7558d/.github/workflows/pm-github-sync.yml#L976-L1002) shows the unbounded path. GitHub rejected the same publication pattern in the separate closeout workflow (#240). The sync finding is based on source inspection.\n\n- Measure the final rendered UTF-8 body before pushing. Keep counts and a continuation notice in compact bodies, with complete privacy-gated evidence reachable at the proposed revision.\n- Exercise create and edit with a large synthetic sync proposal. Verify evidence recovery, privacy refusals, the branch lease and owned-PR reuse.\n\nThis issue covers gated issue sync. The closeout workflow is tracked in #240."
