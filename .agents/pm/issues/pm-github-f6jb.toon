@@ -1,0 +1,11 @@
+id: pm-github-f6jb
+title: Close fan-out withholds auto-unblocking while foreign namesake blockers stay open
+description: "Discovered while regressing unbraind/pm-github#323. The pm-cli core reverse blocker index treats any blocks row that names an item id as a local blocker, regardless of source_kind. A peer holding a global or external blocks row that names a cross-workspace item sharing the local dependent id therefore keeps the dependent out of the close fan-out candidates until that peer reaches a terminal Status, so a legitimate automatic unblocking is silently withheld instead of attempted. The pm-github guard now skips foreign reverse rows at its own prerequisite check; the candidacy filter in the SDK's indexBlockedByIds is upstream behavior and needs its own evaluation there."
+type: Issue
+status: open
+priority: 3
+tags: []
+created_at: "2026-12-02T00:26:37.115Z"
+updated_at: "2026-12-02T00:26:37.115Z"
+author: pi-glm
+body: ""
