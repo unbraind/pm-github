@@ -64,6 +64,7 @@ import { z } from "zod";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
 
@@ -108,6 +109,7 @@ import { assertProjectPushTag, assertProjectWriteBinding, getProjectWriteBinding
   type ProjectItem,
   type ProjectItemContent,
   type ProjectMeta,
+  type ProjectPullBinding,
   type ProjectRef,
   type ProjectStatusField,
   type PushPlanEntry,
@@ -6238,6 +6240,7 @@ interface GraphqlProjectItemContent {
 interface GraphqlFieldValueByName {
   name?: string;
   optionId?: string;
+  updatedAt?: string;
 }
 
 /** One node in the project-items connection. The id is the stable idempotency
@@ -6455,6 +6458,7 @@ function normalizeProjectItemNode(n: GraphqlProjectItemNode): ProjectItem {
     id: n?.id ?? "",
     statusOptionId: sv?.optionId ?? undefined,
     statusName: sv?.name ?? undefined,
+    statusUpdatedAt: sv?.updatedAt,
     content,
   };
 }
@@ -6475,6 +6479,16 @@ function hasProjectInventoryIdentity(node: GraphqlProjectItemNode | null): boole
     Number.isSafeInteger(content.number) && content.number! > 0;
 }
 
+const projectItemSelection = `
+  id
+  fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue{ name optionId updatedAt } }
+  content{
+    __typename
+    ... on DraftIssue { title body }
+    ... on Issue { number title url state stateReason repository{ nameWithOwner } }
+    ... on PullRequest { number title url state repository{ nameWithOwner } }
+  }`;
+
 /**
  * Fetch every item on a board, paging through the connection at 100/page.
  *
@@ -6492,16 +6506,7 @@ async function fetchProjectItems(projectId: string, token: string | undefined, r
       node(id:$id){ ... on ProjectV2 {
         items(first:100, after:$cursor){
           pageInfo{ hasNextPage endCursor }
-          nodes{
-            id
-            fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue{ name optionId } }
-            content{
-              __typename
-              ... on DraftIssue { title body }
-              ... on Issue { number title url state stateReason repository{ nameWithOwner } }
-              ... on PullRequest { number title url state repository{ nameWithOwner } }
-            }
-          }
+          nodes{ ${projectItemSelection} }
         }
       }}
     }`;
@@ -6528,6 +6533,17 @@ async function fetchProjectItems(projectId: string, token: string | undefined, r
     }
   }
   return items;
+}
+
+/** Recheck a delayed Status target on its board without repaging the board inventory. */
+async function fetchProjectStatusCard(projectId: string, cardId: string, token: string | undefined): Promise<ProjectItem> {
+  const query = `query($card:ID!){ node(id:$card){ ... on ProjectV2Item { project{ id } ${projectItemSelection} } } }`;
+  const response = await githubGraphQLResponse<{ node: (GraphqlProjectItemNode & { project?: { id: string } }) | null }>(token, query, { card: cardId });
+  const node = response.data!.node;
+  if (response.errors?.length || node?.id !== cardId || node.project?.id !== projectId || !hasProjectInventoryIdentity(node)) {
+    throw new CommandError("Projects Status card binding changed or could not be verified after waiting to dispatch.");
+  }
+  return normalizeProjectItemNode(node);
 }
 
 type ProjectMutationAcknowledgement =
@@ -7016,7 +7032,7 @@ async function replanProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: P
   }
   const fresh = buildProjectPushPlan([selected], ref, cards, meta.statusField, { ...options, corpus, quietOwnership: true }).entries[0]!;
   assertProjectPushReplan(entry, fresh);
-  return { current, fresh };
+  return { current, fresh, card: cards.find(card => card.id === fresh.itemId) };
 }
 
 type ProjectPushSteps = Omit<ProjectPushReceipt, "pmId" | "outcome">;
@@ -7093,9 +7109,22 @@ async function confirmProjectPushTag(
 
 /** Internal evidence for deciding whether the confirmed draft still has a valid binding. */
 type ProjectStatusAttempt = ProjectPushReceipt["status"] & { bindingRejected?: true };
-type ProjectStatusBinding = { current: PmItem; fresh: PushPlanEntry };
-type ProjectStatusPreference = { pull: ReadonlySet<string>; push?: Set<string>; refreshPull?: Set<string> };
-const noProjectStatusPreference: ProjectStatusPreference = { pull: new Set() };
+type ProjectStatusBinding = { current: PmItem; fresh: PushPlanEntry; card?: ProjectItem };
+type ProjectStatusPreference = {
+  pull: ReadonlySet<string>;
+  push?: Set<string>;
+  refreshPull?: Set<string>;
+  boardBaseline?: ReadonlyMap<string, ProjectItem>;
+  pendingStatusPause?: boolean;
+};
+
+/** Leave at least one second between provider Status mutations in this sync. */
+async function waitForProjectStatus(preference: ProjectStatusPreference): Promise<boolean> {
+  if (!preference.pendingStatusPause) return false;
+  preference.pendingStatusPause = false;
+  await sleep(1_000);
+  return true;
+}
 
 /** Record the latest mapped choice, including Status that already matches the refreshed board. */
 function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId: string, plan: PushPlanEntry): void {
@@ -7109,17 +7138,22 @@ function rememberProjectStatusChoice(preference: ProjectStatusPreference, cardId
 
 /** Decide and send push-owned Status only while the latest certified tracker item has its exact tag. */
 async function applyProjectPushStatus(meta: ProjectMeta, ref: ProjectRef, binding: ProjectStatusBinding, token: string | undefined,
-  preference: ProjectStatusPreference, recheck?: () => Promise<ProjectStatusBinding>,
+  preference: ProjectStatusPreference, recheck: () => Promise<ProjectStatusBinding>,
 ): Promise<ProjectStatusAttempt> {
   const cardId = binding.fresh.itemId!;
   if (!meta.statusField || preference.pull.has(cardId)) return { outcome: "skipped" };
   try {
-    const { fresh, current } = recheck ? await recheck() : binding;
+    const { fresh, current, card } = await recheck();
     rememberProjectStatusChoice(preference, cardId, fresh);
     if (nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
       throw new CommandError("The tracker tag for the Projects card is missing.");
     }
     if (!fresh.targetOptionId) return { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
+    const baseline = preference.boardBaseline?.get(cardId);
+    if (baseline && (baseline.statusOptionId !== card!.statusOptionId || baseline.statusUpdatedAt !== card!.statusUpdatedAt)) {
+      return { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." };
+    }
+    preference.pendingStatusPause = true;
     const result = await gqlSetStatus(meta.id, cardId, meta.statusField.id, fresh.targetOptionId, token);
     return result.outcome === "confirmed" ? { outcome: "updated" } : result;
   } catch (error) {
@@ -7158,7 +7192,7 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
   const { fresh: planned } = first;
   const node = planned.action === "add-issue" ? await gqlResolveIssueNodeId(planned.issueRepo!, planned.issueNumber!, token) : undefined;
   if (planned.action === "add-issue" && !node) throw new CommandError(`could not resolve node id for ${planned.issueRepo}#${planned.issueNumber}`);
-  const { current, fresh } = node ? await replan() : first;
+  const { current, fresh, card } = node ? await replan() : first;
 
   let cardId = fresh.itemId;
   let attachment: ProjectPushReceipt["attachment"] = { outcome: "reused" };
@@ -7180,7 +7214,7 @@ async function prepareProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
   const steps = { ...unattemptedPush, cardId, attachment, trackerTag };
   if (trackerTag.outcome === "failed") return { steps };
 
-  return { steps, statusBinding: { current, fresh: { ...fresh, itemId: cardId } },
+  return { steps, statusBinding: { current, card, fresh: { ...fresh, itemId: cardId } },
     draftJournal: recovery?.cardId || fresh.action === "add-draft" ? file : undefined };
 }
 
@@ -7199,12 +7233,13 @@ async function completeProjectPush(prepared: PreparedProjectPush, { bindingRejec
 async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
   pmRoot: string, token: string | undefined, options: PushPlanOptions, preference: ProjectStatusPreference,
 ): Promise<ProjectPushSteps> {
+  await waitForProjectStatus(preference);
   const prepared = await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference);
   const { steps, statusBinding } = prepared;
   if (!statusBinding) return steps;
   const statusPlan = statusBinding.fresh;
   const cardId = statusPlan.itemId!;
-  const status = await applyProjectPushStatus(meta, ref, statusBinding, token, preference, meta.statusField && (async () => {
+  const status = await applyProjectPushStatus(meta, ref, statusBinding, token, preference, async () => {
     const cards = await fetchProjectItems(meta.id, token, true);
     // The provider may acknowledge a new card before it reaches an inventory page.
     if (steps.attachment.outcome !== "reused" && !cards.some(card => card.id === cardId)) {
@@ -7213,13 +7248,14 @@ async function performProjectPush(entry: PushPlanEntry, meta: ProjectMeta, ref: 
         : { typename: "DraftIssue", title: statusPlan.title } });
     }
     return replanProjectPush(statusPlan, meta, ref, pmRoot, cards, options);
-  }));
+  });
   return completeProjectPush(prepared, status, pmRoot, ref);
 }
 
 /** Execute one push under the workspace ownership lease and retain successes before later steps run. @internal */
 export async function applyPushEntry(entry: PushPlanEntry, meta: ProjectMeta, ref: ProjectRef,
-  pmPath: string, token: string | undefined, options: PushPlanOptions = {}, preference = noProjectStatusPreference,
+  pmPath: string, token: string | undefined, options: PushPlanOptions = {},
+  preference: ProjectStatusPreference = { pull: new Set() },
 ): Promise<ReturnType<typeof projectPushReceipt>> {
   const [receipt] = await withProjectPushLease(pmPath, [entry], async () => {
     const { pmRoot } = await readGithubWorkspace(pmPath);
@@ -7310,40 +7346,41 @@ function planProjectStatusWave(
     }
   }
   resolveStatusWave(entries);
-  return { items, plans, errors };
+  return { items, plans, errors, cards: new Map(cards.map(card => [card.id, card])), corpus };
 }
 
 /** Use the same binding checks on both the original and the refreshed wave. */
-function validatedStatusPlan(entry: PushPlanEntry, wave: ReturnType<typeof planProjectStatusWave>): PushPlanEntry {
+function validatedStatusPlan(entry: PushPlanEntry, wave: ReturnType<typeof planProjectStatusWave>): ProjectStatusBinding {
   if (wave.errors.has(entry.pmId)) throw wave.errors.get(entry.pmId);
   const fresh = wave.plans.get(entry.pmId);
   if (!fresh) throw new CommandError("The Projects push is missing a tracker item.");
   assertProjectPushReplan(entry, fresh);
-  return fresh;
+  return { fresh, current: wave.items.get(fresh.pmId)!, card: wave.cards.get(fresh.itemId!) };
 }
 
-/** Repair local links serially, then dispatch Status from one certified snapshot for the whole wave. */
+/** Share complete wave validation, then recheck each Status write that waited to dispatch. */
 async function applyProjectStatusBatch(
   entries: PushPlanEntry[], meta: ProjectMeta, ref: ProjectRef, pmRoot: string, token: string | undefined, options: PushPlanOptions,
   preference: ProjectStatusPreference,
 ): Promise<Array<ReturnType<typeof projectPushReceipt>>> {
   return withProjectPushLease(pmRoot, entries, async () => {
+    await waitForProjectStatus(preference);
     const pending = await pendingProjectPushIds(pmRoot, ref, entries);
     const cards = await fetchProjectItems(meta.id, token, true);
-    const wave = planProjectStatusWave(entries, await readProjectPushCorpus(pmRoot), cards, meta, ref, options);
+    const initialWave = planProjectStatusWave(entries, await readProjectPushCorpus(pmRoot), cards, meta, ref, options);
     const prepared: PreparedProjectPush[] = [];
     let repaired = false;
     for (const entry of entries) {
       const hasJournal = pending.has(entry.pmId);
       try {
-        const fresh = validatedStatusPlan(entry, wave);
+        const binding = validatedStatusPlan(entry, initialWave);
+        const { fresh, current } = binding;
         const cardId = fresh.itemId!;
-        const current = wave.items.get(entry.pmId)!;
         if (entry.action === "noop" || hasJournal || nativeTagAdditions(current.tags, [projectItemTag(ref, cardId)]).length) {
           repaired = true;
-          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference, { current, fresh, pending: hasJournal }));
+          prepared.push(await prepareProjectPush(entry, meta, ref, pmRoot, token, options, preference, { ...binding, pending: hasJournal }));
         } else {
-          prepared.push({ statusBinding: { current, fresh },
+          prepared.push({ statusBinding: binding,
             steps: { ...unattemptedPush, cardId, attachment: { outcome: "reused" }, trackerTag: { outcome: "present" } } });
         }
       } catch (error) {
@@ -7352,19 +7389,34 @@ async function applyProjectStatusBatch(
     }
 
     const statusEntries = prepared.flatMap(({ statusBinding }) => statusBinding ? [statusBinding.fresh] : []);
-    const refresh = repaired && meta.statusField && statusEntries.length ? await fetchProjectItems(meta.id, token, true).then(async live =>
-      ({ wave: planProjectStatusWave(statusEntries, await readProjectPushCorpus(pmRoot), live, meta, ref, options) }),
-    ).catch((error: unknown) => ({ error })) : undefined;
-    // Map starts the writes for all validated entries before awaiting any of their responses.
-    return Promise.all(prepared.map(async row => {
+    const refresh = repaired && meta.statusField && statusEntries.length ? await fetchProjectItems(meta.id, token, true).then(async cards => {
+      const corpus = await readProjectPushCorpus(pmRoot);
+      return { snapshot: planProjectStatusWave(statusEntries, corpus, cards, meta, ref, options), failure: undefined };
+    }).catch((error: unknown) => ({ snapshot: initialWave, failure: { error } })) : { snapshot: initialWave, failure: undefined };
+    let wave = refresh.snapshot;
+    const completed: ProjectPushSteps[] = [];
+    let waitedInWave = false;
+    for (const row of prepared) {
       const { steps, statusBinding } = row;
-      const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, refresh && (async () => {
-        if ("error" in refresh) throw refresh.error;
-        const fresh = validatedStatusPlan(statusBinding.fresh, refresh.wave);
-        return { fresh, current: refresh.wave.items.get(fresh.pmId)! };
-      })) : steps.status;
-      return completeProjectPush(row, status, pmRoot, ref);
-    }));
+      const status = statusBinding ? await applyProjectPushStatus(meta, ref, statusBinding, token, preference, async () => {
+        if (refresh.failure) throw refresh.failure.error;
+        const binding = validatedStatusPlan(statusBinding.fresh, wave);
+        if (!binding.fresh.targetOptionId) return binding;
+        // A refusal after the pause still leaves the other cards waiting on the same inventory.
+        if (await waitForProjectStatus(preference)) waitedInWave = true;
+        if (!waitedInWave) return binding;
+        const live = await fetchProjectStatusCard(meta.id, binding.fresh.itemId!, token);
+        const corpus = await readProjectPushCorpus(pmRoot);
+        if (!isDeepStrictEqual(corpus, wave.corpus) || !isDeepStrictEqual(live, binding.card)) {
+          wave.cards.set(live.id, live);
+          wave = planProjectStatusWave(statusEntries, corpus, [...wave.cards.values()], meta, ref, options);
+          return validatedStatusPlan(statusBinding.fresh, wave);
+        }
+        return binding;
+      }) : steps.status;
+      completed.push(await completeProjectPush(row, status, pmRoot, ref));
+    }
+    return completed;
   });
 }
 
@@ -7556,20 +7608,13 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
-  /** Ensure each planned pull carries a baseline; an item without history at capture time starts from zero. */
-  function capturePullHistory(entries: PullPlanEntryLike[]) {
-    for (const entry of entries) {
-      if (!pullHistory.has(entry.pmId)) pullHistory.set(entry.pmId, 0);
-    }
-  }
-  if (applyPull) capturePullHistory(pullPlan!.entries);
-
   // Start with the planned conflicts. Push updates its claims as fresh Status
   // decisions become available, before pull consumes the preference.
   const pushItemIds = new Set((pushPlan?.entries ?? []).flatMap(e => e.action === "set-status" ? [e.itemId!] : []));
   const pullStatusCards = new Set(applyPull && prefer === "github" ? pullPlan!.entries.map(e => e.itemId) : []);
   const statusPreference: ProjectStatusPreference = {
     pull: pullStatusCards, push: pushItemIds, refreshPull: applyPush && applyPull && meta.statusField ? new Set() : undefined,
+    boardBaseline: applyPush && applyPull && prefer === "github" ? new Map(projectItems.map(card => [card.id, card])) : undefined,
   };
 
   const pushEntries = pushPlan?.entries ?? [];
@@ -7646,7 +7691,8 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   if (applyPull && pullPlan) {
     const eligible = pullActionable.filter(entry => prefer !== "pm" || !pushItemIds.has(entry.itemId));
     const refreshPull = eligible.filter(entry => statusPreference.refreshPull?.has(entry.itemId));
-    let refreshed = new Map<string, typeof eligible[number]>();
+    const bindings = new Map<string, ProjectPullBinding | undefined>(refreshPull.map(entry => [entry.itemId, undefined]));
+    let refreshed: Map<string, typeof eligible[number]> | undefined;
     if (refreshPull.length) {
       try {
         // Rebind the refreshed plan's guard before the corpus read that builds it.
@@ -7654,7 +7700,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
         const live = await fetchProjectItems(meta.id, token, true);
         const corpus = await readProjectPushCorpus(workspace.pmRoot);
         const ids = new Set(refreshPull.map(entry => entry.pmId));
-        const fresh = buildProjectPullPlan(corpus.filter(item => ids.has(item.id!)), ref, live, statusMap, workspace.statuses, corpus);
+        const fresh = buildProjectPullPlan(corpus.filter(item => ids.has(item.id!)), ref, live, statusMap, workspace.statuses, corpus, bindings);
         const options = meta.statusField!.options;
         refreshed = new Map(fresh.entries
           .filter(entry => prefer === "github" || !resolveOptionForStatus(entry.fromStatus, options, statusMap, workspace.statuses))
@@ -7665,14 +7711,26 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       }
     }
     for (const planned of eligible) {
-      const e = statusPreference.refreshPull?.has(planned.itemId) ? refreshed.get(planned.itemId) : planned;
-      if (e?.pmId !== planned.pmId) continue;
-      if (e !== planned && JSON.stringify(getProjectWriteBinding(e)!.owners) !== JSON.stringify(getProjectWriteBinding(planned)!.owners)) {
-        console.error(`  pull ${planned.pmId} "${planned.title}": Projects pull issue ownership changed after planning.`);
-        pullFailed++;
-        continue;
+      let e = planned;
+      if (bindings.has(planned.itemId)) {
+        if (!refreshed) continue; // The failed refresh has already been reported for these rows.
+        const binding = bindings.get(planned.itemId);
+        if (binding?.pmId !== planned.pmId) {
+          console.error(`  pull ${planned.pmId} "${planned.title}": Projects pull card binding changed or disappeared after planning.`);
+          pullFailed++;
+          continue;
+        }
+        if (JSON.stringify(binding.owners) !== JSON.stringify(getProjectWriteBinding(planned)!.owners)) {
+          console.error(`  pull ${planned.pmId} "${planned.title}": Projects pull issue ownership changed after planning.`);
+          pullFailed++;
+          continue;
+        }
+        const target = refreshed.get(planned.itemId);
+        if (!target) continue;
+        e = target;
       }
-      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses, pullHistory.get(e.pmId));
+      // A planned item without history starts from offset zero.
+      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses, pullHistory.get(e.pmId) ?? 0);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
       pulled++;
     }

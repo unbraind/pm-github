@@ -38,7 +38,7 @@ interface LocalItem {
 }
 interface BoardNode {
   id?: string;
-  fieldValueByName?: { name: string; optionId: string };
+  fieldValueByName?: { name: string; optionId: string; updatedAt?: string };
   content?: Record<string, unknown> | null;
 }
 interface GraphqlCall {
@@ -92,12 +92,23 @@ function board(nodes: BoardNode[], mutate?: MockGithubHandler, statusField = tru
       } } } });
     } else if (call.query.includes("items(first:")) {
       jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
+    } else if (call.query.includes("node(id:$card)")) {
+      const card = nodes.find(node => node.id === call.variables.card);
+      jsonResponse(res, 200, { data: { node: card ? { ...card, project: { id: "board" } } : null } });
     } else if (mutate) {
       mutate(req, res, body, base);
     } else {
       jsonResponse(res, 400, { errors: [{ message: "Unexpected mutation during preview" }] });
     }
   };
+}
+
+/** Shorten the production interval in large wave fixtures that measure inventory work. */
+function shortenStatusPauses(t: TestContext): void {
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = ((...[callback, ms, ...args]: Parameters<typeof timer>) =>
+    timer(callback, ms === 1_000 ? 1 : ms, ...args)) as typeof timer;
+  t.after(() => { globalThis.setTimeout = timer; });
 }
 
 /** A linked draft with an explicit board status. */
@@ -912,6 +923,7 @@ test("a tagged no-op recovers a pending draft and an ordinary no-op stays read-o
 });
 
 for (const latePeer of [false, true]) test(`Status waves bind the full corpus once per batch (late claimant: ${latePeer})`, async t => {
+  shortenStatusPauses(t);
   const root = await tracker(t);
   const nodes = Array.from({ length: 35 }, (_, i) => draft(`wave-${i}`));
   const ids: string[] = [];
@@ -945,6 +957,7 @@ for (const latePeer of [false, true]) test(`Status waves bind the full corpus on
 });
 
 test("Status waves on initially untagged issue cards reuse the board inventory through tag repair", async t => {
+  shortenStatusPauses(t);
   const root = await tracker(t);
   const issueCount = 19;
   const cards: BoardNode[] = [];
@@ -974,6 +987,57 @@ test("Status waves on initially untagged issue cards reuse the board inventory t
     assert.equal(item.tags?.length, 1);
     assert.equal(parseProjectItemTag(item.tags[0]!)?.itemId, item.title.toLowerCase().replace(" ", "-"));
   }
+});
+
+test("a paced Status wave rechecks every delayed binding after a refused row", async t => {
+  const root = await tracker(t);
+  const cards = Array.from({ length: 10 }, (_, i) => draft(`paced-${i}`));
+  const ids: string[] = [];
+  for (const card of cards) ids.push(await create(root, card.id!, [projectItemTag(REF, card.id!)]));
+  const peer = await create(root, "Late claimant");
+  const [first, claim, gone, moved, wrong, missingProject, invalid, partial, matched, last] = readPmItems(root)
+    .filter(item => ids.includes(item.id!)).map(item => parseProjectItemTag(item.tags![0]!)!.itemId);
+  assert.ok(first && claim && gone && moved && wrong && missingProject && invalid && partial && matched && last);
+  const writes: Array<{ card: string; at: number }> = [];
+  let firstAcknowledged = 0;
+  const provider = board(cards, async (_req, res, body) => {
+    const { variables } = JSON.parse(body) as GraphqlCall;
+    const card = String(variables.i);
+    writes.push({ card, at: performance.now() });
+    if (card === first) {
+      await sdkUpdate(peer, { addTags: [projectItemTag(REF, claim)] }, { pmRoot: root });
+      cards.splice(cards.findIndex(node => node.id === gone), 1);
+      cards.find(node => node.id === matched)!.fieldValueByName = { name: "Todo", optionId: "todo" };
+      firstAcknowledged = performance.now();
+    }
+    jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: card } } } });
+  });
+  await withMockGithub((req, res, body, base) => {
+    const { query, variables } = JSON.parse(body) as GraphqlCall;
+    if (query.includes("node(id:$card)") && [moved, wrong, missingProject, invalid, partial].includes(String(variables.card))) {
+      const card = cards.find(node => node.id === variables.card)!;
+      const node = { ...card, project: card.id === missingProject ? undefined : { id: card.id === moved ? "another-board" : "board" } };
+      if (card.id === wrong) node.id = "another-card";
+      if (card.id === invalid) node.content = { __typename: "Issue" };
+      const errors = card.id === partial ? [{ message: "Fixture partial card", path: ["node", "project"] }] : [];
+      jsonResponse(res, 200, { data: { node }, errors });
+    } else {
+      provider(req, res, body, base);
+    }
+  }, async server => {
+    const { result } = await sync(root, { push: true, apply: true, ids: ids.join(",") });
+    assert.deepEqual(writes.map(write => write.card), [first, last]);
+    assert.ok(firstAcknowledged > 0);
+    assert.ok(writes[1]!.at - firstAcknowledged >= 1_000, "Status writes must pause for one second after the preceding acknowledgement");
+    assert.deepEqual(aggregate(result), { project: "acme/5", prefer: "pm", pushed: 2, pushFailed: 7, pulled: 0, pullFailed: 0 });
+    assert.equal(server.requests.filter(request => request.body.includes("items(first:")).length, 2);
+    const { pushReceipts } = result as { pushReceipts: Array<{ cardId: string; status: { outcome: string; error?: string } }> };
+    assert.match(pushReceipts.find(row => row.cardId === claim)?.status.error ?? "", /Multiple tracker items claim/);
+    for (const id of [gone, moved, wrong, missingProject, invalid, partial]) {
+      assert.match(pushReceipts.find(row => row.cardId === id)?.status.error ?? "", /card binding changed or could not be verified/);
+    }
+    assert.equal(pushReceipts.find(row => row.cardId === matched)?.status.outcome, "unchanged");
+  });
 });
 
 test("a repaired Status wave retains tag writes when its single post-tag refresh fails", async t => {
@@ -1168,6 +1232,39 @@ test("a released pull preserves its original issue ownership through revalidatio
   assert.deepEqual(item.tags, [tag]);
 });
 
+for (const state of ["lost card", "matching Status", "unmapped Status"] as const) test(`a released pull checks its binding independently of Status (${state})`, async t => {
+  const root = await tracker(t);
+  const id = await create(root, "Released pull", [], "blocked");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "released-pull";
+  const tag = projectItemTag(REF, cardId);
+  const card = { ...draft(cardId), content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } };
+  const cards = [card];
+  const provider = board(cards);
+  let reads = 0;
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++reads === 4) {
+      assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags, [tag]);
+      if (state === "lost card") cards.pop();
+      if (state === "matching Status") await sdkUpdate(id, { status: "closed", closeReason: "Fixture aligned Status" }, { pmRoot: root });
+      if (state === "unmapped Status") card.fieldValueByName = { name: "Custom", optionId: "custom" };
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const receipt = await captureStderr(() => sync(root, { push: true, pull: true, apply: true, ids: id }));
+    assert.deepEqual(aggregate(receipt.result.result), { project: "acme/5", prefer: "pm", pushed: 1, pushFailed: 0,
+      pulled: 0, pullFailed: state === "lost card" ? 1 : 0 });
+    const log = receipt.stderr.join("\n");
+    if (state === "lost card") assert.match(log, /Projects pull card binding changed or disappeared after planning/);
+    else assert.doesNotMatch(log, /binding changed|failed/);
+    assert.equal(reads, 4);
+    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+  });
+  const item = (await sdkGet(id, {}, { pmRoot: root })).item;
+  assert.deepEqual(item.tags, [tag]);
+  assert.equal(item.status, state === "matching Status" ? "closed" : "blocked");
+});
+
 for (const initiallyMatched of [true, false]) test(`standalone Status reads the board after repairing a tag (first Status matched: ${initiallyMatched})`, async t => {
   const root = await tracker(t);
   const id = await create(root, "Issue attached during node resolution");
@@ -1345,6 +1442,45 @@ for (const scenario of ["blocked", "open", "push-only"]) test(`GitHub preference
   });
   assert.deepEqual((await items(root))[0]?.tags, [projectItemTag(REF, cardId)]);
   assert.equal((await items(root))[0]?.status, applyPull ? "closed" : "open");
+});
+
+for (const scenario of ["changed option", "restored option", "untouched option"] as const) test(`GitHub preference fences the planned board Status (${scenario})`, async t => {
+  const root = await tracker(t);
+  const id = await create(root, "Issue awaiting tag repair");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const cardId = "late-board-status";
+  const untouched = scenario === "untouched option";
+  const card = { ...draft(cardId, untouched ? "Custom" : "Todo", untouched ? "custom" : "todo"),
+    content: { __typename: "Issue", number: 7, repository: { nameWithOwner: "acme/widgets" } } };
+  card.fieldValueByName!.updatedAt = "2026-01-01T00:00:00Z";
+  let reads = 0;
+  const provider = board([card], (_req, res, body) => {
+    const { variables } = JSON.parse(body) as GraphqlCall;
+    card.fieldValueByName = { name: String(variables.o), optionId: String(variables.o) };
+    jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: cardId } } } });
+  });
+  await withMockGithub(async (req, res, body, base) => {
+    if (body.includes("items(first:") && ++reads === 3 && !untouched) {
+      assert.deepEqual((await sdkGet(id, {}, { pmRoot: root })).item.tags, [projectItemTag(REF, cardId)]);
+      card.fieldValueByName = scenario === "changed option"
+        ? { name: "Done", optionId: "done", updatedAt: "2026-01-01T00:00:01Z" }
+        : { name: "Todo", optionId: "todo", updatedAt: "2026-01-01T00:00:02Z" };
+      if (scenario === "restored option") await sdkUpdate(id, { status: "in_progress" }, { pmRoot: root });
+    }
+    provider(req, res, body, base);
+  }, async server => {
+    const receipt = await captureStderr(() => sync(root, { push: true, pull: true, apply: true, prefer: "github", ids: id }));
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, untouched ? 1 : 0);
+    assert.equal(reads, 3);
+    assert.equal(card.fieldValueByName?.optionId, scenario === "changed option" ? "done" : "todo");
+    assert.deepEqual(aggregate(receipt.result.result), { project: "acme/5", prefer: "github", pushed: 1, pushFailed: 0, pulled: 0, pullFailed: 0 });
+    const { pushPartial, pushReceipts } = receipt.result.result as { pushPartial: number; pushReceipts: unknown[] };
+    assert.equal(pushPartial, untouched ? 0 : 1);
+    assert.deepEqual(pushReceipts, [{ pmId: id, cardId, outcome: untouched ? "applied" : "partial",
+      attachment: { outcome: "reused" }, trackerTag: { outcome: "written" },
+      status: untouched ? { outcome: "updated" } : { outcome: "failed", error: "GitHub Status changed after planning. Build a fresh Projects sync plan." } }]);
+  });
+  assert.equal((await sdkGet(id, {}, { pmRoot: root })).item.status, scenario === "restored option" ? "in_progress" : "open");
 });
 
 for (const phase of ["changed", "already matching", "unmapped"] as const) for (const batched of [true, false])
@@ -2417,6 +2553,22 @@ test("a pull refuses a native Status edit that restores the planned value inside
       "the pull must not overwrite the status the user restored");
     assert.ok(server.requests.every(request => !request.body.includes("mutation")));
   });
+});
+
+for (const history of ["absent directory", "other files"] as const) test(`a pull uses a zero baseline without item history (${history})`, async t => {
+  const root = await tracker(t);
+  const id = await create(root, "Pull without existing history", [projectItemTag(REF, "linked")]);
+  const directory = path.join(resolvePmRoot(root, root), "history");
+  fs.rmSync(directory, { recursive: true });
+  if (history === "other files") {
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, "fixture.txt"), "not an item history stream\n");
+  }
+  await withMockGithub(board([draft("linked")]), async () => {
+    const { result } = await sync(root, { pull: true, apply: true, ids: id });
+    assert.deepEqual(aggregate(result), { project: "acme/5", prefer: "pm", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 0 });
+  });
+  assert.equal((await sdkGet(id, {}, { pmRoot: root })).item.status, "closed");
 });
 
 test("an unreadable history directory refuses the pull instead of skipping its Status guard", async t => {

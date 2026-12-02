@@ -871,12 +871,18 @@ The check requires the exact card tag even if Status already matches or has no
 mapped option. A missing tag produces a failed Status step and preserves the
 earlier tag write in the receipt. With `--push --pull --prefer github`, the pull keeps Status
 authority for its cards across push revalidation. The push can still repair
-their tracker tags. With `--prefer pm`, a mapped push Status choice discovered
+their tracker tags. The push refuses a Status write if GitHub's selected option
+or its field-value timestamp changed since planning under `--prefer github`.
+Build a fresh sync plan for that card. GitHub Status writes run one at a time
+with at least a second between them. A delayed write rechecks its card and
+tracker binding while sharing the wave's complete board inventory.
+With `--prefer pm`, a mapped push Status choice discovered
 during revalidation suppresses the conflicting pull. A tag-only repair with a
 still-unmapped tracker status leaves the pull eligible after checking the live
-board Status, tracker binding, and original issue ownership again. If that check finds a
-mapped local Status, it leaves the local status in place. When both directions
-apply, each pull checks the planned starting Status under the tracker item lock.
+board Status, tracker binding, and original issue ownership again. A lost or
+changed binding is reported as a pull failure. A valid binding with an aligned
+Status or, under `--prefer pm`, a newly mapped local Status needs no pull.
+Each applied pull checks the planned starting Status under the tracker item lock.
 It refuses a later native Status edit even when the item returns to its starting
 Status. Edits to unrelated fields can proceed.
 If GitHub rejects Status, rerun the same push to update the attached card.

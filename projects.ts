@@ -89,6 +89,8 @@ export interface ProjectItem {
   statusOptionId?: string;
   /** Selected Status option name, if any. */
   statusName?: string;
+  /** Last update of the selected Status field value, when supplied by GitHub. */
+  statusUpdatedAt?: string;
   content: ProjectItemContent;
 }
 
@@ -587,6 +589,12 @@ export interface PullPlanEntry {
   toStatus: string;
 }
 
+/** Live tracker ownership of a selected card, independent of its Status mapping. */
+export interface ProjectPullBinding {
+  pmId: string;
+  owners: readonly string[];
+}
+
 /**
  * Resolve one-to-one links using project tags and issue ownership together.
  * Include unselected peers in claims, but refuse their local conflicts only
@@ -678,7 +686,8 @@ export interface PullPlan {
 
 // Build the project → pm plan: for each project item linked to a pm item, if the
 // board's Status maps to a pm status that differs from the pm item's current
-// status, propose an update. Only status changes; never touches title/body/tags.
+// status, propose an update. Capture any requested bindings even when the
+// corresponding Status has no mapping or already agrees.
 export function buildProjectPullPlan(
   pmItems: PmItemLike[],
   ref: ProjectRef,
@@ -686,9 +695,11 @@ export function buildProjectPullPlan(
   statusMap?: Map<string, string>,
   statuses?: GithubStatusRegistry,
   corpus: PmItemLike[] = pmItems,
+  bindings?: Map<string, ProjectPullBinding | undefined>,
 ): PullPlan {
   const mapped = new Map(projectItems.map(card => [card.id, mapOptionNameToPmStatus(card.statusName, statusMap, statuses)]));
   const writeTargets = new Set([...mapped].filter(([, status]) => status !== undefined).map(([id]) => id));
+  for (const id of bindings?.keys() ?? []) writeTargets.add(id);
   const { ownership, pmByItemId } = indexSelectedByIssue(pmItems, corpus, projectItems, ref, { writeTargets });
   const scope = projectWriteScope(ref, projectItems, writeTargets);
   const entries: PullPlanEntry[] = [];
@@ -698,17 +709,19 @@ export function buildProjectPullPlan(
     const pm = pmByItemId.get(pi.id);
     if (!pm?.id) continue; // unlinked project items are handled by import
     const toStatus = mapped.get(pi.id);
-    if (!toStatus) {
-      if (pi.statusName) statusSkipped.push({ itemId: pi.id, optionName: pi.statusName });
-      continue;
-    }
+    if (!toStatus && pi.statusName) statusSkipped.push({ itemId: pi.id, optionName: pi.statusName });
+    const checkBinding = bindings?.has(pi.id);
+    if (!toStatus && !checkBinding) continue;
     if (pi.content.repo && pi.content.number && ownershipStateOf(ownership, pm).evidence) {
       assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
     }
     const fromStatus = canonicalGithubStatus(pm.status ?? "open", statuses);
-    if (fromStatus === toStatus) continue;
+    if (!checkBinding && fromStatus === toStatus) continue;
+    const owners = githubOwnedIdentityKeys(pm, ownership);
+    if (checkBinding) bindings!.set(pi.id, { pmId: pm.id, owners });
+    if (!toStatus || fromStatus === toStatus) continue;
     const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus, toStatus };
-    projectWriteBindings.set(entry, { scope, owners: githubOwnedIdentityKeys(pm, ownership) });
+    projectWriteBindings.set(entry, { scope, owners });
     entries.push(entry);
   }
 
