@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T20:17:44.252Z"
+updated_at: "2026-12-03T20:37:13.163Z"
 author: pm-github
-comments[85]{created_at,author,text}:
+comments[87]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -94,6 +94,8 @@ comments[85]{created_at,author,text}:
   "2026-12-03T20:15:09.537Z",codex-sol,"Exact-head CI at d3f0604 exposed one annotation compatibility regression in Node 26 coverage shard 3. The native peer-ownership refusal prevented the second write as intended but should produce one unwritten comment for retry. The annotation classifier now explicitly admits github_import_owner_conflict from the internal ownership path. Active project guard refusals and policy audit failures still propagate. The existing competing-peer witness fails on d3f0604 and passes with this correction. The linked workflow policy suite passed 61 tests, the selected workflow and peer-ownership rerun passed 10 tests, and the packed consumer passed on PM CLI 2026.10.23."
   "2026-12-03T20:16:50.974Z",codex-sol,Node 26 coverage shard 2 on d3f0604 finished just before the ordering push. The incomplete compensation test requires the existing CommandError contract when the SDK envelope contains no typed refusal. Retain the aggregate as its cause. The dependency policy fixture still expected a project guard denial to count as a skipped edge. Update it to assert the now-required typed rejection and unchanged endpoints.
   "2026-12-03T20:17:40.942Z",codex-sol,"Node 26 targeted rerun passed 9 tests across atomic, workflow policy, refresh, round seventeen and round eighteen. Both shard 2 failures now pass. The incomplete compensation test continues to exercise the full recovery and restoration of the original journal. The dependency guard fixture asserts its exact native code, reason and remediation, and checks that both endpoints stay byte-identical."
+  "2026-12-03T20:34:59.137Z",codex-sol,"On 78a628f all 2515 Node 26 shard tests pass. The combined gate reports 99.96 percent branch coverage with index.ts gaps at restore marker format detection and unexpected comment-read propagation from sync and relocation preflight. Use the same marker comparison for both SDK forms, and exercise an unreadable existing comment target through both entry points. The all-source threshold stays unchanged."
+  "2026-12-03T20:37:09.430Z",codex-sol,"Coverage correction verified on Node 26. The five selected tests passed with native V8 receipts covering both restore-marker inputs, the live unreadable annotation target and its atomic relocation preflight. Preflight preserves the filesystem error as the cause and identifies the failed annotation read. Isolated behavioral reverts returned a skipped annotation instead of a rejection for the live read, and lost the preflight annotation diagnostic for the staged read. Node 22 completed successfully on 78a628f."
 files[15]{path,scope}:
   import-fidelity.ts,project
   index.ts,project

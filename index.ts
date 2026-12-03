@@ -2061,7 +2061,7 @@ async function closureHistoryHead(pmRoot: string, id: string, ownTransaction?: s
   // The 2026.11.22 SDK records restores using the exact compensation message.
   // Read the active journal only when a legacy restore could change the fence.
   const legacyRestores = entries.some(entry => entry.op === "restore" &&
-    (entry.message?.startsWith(marker) || String(entry.context?.item_transaction_step).startsWith(marker)));
+    [entry.message, entry.context?.item_transaction_step].some(value => String(value).startsWith(marker)));
   const ownRestores = new Set<string>();
   if (legacyRestores) {
     const file = path.join(sdkJournalDir(pmRoot), `${ownTransaction}.json`);
@@ -4461,9 +4461,11 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
     const id = itemIds.get(entry.issueNumber);
     if (!id || !entry.syncAnnotations || !entry.comments.length) continue;
     const stored = await readStoredComments(id, pmRoot).catch(error => {
-      if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") throwImportError(error);
+      if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") {
+        throwImportError(error, { diagnostic: `GitHub import could not read existing annotations for issue #${entry.issueNumber} during preflight.` });
+      }
     });
-    // Missing create targets and unreadable comment lists cannot append to an existing file.
+    // A missing create target has no existing annotations to inspect.
     if (!stored) continue;
     const synced = extractSyncedCommentIds(stored);
     if (entry.comments.some(comment => !synced.has(comment.id))) ids.add(id);

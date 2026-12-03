@@ -272,6 +272,32 @@ test("optional comment and dependency phases propagate unexpected errors", async
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test("annotation reads propagate an unreadable existing item before syncing or staging", nonRootOnly, async () => {
+  const root = gitTracker("pm-github-unreadable-comments-");
+  const pmRoot = path.join(root, ".agents/pm");
+  try {
+    const id = await primeSourceTask(root);
+    const { items: [match] } = await listAllComplete({}, { pmRoot, noExtensions: true });
+    const file = path.join(pmRoot, "tasks", `${id}.toon`);
+    const permissions = fs.statSync(file).mode & 0o777;
+    const comment = { id: 71, body: "Pending comment", created_at: "2026-01-02T00:00:00Z", user: null };
+    fs.chmodSync(file, 0o000);
+    try {
+      await assert.rejects(syncGithubCommentsToAnnotations(id, [comment], pmRoot, 7), { code: "EACCES" });
+      await assert.rejects(importGithubAtomic(pmRoot, "acme/widgets", [{
+        issueNumber: 7, itemType: "Task", status: "open", title: "Widget", body: "Replacement",
+        description: "GH issue #7: https://github.com/acme/widgets/issues/7", tags: ["gh:acme/widgets#7"],
+        match, comments: [comment], syncAnnotations: true,
+      }]), (error: NodeJS.ErrnoException) => {
+        assert.equal(error.code, "EACCES");
+        assert.match(error.message, /could not read existing annotations.*during preflight/);
+        assert.equal((error.cause as NodeJS.ErrnoException).code, "EACCES");
+        return true;
+      });
+    } finally { fs.chmodSync(file, permissions); }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test("ungated import skips a blank title, reports comment-fetch failure, and previews link-deps", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-github-import-preview-"));
   try {
