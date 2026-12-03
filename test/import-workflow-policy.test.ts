@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type GhIssue } from "../index.ts";
 import { withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
@@ -1223,6 +1223,13 @@ test("import error classification uses the most severe member and a per-operatio
   assert.equal(classifyImportError(retry), "unknown");
   const unknown = new AggregateError([retry, fault]);
   assert.throws(() => throwImportError(unknown), error => error === unknown);
+  const privacyAggregate = new AggregateError([fault, privacy]);
+  assert.throws(() => throwImportError(privacyAggregate, { diagnostic: "Staged import refused." }), (error: PmCliError) => {
+    assert.equal(error.code, "github_import_preflight_failed");
+    assert.match(error.message, /Staged import refused.*Privacy preflight refused/);
+    assert.equal(error.cause, privacyAggregate);
+    return true;
+  });
   const { pmRoot } = await tracker(t);
   await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
@@ -1259,6 +1266,10 @@ test("the finalization SDK floor replays a compensation restore of an existing m
   assert.ok(record?.closureHeads?.[item.id]);
   const before = durableSnapshot(pmRoot);
   await withIsolatedGithubTracker(pmRoot, async root => {
+    const stop = new WorkspaceTransactionInterruptedError("Fixture preview stopped during compensation");
+    await assert.rejects(resumeGithubImport(root, record, { onTransition: context => {
+      if (context.transition === "compensating") throw stop;
+    } }, pmRoot), error => error === stop);
     assert.equal((await resumeGithubImport(root, record, {}, pmRoot)).recovered, true);
   });
   assert.deepEqual(durableSnapshot(pmRoot), before);
@@ -1269,6 +1280,38 @@ test("the finalization SDK floor replays a compensation restore of an existing m
   assert.equal(restore?.context?.item_transaction_step, undefined, "PM CLI 2026.11.22 writes message-only restores");
   assert.equal((await get(item.id, {}, { pmRoot })).item.github_closed_at, next.closed_at);
 });
+
+for (const marker of ["context", "foreign step", "maintainer"] as const) {
+  test(`closure replay checks the journal's exact restore attribution (${marker})`, async t => {
+    const { pmRoot } = await tracker(t, ["close"]);
+    const options = parseImportOptions({ atomic: true });
+    const first = issue(1, "closed");
+    await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [first] });
+    const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+    const { item } = await get(row!.id, { full: true }, { pmRoot });
+    const entry = (await prepareGithubImport({ ...first, title: "Later closure", closed_at: "2026-03-01T10:00:00Z",
+      updated_at: "2026-03-01T10:00:00Z" }, repo, options, undefined, item, undefined,
+      { items: [item], releases: [], timeline: async () => [] }))!;
+    let stepId: string | undefined;
+    await assert.rejects(importGithubAtomic(pmRoot, repo, [entry], { onTransition: context => {
+      if (context.transition === "step_recorded" && context.stepId?.includes("-update-")) throw new Error("Begin compensation");
+      if (context.transition === "step_compensated") {
+        stepId = context.stepId;
+        throw new WorkspaceTransactionInterruptedError("Pause after restoring");
+      }
+    } }), /compensation was incomplete/);
+    const [record] = await listRetainedGithubImportPlans(pmRoot);
+    assert.ok(record && stepId);
+    const attribution = `bulk-item-transaction ${record.transactionId} ${marker === "context" ? stepId : "unrecorded-step"} compensate`;
+    await mutateItemWithHistoryContext({ pmRoot, id: item.id, author: marker === "maintainer" ? "fixture" : "pm-github",
+      settings: await readSettings(pmRoot), op: "restore",
+      ...(marker === "maintainer" ? {} : { historyContext: { item_transaction_step: attribution } }),
+      mutate: () => ({ changedFields: ["updated_at"] }) });
+    const resume = resumeGithubImport(pmRoot, record);
+    if (marker === "context") assert.equal((await resume).recovered, true);
+    else await assert.rejects(resume, { code: "github_import_closure_changed" });
+  });
+}
 
 test("atomic import reports a guard denial and incomplete compensation after another writer edits an earlier mirror", async t => {
   const { pmRoot } = await tracker(t, ["close"]);
@@ -1412,4 +1455,53 @@ test("policy-free gated plain imports evaluate dependency guards after pending a
   const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
   const target = items.find(row => row.github_number === 2)!;
   assert.deepEqual(items.find(row => row.github_number === 1)!.dependencies?.map(({ id, kind }) => ({ id, kind })), [{ kind: "blocked_by", id: target.id }]);
+});
+
+test("policy-free gated plain imports evaluate citation guards after pending dependency edges", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2", comments: 1 }, issue(2, "open")];
+  const fetch = { resolveToken: () => undefined, fetchIssues: async () => upstream };
+  await runImport(repo, pmRoot, parseImportOptions({}), fetch);
+  const { item: reference } = await create({ title: "Work citing issue one", type: "Chore", tags: `gh:${repo}#1` }, { pmRoot });
+  const run = (dryRun: boolean) => runImport(repo, pmRoot,
+    parseImportOptions({ gate: true, dryRun, linkDeps: true, "comments-mode": "annotations" }), {
+      ...fetch, fetchIssueComments: async source => source.number === 1
+        ? [{ id: 92, body: "Evidence for the dependency", created_at: source.updated_at, user: null }] : [],
+    });
+  const decisions: Array<[string, boolean]> = [];
+  const before = durableSnapshot(pmRoot);
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+      beforeMutation: [{ layer: "project", name: "fixture-ordered-side-writes", run: context => {
+        if (context.operation !== "update") return;
+        const previous = context.before?.metadata.dependencies ?? [];
+        const additions = context.after?.metadata.dependencies?.filter(edge => !previous.some(old => old.id === edge.id && old.kind === edge.kind));
+        if (additions?.some(edge => edge.kind === "blocked_by")) {
+          decisions.push(["dependency", context.dry_run]);
+          if (!JSON.stringify(context.before?.metadata.comments)?.includes("Evidence for the dependency")) {
+            return { allow: false, code: "fixture_dependency_needs_annotation", remediation: "Write the source comment first." };
+          }
+        }
+        if (additions?.some(edge => edge.kind === "related" && edge.id === reference.id)) {
+          decisions.push(["citation", context.dry_run]);
+          if (!previous.some(edge => edge.kind === "blocked_by")) {
+            return { allow: false, code: "fixture_citation_needs_dependency", remediation: "Write the prerequisite dependency first." };
+          }
+        }
+      } }] });
+    const preview = await run(true);
+    assert.equal(Reflect.get(preview, "wouldImport"), 0);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+    const result = await run(false);
+    assert.equal(Reflect.get(result, "addedComments"), 1);
+    assert.equal(Reflect.get(result, "linkedDependencies"), 1);
+    assert.deepEqual(decisions, [["dependency", true], ["citation", true], ["dependency", false], ["citation", false]]);
+  });
+  const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  const mirror = items.find(row => row.github_number === 1)!;
+  const target = items.find(row => row.github_number === 2)!;
+  assert.deepEqual(mirror.dependencies?.map(({ id, kind }) => ({ id, kind })), [
+    { id: target.id, kind: "blocked_by" }, { id: reference.id, kind: "related" },
+  ]);
 });

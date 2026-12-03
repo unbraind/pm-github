@@ -3356,7 +3356,10 @@ export async function syncGithubCommentsToAnnotations(
         added += writes;
         skipped += 1 - writes;
       } catch (err: unknown) {
-        if (classifyImportError(err, ["github_comment_invalid_timestamp", "lock_conflict", "lock_lost", "ownership_conflict", "EACCES", "EPERM", "EROFS"]) !== "recoverable-skip") {
+        // An internal ownership collision leaves this comment unwritten and can
+        // be retried after ownership is repaired. Project guard denials stay fatal.
+        if (classifyImportError(err, ["github_comment_invalid_timestamp", "github_import_owner_conflict",
+          "lock_conflict", "lock_lost", "ownership_conflict", "EACCES", "EPERM", "EROFS"]) !== "recoverable-skip") {
           throwImportError(err, { preview: previewPolicy });
         }
         const msg = errorMessage(err);
@@ -5201,10 +5204,10 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
           failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
         }
       }
-      // Policy-free apply writes annotations in the live retry phase. Check its
-      // edges there too, so guards observe those comments before deciding.
-      if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined &&
-          (validateWorkflowPolicy || !gatePlan!.some(entry => entry.syncAnnotations && entry.comments.length))) {
+      // When policy-free apply defers annotations, its dependency and citation
+      // guards must observe the preceding writes in the live phase too.
+      if (!validateWorkflowPolicy && gatePlan!.some(entry => entry.syncAnnotations && entry.comments.length)) return;
+      if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined) {
         stagedDepLink = await linkImportedDependencies(repo, filtered, root, dependencyReads, undefined, true);
       }
       await applyLocalIssueReferences(root, repo, mirrors, referencePlan);
