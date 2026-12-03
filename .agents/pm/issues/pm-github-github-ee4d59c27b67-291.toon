@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T20:15:12.005Z"
+updated_at: "2026-12-03T20:17:44.252Z"
 author: pm-github
-comments[83]{created_at,author,text}:
+comments[85]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -92,6 +92,8 @@ comments[83]{created_at,author,text}:
   "2026-12-03T20:11:20.827Z",codex-sol,"Greptile PRRT_kwDOTbN4pM6_XdZ- on d3f0604 is valid. Plain apply stages citation writes before the dependencies this round deferred. Keep the live annotation, dependency and citation order together whenever a policy-free apply defers annotations. Verify a real ordered guard and confirm the reverted staged citation call is denied."
   "2026-12-03T20:12:41.153Z",codex-sol,"Revert proof PRRT_kwDOTbN4pM6_XdZ-: running the new citation regression against d3f0604 refused the staged citation with fixture_citation_needs_dependency. The corrected preview and live apply observe dependency then citation. The finalized annotation retry remains available. A separate restore-boundary witness appends context attribution via the SDK and allows its recorded step, while a different step and an ordinary maintainer restore trip the fence. Reverting context attribution made the owned restore fail with github_import_closure_changed. Staged compensation interruption preserves the refusal without live recovery instructions."
   "2026-12-03T20:15:09.537Z",codex-sol,"Exact-head CI at d3f0604 exposed one annotation compatibility regression in Node 26 coverage shard 3. The native peer-ownership refusal prevented the second write as intended but should produce one unwritten comment for retry. The annotation classifier now explicitly admits github_import_owner_conflict from the internal ownership path. Active project guard refusals and policy audit failures still propagate. The existing competing-peer witness fails on d3f0604 and passes with this correction. The linked workflow policy suite passed 61 tests, the selected workflow and peer-ownership rerun passed 10 tests, and the packed consumer passed on PM CLI 2026.10.23."
+  "2026-12-03T20:16:50.974Z",codex-sol,Node 26 coverage shard 2 on d3f0604 finished just before the ordering push. The incomplete compensation test requires the existing CommandError contract when the SDK envelope contains no typed refusal. Retain the aggregate as its cause. The dependency policy fixture still expected a project guard denial to count as a skipped edge. Update it to assert the now-required typed rejection and unchanged endpoints.
+  "2026-12-03T20:17:40.942Z",codex-sol,"Node 26 targeted rerun passed 9 tests across atomic, workflow policy, refresh, round seventeen and round eighteen. Both shard 2 failures now pass. The incomplete compensation test continues to exercise the full recovery and restoration of the original journal. The dependency guard fixture asserts its exact native code, reason and remediation, and checks that both endpoints stay byte-identical."
 files[15]{path,scope}:
   import-fidelity.ts,project
   index.ts,project

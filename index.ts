@@ -2404,8 +2404,9 @@ export function throwImportError(error: unknown, options: { preview?: boolean; d
     if (!recovery && !diagnostic) throw error;
     const code = importErrorCode(refusal);
     const detail = classifyImportError(refusal) === "fatal-propagate" ? errorMessage(refusal) : undefined;
-    throw createPmCliExpectedError([diagnostic, detail, recovery].filter(Boolean).join(" "),
-      { exitCode: EXIT_CODE.GENERIC_FAILURE, context: code ? { code } : undefined, cause: error });
+    const message = [diagnostic, detail, recovery].filter(Boolean).join(" ");
+    if (!code) throw new CommandError(message, EXIT_CODE.GENERIC_FAILURE, error);
+    throw createPmCliExpectedError(message, { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code }, cause: error });
   }
   const { code, exitCode, context } = refusal;
   let message = refusal.message;
