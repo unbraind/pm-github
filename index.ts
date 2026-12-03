@@ -1958,12 +1958,23 @@ async function commitGithubImportTransactionUnchecked(config: {
     if (!ownsFinalization) await finalizeLegacy(false);
     let commentFailures = 0;
     let addedComments = 0;
-    for (const entry of entries) if (entry.syncAnnotations) {
-      const id = itemIds.get(entry.issueNumber)!;
-      const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
-      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, owner, config.previewPolicy);
-      commentFailures += synced.failed;
-      addedComments += synced.added;
+    try {
+      for (const entry of entries) if (entry.syncAnnotations) {
+        const id = itemIds.get(entry.issueNumber)!;
+        const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
+        const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, owner, config.previewPolicy);
+        commentFailures += synced.failed;
+        addedComments += synced.added;
+      }
+    } catch (error) {
+      // The item journal is already committed and finalization is complete.
+      // Retire its recovery plan so a normal import can retry annotations.
+      if (isGithubMutationGuardRefusal(error) && !config.previewPolicy) {
+        await removeGithubImportPlan(pmRoot, transactionId).catch(() => {
+          console.error("GitHub import could not durably retire its committed recovery plan. Inspect the tracker before retrying.");
+        });
+      }
+      throw error;
     }
     const depLink = opts.linkDeps ? await linkImportedDependencies(config.repo, opts.dependencyIssues ?? entries.map(entry => ({
       number: entry.issueNumber, title: entry.title, body: entry.sourceBody ?? entry.body,

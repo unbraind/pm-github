@@ -429,7 +429,7 @@ test("a gated atomic import fails closed when committed items lack their planned
       await assert.rejects(captureStderr(() => runImport("acme/widgets", tracker, opts({ atomic: true, gate: true, "comments-mode": "annotations" }), {
         resolveToken: () => "tok", fetchIssues: async () => [issue({ comments: 1 })],
         fetchIssueComments: async () => [{ id: 41, user: { login: "octo" }, created_at: "2026-01-01T00:00:00Z", body: "note" }],
-      })), /planned write\(s\) failed/);
+      })), { code: "fixture_annotation_refused" });
     });
     assert.equal((await listAllComplete({}, { pmRoot: tracker })).items.length, 1);
     assert.deepEqual(fs.readdirSync(path.join(tracker, "transactions/pm-github")).filter(name => name.endsWith(".json")), []);
@@ -478,7 +478,7 @@ test("the same comment-sync failures without --gate still import with a warning"
   }
 });
 
-test("non-atomic import reports native update, close, reopen and create policy failures", async () => {
+test("non-atomic import reports native update, close, reopen and create guard refusals", async () => {
   const root = gitTracker("pm-github-import-fail-");
   try {
     const existing7 = await seedGithubItem(root, 7);
@@ -486,16 +486,15 @@ test("non-atomic import reports native update, close, reopen and create policy f
     await captureStderr(() => runImport("acme/widgets", root, opts({ atomic: true }), { resolveToken: () => undefined,
       fetchIssues: async () => [issue({ number: 9, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" })], fetchIssueTimeline: async () => [] }));
     const cases = [
-      { source: issue({ assignee: { login: "octo" }, milestone: { title: "Now" } }), id: existing7.id, message: /update failed/, refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.title !== after?.title },
-      { source: issue({ number: 8, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" }), id: existing8.id, message: /close reconciliation failed/, refuses: (_before: PmItem | undefined, after: PmItem | undefined) => after?.status === "closed" },
-      { source: issue({ number: 9 }), id: mirrorId(9), message: /reopen reconciliation failed/, refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.status === "closed" && after?.status === "open" },
-      { source: issue({ number: 10 }), id: mirrorId(10), message: /create failed/, refuses: (before: PmItem | undefined) => !before },
+      { source: issue({ assignee: { login: "octo" }, milestone: { title: "Now" } }), id: existing7.id, operation: "update", refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.title !== after?.title },
+      { source: issue({ number: 8, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" }), id: existing8.id, operation: "import", refuses: (_before: PmItem | undefined, after: PmItem | undefined) => after?.status === "closed" },
+      { source: issue({ number: 9 }), id: mirrorId(9), operation: "import", refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.status === "closed" && after?.status === "open" },
+      { source: issue({ number: 10 }), id: mirrorId(10), operation: "create", refuses: (before: PmItem | undefined) => !before },
     ];
     for (const entry of cases) await withNativeRefusal(root, (before, after) => after?.id === entry.id && entry.refuses(before, after), async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", root, opts(), {
+      await assert.rejects(runImport("acme/widgets", root, opts(), {
         resolveToken: () => "tok", fetchIssues: async () => [entry.source], fetchIssueTimeline: async () => [],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), entry.message);
+      }), { code: "fixture_refused", message: new RegExp(`denied ${entry.operation}`) });
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -732,21 +731,19 @@ test("plain imports preserve assigned metadata and synchronize existing annotati
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test("plain create and close policy failures report incomplete imports", async () => {
+test("plain create and finalization propagate typed guard refusals", async () => {
   const root = gitTracker("pm-github-create-boundary-");
   const tracker = path.join(root, ".agents/pm");
   try {
     await withNativeRefusal(root, (_before, after) => after?.id === mirrorId(7) && after.status === "closed", async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", tracker, opts(), {
+      await assert.rejects(runImport("acme/widgets", tracker, opts(), {
         resolveToken: () => undefined, fetchIssues: async () => [issue({ state: "closed", closed_at: null })],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), /close after import failed/);
+      }), { code: "fixture_refused", message: /denied import/ });
     });
     await withNativeRefusal(root, (before, after) => !before && after?.id === mirrorId(2), async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", tracker, opts({ "comments-mode": "annotations" }), {
+      await assert.rejects(runImport("acme/widgets", tracker, opts({ "comments-mode": "annotations" }), {
         resolveToken: () => undefined, fetchIssues: async () => [issue({ number: 2 })], fetchIssueComments: async () => [],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), /create failed/);
+      }), { code: "fixture_refused", message: /denied create/ });
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

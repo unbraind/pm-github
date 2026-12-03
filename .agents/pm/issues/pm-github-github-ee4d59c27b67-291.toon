@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T13:14:08.207Z"
+updated_at: "2026-12-03T13:41:54.228Z"
 author: pm-github
-comments[64]{created_at,author,text}:
+comments[67]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -73,18 +73,23 @@ comments[64]{created_at,author,text}:
   "2026-12-03T13:14:01.342Z",codex-sol,"PRRT_kwDOTbN4pM6_KknT revert proof: reverting only withClosureEvidenceFence in a disposable copy made the compact legacy plan fail with github_import_closure_changed. The plan retained its recorded finalize rows and lacked closure heads and source closure fields, matching released storage. Fixed replay completes and applies the recorded closure. Current closure-head and older resolution-head cases still fence their recorded targets."
   "2026-12-03T13:14:03.127Z",codex-sol,"PRRT_kwDOTbN4pM6_Kkna revert proof: reverting only staged dependency reporting in a disposable copy suppressed the ambiguity failures and returned dependencyValidation undefined. The fixed plain and atomic previews show the ambiguous owner diagnostic, one unresolved reference and incomplete validation. Both source trackers stay byte-identical across the preview."
   "2026-12-03T13:14:04.894Z",codex-sol,"The Greptile follow-up passed 10/10 focused policy cases on the fixed source, including the two independently reverted cases. The previous pushed head passed 47/47 through the PM-linked command and 1/1 against the packed minimum SDK. Its CI tracker health, CodeQL and Semgrep passed. The pre-existing Dependabot startup failure produced no jobs or logs on either head checked and is separate from import CI."
-files[10]{path,scope}:
+  "2026-12-03T13:38:25.592Z",codex-sol,"Exact-head Node 22 on 233be6b ran 2497 cases, with 11 failures from the guard contract transition. The command now rejects the guarded operations, and a committed annotation refusal also needs to retire the operational plan before rejecting. Repair that boundary and align the existing refusal fixtures with the typed command contract."
+  "2026-12-03T13:41:46.984Z",codex-sol,"Node 22 corrective verification passed 13/13 named cases across coverage-remainder, round-seven and import-workflow-policy, including the 11 exact-head failures from job 144278903672. The fixtures now assert the original native guard code. Contended locks and ordinary annotation failures retain their separate retry path."
+  "2026-12-03T13:41:49.492Z",codex-sol,"Committed annotation recovery revert proof: reverting only committed annotation plan cleanup in a disposable copy left the recovery plan behind after the typed refusal. An independently obstructed cleanup also lost its diagnostic on revert. Both fixed regressions passed, preserving the committed journal and original guard code. A normal sync completes the missing annotation after the refusal clears. The new local cleanup catch applies only after successful native commit and lifecycle finalization; the outer transaction restores the marked error after cleanup."
+files[12]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
   refresh.ts,project
+  test/coverage-remainder.test.ts,project
   test/import-fidelity.test.ts,project
   test/import-workflow-policy.test.ts,project
   test/refresh.test.ts,project
+  test/round-seven.test.ts,project
   test/round-seventeen.test.ts,project
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[6]:
+tests[7]:
   - command: node --test --test-concurrency=1 test/refresh.test.ts
     scope: project
     provenance:
@@ -132,6 +137,14 @@ tests[6]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T12:57:30.066Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: "npm run build && node --test --test-concurrency=2 --test-name-pattern=\"committed items lack|reports native update|typed guard refusals|Round7 annotation (guard|refusal)|policy-free applies\" test/coverage-remainder.test.ts test/round-seven.test.ts test/import-workflow-policy.test.ts"
+    scope: project
+    timeout_seconds: 240
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T13:41:09.633Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:
