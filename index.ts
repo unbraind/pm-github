@@ -507,7 +507,7 @@ function requestOnce(
     // A wall-clock deadline also bounds redirects and stalled response bodies.
     // Bun's ClientRequest socket timeout can fail to fire on a silent server.
     deadline = setTimeout(() => {
-      const error = new Error("request timed out after 30s");
+      const error = Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" });
       // Reject before destroy: Bun can synchronously emit response end during
       // destruction, which must never turn a truncated timed-out body into success.
       reject(error);
@@ -3905,7 +3905,7 @@ export async function linkImportedDependencies(
 
 /** Provider and transport failures which leave optional comments retryable. */
 const commentFetchFailures = [
-  "ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND",
+  "github_transport_timeout", "ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND",
   ...[401, 403, 404, 410, 422, 429, 500, 502, 503, 504].map(status => `github_api_http_${status}`),
 ];
 
@@ -4996,6 +4996,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
 
   let stagedDepLink: DepLinkResult | undefined;
   let stagedMutationWarning: string | undefined;
+  let stagedSideWritesDeferred = false;
   const dependencyReads = { listItemMetadata: dependencies.listItemMetadata };
   /** Combine edge-pass and file-preflight evidence without counting staged writes as live edges. */
   const dependencyWarning = () => stagedDepLink?.snapshotWarning ?? commandMoves?.dependencySnapshotWarning ??
@@ -5004,10 +5005,11 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   const reportVerifiedPlan = () => {
     const warning = dependencyWarning();
     const failures = stagedDepLink?.failures.length ?? 0;
+    if (stagedSideWritesDeferred) console.error("pm github gate: dependency and citation guards deferred to apply after pending annotations.");
     if (stagedMutationWarning) console.error(`pm github gate: mutation validation unavailable — ${stagedMutationWarning}`);
     if (warning !== undefined) console.error(`--link-deps: dependency validation unavailable — ${warning}`);
     else if (failures > 0) console.error(`--link-deps: dependency validation incomplete — ${failures} failure(s).`);
-    else if (opts.gate && !stagedMutationWarning) console.error(
+    else if (opts.gate && !stagedMutationWarning && !stagedSideWritesDeferred) console.error(
       `pm github gate: plan verified — ${gateCompleteness!.planned} planned, ${gateCompleteness!.skipped} skipped, ` +
       `${gateIdempotency!.matched_by_provenance} matched by provenance, ${gateIdempotency!.adopted} adopted, ${gateIdempotency!.new_entries} new.`);
   };
@@ -5209,7 +5211,10 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
       }
       // When policy-free apply defers annotations, its dependency and citation
       // guards must observe the preceding writes in the live phase too.
-      if (!validateWorkflowPolicy && gatePlan!.some(entry => entry.syncAnnotations && entry.comments.length)) return;
+      if (!validateWorkflowPolicy && gatePlan!.some(entry => entry.syncAnnotations && entry.comments.length)) {
+        stagedSideWritesDeferred = true;
+        return;
+      }
       if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined) {
         stagedDepLink = await linkImportedDependencies(repo, filtered, root, dependencyReads, undefined, true);
       }

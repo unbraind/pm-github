@@ -789,7 +789,7 @@ test("review: active mutation guards decide staged create with the source actor 
         await assert.rejects(run(false, false), /Fixture gate refused the create|Imported 0 issue\(s\); 1 failed/);
       }
       assert.deepEqual(decisions.map(([dry]) => dry), atomic ? [true, false] : [true, true, false]);
-      for (const [, author] of decisions) assert.equal(author, decisions[0]![1]);
+      for (const [, author] of decisions) assert.equal(author, "pm-github");
     });
   }
 });
@@ -1425,6 +1425,59 @@ test("a gated source receipt distinguishes omitted, cleared and supplied assigne
   assert.equal((await get(row!.id, {}, { pmRoot })).item.assignee, undefined);
 });
 
+for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports handle a stalled comments page at the transport deadline`, async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const before = durableSnapshot(pmRoot);
+  const upstream = [issue(1, "open"), { ...issue(2, "open"), comments: 2 }];
+  const commentPath = `/repos/${repo}/issues/2/comments`;
+  const nextPath = `${commentPath}?page=2`;
+  let stall = mode !== "source-bound";
+  t.mock.method(globalThis, "setTimeout", new Proxy(globalThis.setTimeout, {
+    apply(timer, receiver, args) {
+      if (args[1] === 30_000) args[1] = 500;
+      return Reflect.apply(timer, receiver, args);
+    },
+  }));
+  await withMockGithub((req, res, _body, baseUrl) => {
+    if (req.url === nextPath) {
+      if (stall) { res.writeHead(200); res.write("["); }
+      else jsonResponse(res, 200, [{ id: 2, body: "Second comment", created_at: upstream[1]!.updated_at, user: null }]);
+    } else if (req.url?.startsWith(commentPath)) {
+      jsonResponse(res, 200, [{ id: 1, body: "First comment", created_at: upstream[1]!.updated_at, user: null }],
+        { Link: `<${baseUrl}${nextPath}>; rel="next"` });
+    } else {
+      jsonResponse(res, 200, upstream);
+    }
+  }, async server => {
+    const run = (options: Record<string, unknown> = {}) => runImport(repo, pmRoot,
+      parseImportOptions({ "with-comments": true, ...options }), { resolveToken: () => undefined });
+    if (mode === "ungated") {
+      const { result, stderr } = await captureStderr(() => run());
+      assert.equal(Reflect.get(result, "imported"), 2);
+      assert.match(stderr.join("\n"), /#2: failed to fetch comments.*request timed out after 30s/);
+      const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+      const { item } = await get(items.find(row => row.github_number === 2)!.id, { full: true }, { pmRoot });
+      assert.equal(item.body, upstream[1]!.body);
+    } else {
+      let options: Record<string, unknown> = { gate: true };
+      if (mode === "source-bound") {
+        const preview = await run({ gate: true, dryRun: true });
+        const digest = Reflect.get(preview, "source_snapshot");
+        assert.match(digest, /^[a-f0-9]{64}$/);
+        options = { "expect-source": digest };
+        stall = true;
+      }
+      await assert.rejects(run(options), {
+        message: /pm github gate: comments for issue #2 could not be read/,
+        cause: Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" }),
+      });
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+    }
+    assert.equal(server.requests.filter(req => req.url === nextPath).length, mode === "source-bound" ? 2 : 1);
+  });
+});
+
 test("policy-free gated plain imports evaluate dependency guards after pending annotations", async t => {
   const { pmRoot } = await tracker(t, undefined, true);
   rmSync(join(pmRoot, "schema/policies.json"));
@@ -1448,7 +1501,9 @@ test("policy-free gated plain imports evaluate dependency guards after pending a
     const preview = await run(true);
     assert.equal(Reflect.get(preview, "wouldImport"), 2);
     assert.equal(Reflect.get(preview, "dependencyValidation"), undefined);
-    const applied = await run(false);
+    const { result: applied, stderr } = await captureStderr(() => run(false));
+    assert.match(stderr.join("\n"), /dependency and citation guards deferred to apply after pending annotations/);
+    assert.doesNotMatch(stderr.join("\n"), /plan verified/);
     assert.equal(Reflect.get(applied, "addedComments"), 1);
     assert.deepEqual(decisions, [true, false]);
   });
