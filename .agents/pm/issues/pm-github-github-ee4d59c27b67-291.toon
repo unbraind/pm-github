@@ -6,11 +6,11 @@ status: in_progress
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T18:10:48.522Z"
+updated_at: "2026-12-03T18:10:57.720Z"
 assignee: codex-sol
 claim_principal: codex-sol
 author: pm-github
-comments[73]{created_at,author,text}:
+comments[74]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -84,6 +84,7 @@ comments[73]{created_at,author,text}:
   "2026-12-03T14:14:16.902Z",codex-sol,"Coverage corrective verification passed 31/31 named Node 26 cases with focused V8 diagnostics. The original unreachable finalization skip branches are gone, and the live hook warning callback is exercised. Build, test typecheck, docstrings, lint and identity inventory passed. The coverage thresholds and test inventory are unchanged."
   "2026-12-03T18:02:47.973Z",codex-sol,Continuing PR #326 at 7408021. Investigating the Node 26 branch coverage receipt and reproducing staged recovery privacy exceptions and dry-run item lock contention on real fixture trackers.
   "2026-12-03T18:10:48.520Z",codex-sol,"Coverage revert proofs for the three Node 26 gaps at index.ts:2297, 4592, and 4655. Temporarily swallowing the unexpected legacy owner snapshot error made the regression fail with the generic ownership-plan refusal. Removing the linked write failure made the real lease-contention regression fail because import skipped the link and advanced the batch. Removing the replay failure count made the real comment-sync lease regression fail on the missing count. Each reverted behavior exited 1 in a disposable copy. The fixed regressions passed on Node 26, with focused c8 recording those paths."
+  "2026-12-03T18:10:57.716Z",codex-sol,"PRRT_kwDOTbN4pM6_N6uI revert proof. Removing only the source root from relocation preflight caused the real pending Markdown-to-TOON recovery regression to exit 1 during staged replay on reviewed retained content. The fixed path converts the file and retires the plan. Without the matching hash, refresh refuses before a request or write. Audited read-time admission and live replay, which use their native root, and both staged import projections, which already forward the source root."
 files[13]{path,scope}:
   import-fidelity.ts,project
   index.ts,project

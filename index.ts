@@ -2538,7 +2538,7 @@ export async function resumeGithubImport(
     await assertGithubImportReplayGitGate(pmRoot, record);
   }
   const { commitItemMutations: commit } = await resolveAtomicSdkFunctions(opts);
-  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations, replayFileMoveSideData(record, itemIds));
+  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations, replayFileMoveSideData(record, itemIds), previewSourceRoot);
   const result = await commitGithubImportTransaction({
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
     resolutionHeads: record.resolutionHeads, closureHeads: record.closureHeads,
