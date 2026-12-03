@@ -2060,10 +2060,10 @@ async function closureHistoryHead(pmRoot: string, id: string, ownTransaction?: s
   const marker = `bulk-item-transaction ${ownTransaction} `;
   // The 2026.11.22 SDK records restores using the exact compensation message.
   // Read the active journal only when a legacy restore could change the fence.
-  const legacyRestores = entries.some(entry => entry.op === "restore" &&
-    [entry.message, entry.context?.item_transaction_step].some(value => String(value).startsWith(marker)));
+  const attributedRestores = entries.some(entry => entry.op === "restore" &&
+    [entry.message, ownValue(entry.context, "item_transaction_step")].some(value => String(value).startsWith(marker)));
   const ownRestores = new Set<string>();
-  if (legacyRestores) {
+  if (attributedRestores) {
     const file = path.join(sdkJournalDir(pmRoot), `${ownTransaction}.json`);
     const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
     if (journal.transactionId === ownTransaction && Array.isArray(journal.stepIds)) {

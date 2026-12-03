@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T20:37:13.163Z"
+updated_at: "2026-12-03T21:00:42.419Z"
 author: pm-github
-comments[87]{created_at,author,text}:
+comments[89]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -96,6 +96,8 @@ comments[87]{created_at,author,text}:
   "2026-12-03T20:17:40.942Z",codex-sol,"Node 26 targeted rerun passed 9 tests across atomic, workflow policy, refresh, round seventeen and round eighteen. Both shard 2 failures now pass. The incomplete compensation test continues to exercise the full recovery and restoration of the original journal. The dependency guard fixture asserts its exact native code, reason and remediation, and checks that both endpoints stay byte-identical."
   "2026-12-03T20:34:59.137Z",codex-sol,"On 78a628f all 2515 Node 26 shard tests pass. The combined gate reports 99.96 percent branch coverage with index.ts gaps at restore marker format detection and unexpected comment-read propagation from sync and relocation preflight. Use the same marker comparison for both SDK forms, and exercise an unreadable existing comment target through both entry points. The all-source threshold stays unchanged."
   "2026-12-03T20:37:09.430Z",codex-sol,"Coverage correction verified on Node 26. The five selected tests passed with native V8 receipts covering both restore-marker inputs, the live unreadable annotation target and its atomic relocation preflight. Preflight preserves the filesystem error as the cause and identifies the failed annotation read. Isolated behavioral reverts returned a skipped annotation instead of a rejection for the live read, and lost the preflight annotation diagnostic for the staged read. Node 22 completed successfully on 78a628f."
+  "2026-12-03T21:00:08.743Z",codex-sol,"On 38ed258 all 2516 Node 26 shard tests and Node 22 passed. The combined gate reports 99.98 percent branch coverage with only index.ts:2064 remaining. Restore detection now uses the existing own-property accessor for nullable history context. The same marker predicate still covers both SDK forms, and exact journal validation stays in force."
+  "2026-12-03T21:00:38.310Z",codex-sol,"Node 26 targeted rerun passed five tests covering message-only and context-marked restores, foreign step and maintainer refusals, and unexpected annotation reads. Build, test typecheck and the ownership inventory check passed. The coverage threshold was not changed."
 files[15]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
