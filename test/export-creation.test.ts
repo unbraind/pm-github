@@ -1,8 +1,9 @@
 /** Exercise native REST export with real trackers and a synthetic repository. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { acquireLockLease, init, create, createPmCliExpectedError, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
@@ -65,7 +66,7 @@ test("a confirmed export binding links the imported issue to its exported item",
   assert.equal(buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root })[0]!.action, "update");
 }));
 
-test("the binding scan skips foreign, pending and unreadable records and refuses malformed ones", async () => tracker(async (root, id) => {
+test("the binding scan skips foreign, pending and vanished records and refuses unreadable entries", async () => tracker(async (root, id) => {
   // A pending reservation (delivery still ambiguous) never links anything.
   const reservation = await createExportIssue(root, repo, id, async () => { throw new Error("transport lost"); });
   assert.equal(reservation.outcome, "ambiguous");
@@ -73,8 +74,26 @@ test("the binding scan skips foreign, pending and unreadable records and refuses
   // Foreign repositories, foreign extensions and vanished records never affect this one.
   writeFileSync(exportBindingFile(root, "other/repo", "peer"), JSON.stringify({ repo: "other/repo", id: "peer", number: 5 }));
   writeFileSync(join(root, "github-exports", "notes.txt"), "not a binding");
-  symlinkSync(join(root, "nowhere"), join(root, "github-exports", "gone.json"));
-  assert.deepEqual(readExportBindings(root, repo), []);
+  const directory = join(root, "github-exports");
+  const gone = join(directory, "gone.json");
+  symlinkSync(join(root, "nowhere"), gone);
+  assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export binding record gone.json/);
+  rmSync(gone);
+
+  // Bun does not rebind named built-in exports. Under Node, force the
+  // disappearance immediately after enumeration instead of racing a timer.
+  if (!process.versions.bun) {
+    writeFileSync(gone, "{}");
+    const readDirectory = fs.readdirSync;
+    fs.readdirSync = ((path: string) => {
+      const files = readDirectory(path);
+      if (path === directory) rmSync(gone);
+      return files;
+    }) as typeof fs.readdirSync;
+    syncBuiltinESMExports();
+    try { assert.deepEqual(readExportBindings(root, repo), []); }
+    finally { fs.readdirSync = readDirectory; syncBuiltinESMExports(); }
+  }
   // Every JSON record must identify a valid repository and belong at its canonical path.
   const forged = exportBindingFile(root, repo, "forged");
   for (const invalid of [null, {}, { repo: 1 }, { repo: "" }, { repo: "no-slash" }, { repo: "fixture/.." },
@@ -172,13 +191,62 @@ test("two items bound to one issue number refuse the import before any write", a
     number: 91, title: "Native issue", body: "", state: "open", state_reason: null, labels: [], user: null, assignee: null, milestone: null,
     created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/91`,
   };
+  const before = await Promise.all([id, second.item.id].map(itemId => itemBytes(root, itemId)));
   await assert.rejects(() => runImport(repo, root, parseImportOptions({ state: "all", atomic: true }),
     { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueComments: async () => [] }),
-    (error: Error & { code?: string }) => error.code === "github_import_owner_conflict");
+    { code: "github_import_owner_conflict" });
+  assert.deepEqual(await Promise.all([id, second.item.id].map(itemId => itemBytes(root, itemId))), before);
   const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
   assert.equal(corpus.length, 2);
   assert.ok(corpus.every(item => item.github_url === undefined));
 }));
+
+for (const stage of ["planning", "apply"] as const) for (const atomic of [false, true]) {
+  test(`an export binding conflicts with another native issue owner (${stage}, atomic=${atomic})`, async () => tracker(async (root, id) => {
+    const native = (await create({ title: "Native owner", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
+    const issue = remoteIssue(81);
+    await relink(root, native.id, issue.number);
+    const bind = () => createExportIssue(root, repo, id, async () => ({ number: issue.number }));
+    if (stage === "planning") await bind();
+    const before = await Promise.all([id, native.id].map(itemId => itemBytes(root, itemId)));
+    for (const dryRun of stage === "planning" ? [true, false] : [false]) {
+      await assert.rejects(() => runImport(repo, root, parseImportOptions({ atomic, "dry-run": dryRun }), {
+        resolveToken: () => undefined,
+        fetchIssues: async () => [issue],
+        fetchIssueTimeline: async () => { if (stage === "apply") await bind(); return []; },
+      }), { code: "github_import_owner_conflict" });
+    }
+    assert.deepEqual(await Promise.all([id, native.id].map(itemId => itemBytes(root, itemId))), before);
+  }));
+}
+
+test("a definitive export refusal follows the documented generic failure path", async () => tracker(async (root, id) => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  assert.match(readme, /reports `github_export_ambiguous` with the affected rows only if at least one create has an `ambiguous` outcome/);
+  assert.match(readme, /definitive refusals such as HTTP 422 exits through the generic failure path/);
+  await withMockGithub((_req, res) => jsonResponse(res, 422, {}), async server => {
+    const h = await harness;
+    await assert.rejects(() => h.runExporter({ exporter: "github", pmRoot: root, global: { json: true }, options: { repo, ids: id, apply: true } }),
+      (error: Error & { code?: string }) => {
+        assert.notEqual(error.code, "github_export_ambiguous");
+        assert.doesNotMatch(error.message, /github_export_ambiguous/);
+        return true;
+      });
+    assert.deepEqual(server.requests.map(req => req.method), ["POST"]);
+  });
+}));
+
+test("the ownership inventory routes status PATCH and tracked export separately", () => {
+  const ledger = readFileSync(join(import.meta.dirname, "..", "docs", "identity-ownership-inventory.md"), "utf8");
+  const rows = ledger.split("\n");
+  const guard = rows.find(line => line.startsWith("| `index.ts` / `assertCurrentUpstreamTarget` |"))!;
+  const sync = rows.find(line => line.startsWith("| `index.ts` / `runSync` |"))!;
+  assert.match(guard, /before a status PATCH/);
+  assert.match(sync, /through the fresh upstream read and status PATCH/);
+  assert.doesNotMatch(guard + sync, /POST|export/);
+  const exportRow = ledger.split("\n").find(line => line.startsWith("| `index.ts` / `applyTrackedExportEntry` |"))!;
+  assert.match(exportRow, /confirmed bindings.*POST or PATCH/);
+});
 
 test("two prebuilt native plans fence one POST and bind its returned issue across retries", async () => tracker(async (root, id) => {
   const plan = () => buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
@@ -301,7 +369,7 @@ test("native identity stays fenced through REST create, export PATCH and status 
     }, async server => {
       const h = await harness;
       await h.runCommand({ command: "github sync", pmRoot: root, global: { json: true }, options: { repo, ids: id } });
-      assert.deepEqual(server.requests.map(req => req.method), ["GET", "PATCH"]);
+      assert.deepEqual(server.requests.map(req => req.method), ["GET", "GET", "PATCH"]);
     });
     assert.deepEqual(attempts, ["lock_conflict", "lock_conflict", "lock_conflict"], "ordinary SDK relink reached the item during status PATCH");
     await relink(root, id, 91);
@@ -312,45 +380,72 @@ test("status sync skips a contended item and patches its free peer", async () =>
   const peer = (await create({ title: "Free peer", type: "Task" }, { pmRoot: root, noExtensions: true })).item;
   await relink(root, id, 85);
   await relink(root, peer.id, 86);
-  const paths = [`/repos/${repo}/issues/85`, `/repos/${repo}/issues/86`];
+  const peerPath = `/repos/${repo}/issues/86`;
   await withEnv({ PM_LOCK_WAIT_MS: "0" }, async () => {
-    let held: ReturnType<typeof acquireLockLease> | undefined;
+    const held = await acquireLockLease(root, id, 60, "fixture", false, false, 0);
     try {
-      await withMockGithub(async (req, res) => {
-        held ??= acquireLockLease(root, req.url === paths[0] ? id : peer.id, 60, "fixture", false, false, 0);
-        await held;
-        jsonResponse(res, 200, { state: "closed" });
-      }, async server => {
+      await withMockGithub((_req, res) => jsonResponse(res, 200, { state: "closed" }), async server => {
         const result = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
         assert.deepEqual(result.result, { planned: 2, skipped: 1, synced: 1 });
-        const [first, second, patch] = server.requests;
-        assert.deepEqual(server.requests.map(req => req.method), ["GET", "GET", "PATCH"]);
-        assert.deepEqual([first!.url, second!.url].sort(), paths);
-        assert.equal(patch!.url, second!.url);
+        assert.equal(server.requests.filter(req => req.method === "GET" && req.url === peerPath).length, 2);
+        assert.equal(server.requests.filter(req => req.method === "GET" && req.url === `/repos/${repo}/issues/85`).length, 1);
+        assert.deepEqual(server.requests.filter(req => req.method === "PATCH").map(req => req.url), [peerPath]);
       });
-    } finally { await held?.then(lease => lease.release()); }
+    } finally { await held.release(); }
   });
 }));
 
-for (const upstream of ["open", "closed"] as const) test(`status sync rechecks local status after the GET (upstream=${upstream})`, async () => tracker(async (root, id) => {
+for (const upstream of ["open", "closed"] as const) test(`status sync reads the upstream state under the item lease (upstream=${upstream})`, async () => tracker(async (root, id) => {
   await relink(root, id, 87);
-  await withMockGithub(async (req, res) => {
-    if (req.method === "GET") await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
-      mutate(document) { document.metadata.status = "closed"; return { changedFields: ["status"] }; } });
-    jsonResponse(res, 200, { state: upstream });
-  }, async server => {
-    await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
-    assert.deepEqual(server.requests.filter(req => req.method === "PATCH").map(req => JSON.parse(req.body)),
-      upstream === "closed" ? [] : [{ state: "closed" }]);
-  });
-  await withMockGithub((_req, res) => jsonResponse(res, 200, { state: upstream }), async server => {
-    const preview = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo, "dry-run": true }, global: { json: true } });
-    assert.deepEqual(preview.result, { dryRun: true, planned: 1, wouldSync: upstream === "open" ? 1 : 0, skipped: upstream === "closed" ? 1 : 0 });
-    assert.deepEqual(server.requests.map(req => req.method), ["GET"]);
+  await withEnv({ PM_LOCK_WAIT_MS: "0" }, async () => {
+    const attempts: unknown[] = [];
+    /** Model a competing writer changing local and upstream state between reads. */
+    const mutateUpstream = async () => {
+      try {
+        const lease = await acquireLockLease(root, id, 60, "fixture", false, false, 0);
+        await lease.release();
+        await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
+          mutate(document) { document.metadata.status = "closed"; return { changedFields: ["status"] }; },
+        });
+        attempts.push("acquired");
+        return upstream === "closed" ? "open" : "closed";
+      } catch (error) {
+        attempts.push((error as { code?: string }).code);
+        return upstream;
+      }
+    };
+    await withMockGithub(async (req, res) => {
+      const state = req.method === "GET" ? await mutateUpstream() : "closed";
+      jsonResponse(res, 200, { state });
+    }, async server => {
+      const result = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
+      assert.deepEqual(server.requests.filter(req => req.method === "PATCH").map(req => JSON.parse(req.body)),
+        upstream === "open" ? [{ state: "closed" }] : []);
+      assert.deepEqual(result.result, { planned: 1, synced: upstream === "open" ? 1 : 0, skipped: upstream === "closed" ? 1 : 0 });
+      assert.deepEqual(attempts, ["acquired", "lock_conflict"]);
+    });
+    await withMockGithub((_req, res) => jsonResponse(res, 200, { state: upstream }), async server => {
+      const preview = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo, "dry-run": true }, global: { json: true } });
+      assert.deepEqual(preview.result, { dryRun: true, planned: 1, wouldSync: upstream === "open" ? 1 : 0, skipped: upstream === "closed" ? 1 : 0 });
+      assert.deepEqual(server.requests.map(req => req.method), ["GET"]);
+    });
   });
 }));
 
-test("status sync still propagates an ownership conflict after the GET", async () => tracker(async (root, id) => {
+test("status sync skips a failed fresh upstream read", async () => tracker(async (root, id) => {
+  await relink(root, id, 87);
+  let reads = 0;
+  await withMockGithub((_req, res) => {
+    reads++;
+    jsonResponse(res, reads === 1 ? 200 : 404, { state: "closed" });
+  }, async server => {
+    const result = await (await harness).runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } });
+    assert.deepEqual(result.result, { planned: 1, synced: 0, skipped: 1 });
+    assert.deepEqual(server.requests.map(req => req.method), ["GET", "GET"]);
+  });
+}));
+
+test("status sync still propagates an ownership conflict after the initial GET", async () => tracker(async (root, id) => {
   await relink(root, id, 87);
   await withMockGithub(async (_req, res) => { await relink(root, id, 88); jsonResponse(res, 200, { state: "closed" }); }, async server => {
     await assert.rejects(() => harness.then(h => h.runCommand({ command: "github sync", pmRoot: root, options: { repo }, global: { json: true } })),

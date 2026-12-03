@@ -1983,18 +1983,17 @@ async function commitGithubImportTransactionUnchecked(config: {
   }
 }
 
-/** Refuse stale create plans before their writes, under the same ownership lease that publishes export bindings. */
-async function withCurrentCreateBindings<T>(root: string, repo: string, targets: readonly GithubOwnedTarget[], write: () => Promise<T>): Promise<T> {
-  const creates = new Map(targets.filter(target => target.allowCreate).map(target => [target.number, target.id]));
-  if (!creates.size) return write();
+/** Refuse competing export owners before writing, under the lease that publishes bindings. */
+async function withCurrentImportBindings<T>(root: string, repo: string, targets: readonly GithubOwnedTarget[], write: () => Promise<T>): Promise<T> {
+  const planned = new Map(targets.map(target => [target.number, target.id]));
   return withGithubOwnershipLock(root, async () => {
-    const competing = readExportBindings(root, repo).filter(binding => creates.has(binding.number) && creates.get(binding.number) !== binding.id);
+    const competing = readExportBindings(root, repo).filter(binding => planned.has(binding.number) && planned.get(binding.number) !== binding.id);
     if (competing.length) {
       const peers = await readGithubOwnershipSnapshot(root, [repo]);
       for (const binding of competing) {
         if (peers.byId.has(binding.id)) {
           const key = `${binding.repo}#${binding.number}`;
-          throw new GithubImportOwnershipError(creates.get(binding.number)!, key, [`${key} claimed by ${binding.id}`]);
+          throw new GithubImportOwnershipError(planned.get(binding.number)!, key, [`${key} claimed by ${binding.id}`]);
         }
       }
     }
@@ -2006,7 +2005,7 @@ async function withCurrentCreateBindings<T>(root: string, repo: string, targets:
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
   const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id, config.pmRoot));
   try { return await commitGithubImportTransactionUnchecked({ ...config,
-    commit: input => withReservedIdRepair(targets, () => withCurrentCreateBindings(config.pmRoot, config.repo, targets,
+    commit: input => withReservedIdRepair(targets, () => withCurrentImportBindings(config.pmRoot, config.repo, targets,
       () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input)))),
   }); }
   catch (error: unknown) {
@@ -3499,12 +3498,15 @@ export async function prepareGithubImport(
   if (!title) return undefined;
 
   let identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
-  // A confirmed export binding is durable identity for the item the export delivered:
-  // the imported issue links back to its exported owner instead of creating a duplicate.
-  // The write path re-reads that binding under the item lock, so a concurrent change refuses.
-  if (!identity.item && !issue.pull_request) {
-    const bound = fidelityContext.exportBindings?.get(issue.number);
-    if (bound?.id) identity = { item: bound, linkOnly: false, via: "export-binding" };
+  // An existing owner must agree with the confirmed export binding. An unclaimed
+  // issue can link back to its exported item instead of creating a duplicate.
+  const bound = issue.pull_request ? undefined : fidelityContext.exportBindings?.get(issue.number);
+  if (bound?.id) {
+    if (identity.item && identity.item.id !== bound.id) {
+      const key = `${repo.toLowerCase()}#${issue.number}`;
+      throw new GithubImportOwnershipError(identity.item.id!, key, [`${key} claimed by ${bound.id}`]);
+    }
+    if (!identity.item) identity = { item: bound, linkOnly: false, via: "export-binding" };
   }
   match = identity.item;
   const preserveContent = Boolean(match && !importerCreatedItem(match, repo, issue.number));
@@ -4267,7 +4269,7 @@ export async function runImport(
       const target = githubImportTarget(repo, prepared, id, action === "create", pmRoot);
       const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
       try {
-        const result = await withReservedIdRepair([target], () => withCurrentCreateBindings(pmRoot, repo, [target],
+        const result = await withReservedIdRepair([target], () => withCurrentImportBindings(pmRoot, repo, [target],
           () => mutateGithubOwnedItem(pmRoot, target, action, options, hash)));
         return { ok: true, stdout: JSON.stringify(result), stderr: "" };
       } catch (error: unknown) {
@@ -4651,29 +4653,31 @@ async function runSync(ctx: CommandHandlerContext) {
   let synced = 0;
   let skipped = 0;
   for (const entry of plan) {
-    // Fetch current state so we only PATCH on a genuine divergence.
-    let current: GhIssue;
-    try {
-      const { body } = await fetchJSON(
-        `${githubApiBase()}/repos/${repo}/issues/${entry.number}`,
-        token,
-      );
-      current = JSON.parse(body) as GhIssue;
-    } catch (err: unknown) {
-      const msg = errorMessage(err);
-      console.error(`#${entry.number}: could not read upstream state — ${msg}`);
-      skipped++;
-      continue;
-    }
+    /** Preserve the per-item read failure receipt for either status lookup. */
+    const readState = async (): Promise<GhIssue | undefined> => {
+      try {
+        const { body } = await fetchJSON(`${githubApiBase()}/repos/${repo}/issues/${entry.number}`, token);
+        return JSON.parse(body) as GhIssue;
+      } catch (err: unknown) {
+        console.error(`#${entry.number}: could not read upstream state — ${errorMessage(err)}`);
+        skipped++;
+        return undefined;
+      }
+    };
+    // Probe before taking a lease so missing issues never block native mutations.
+    const preview = await readState();
+    if (!preview) continue;
     if (dryRun) {
-      if (current.state === entry.to) { skipped++; continue; }
-      console.error(`  [dry-run] #${entry.number} "${entry.title}": ${current.state} → ${entry.to}`);
+      if (preview.state === entry.to) { skipped++; continue; }
+      console.error(`  [dry-run] #${entry.number} "${entry.title}": ${preview.state} → ${entry.to}`);
       synced++;
       continue;
     }
     try {
       await withNativeRestIssueTarget(workspace.pmRoot, repo, entry, async () => {
         const item = assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
+        const current = await readState();
+        if (!current) return;
         const desired = pmStatusToGithubState(item.status, workspace.statuses);
         if (current.state === desired) { skipped++; return; }
         try {

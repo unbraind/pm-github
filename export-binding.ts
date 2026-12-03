@@ -1,6 +1,6 @@
 /** Durable, repository-scoped issue identities for outbound REST export. */
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
@@ -53,10 +53,11 @@ export function readExportBindings(root: string, repo: string): Array<ExportBind
   const result: Array<ExportBinding & { number: number }> = [];
   for (const file of files.sort()) {
     if (!file.endsWith(".json")) continue;
+    const record = join(root, "github-exports", file);
     let bytes: string;
-    try { bytes = readFileSync(join(root, "github-exports", file), "utf8"); }
+    try { bytes = readFileSync(record, "utf8"); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(record, { throwIfNoEntry: false }) === undefined) continue;
       throw new Error("Could not read the GitHub export binding record " + file + ".");
     }
     const value = JSON.parse(bytes) as Partial<ExportBinding> | null;
