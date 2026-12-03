@@ -591,6 +591,42 @@ test("plain live refusals preserve provider links, cancellation diagnostics and 
   }
 });
 
+test("plain link contention stops the batch with the existing-owner diagnostic", async t => {
+  const { pmRoot } = await tracker(t);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const provider = "https://linear.app/fixture/issue/FIX-3";
+  const { item } = await create({ title: "Existing owner", type: "Task", description: `[linear] linear_id=fixture linear_url=${provider}` }, { pmRoot });
+  const { locks } = await readSettings(pmRoot);
+  const lease = await acquireLockLease(pmRoot, item.id, locks.ttl_seconds, "fixture-writer");
+  try {
+    const before = durableSnapshot(pmRoot);
+    await assert.rejects(withEnv({ PM_LOCK_WAIT_MS: "0" }, () => runImport(repo, pmRoot, parseImportOptions({}), {
+      resolveToken: () => undefined,
+      fetchIssues: async () => [{ ...issue(3, "open"), body: `Mirrored from ${provider}` }, issue(4, "open")],
+    })), /Could not link GitHub issue #3 to its existing owner/);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  } finally {
+    await lease.release();
+  }
+});
+
+test("legacy atomic planning preserves unexpected errors from the submitted owner snapshot", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const source = issue(1, "open");
+  await runImport(repo, pmRoot, parseImportOptions({ atomic: true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [source],
+  });
+  const { items: [match] } = await listAllComplete({ includeBody: true }, { pmRoot, noExtensions: true });
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ atomic: true }), undefined, match, undefined,
+    { items: [match!], releases: [], timeline: async () => [] }))!;
+  const error = new Error("Submitted owner snapshot field is unreadable");
+  const unreadableMatch = { ...match!, get expected_result(): string { throw error; } };
+  const before = durableSnapshot(pmRoot);
+  await assert.rejects(() => importGithubAtomic(pmRoot, repo, [{ ...entry, fidelity: undefined, identity: undefined, match: unreadableMatch }]),
+    failure => failure === error);
+  assert.deepEqual(durableSnapshot(pmRoot), before);
+});
+
 test("plain live finalizer refusal stops a batch before the second issue", async t => {
   const { pmRoot } = await tracker(t);
   rmSync(join(pmRoot, "schema/policies.json"));

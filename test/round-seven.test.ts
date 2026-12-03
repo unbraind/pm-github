@@ -7,7 +7,7 @@ import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
 import { init, create, get, mutateItem, readSettings, getItemPath, getHistoryPath, comments,
   runWithActiveExtensions, setActiveExtensionHooks, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
-import { runImport, parseImportOptions, importGithubAtomic, prepareGithubImport, listUnfinishedGithubImports,
+import { acquireImportLock, runImport, parseImportOptions, importGithubAtomic, prepareGithubImport, listUnfinishedGithubImports,
   readGithubImportPlan, resumeGithubImport, linkImportedDependencies, type GhIssue } from "../index.ts";
 import { runCloseout, type CloseoutApi } from "../closeout.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
@@ -92,6 +92,32 @@ for (const gate of [false, true]) test(`Round7 annotation refusal during replay 
   await sync(root, true, gate);
   assert.equal((await comments(item.id, {}, { pmRoot: root })).comments.length, 1);
 }, true));
+
+test("ungated replay reports annotation contention after committing the original item plan", async () => tracker(async root => {
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "comments-mode": "annotations" }), undefined, undefined,
+    async () => [comment], { items: [], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+    if (context.transition === "committed") throw new WorkspaceTransactionInterruptedError("Committed before annotations");
+  } }), /committed journal/);
+  const { items: [item] } = await listAllComplete({}, { pmRoot: root });
+  const before = await bytes(root, item!.id);
+  const lock = await acquireImportLock(root, item!.id);
+  assert.equal(lock.status, "acquired");
+  try {
+    const { result, stderr } = await captureStderr(() => runImport(repo, root, parseImportOptions({ atomic: true }), {
+      fetchIssues: async () => { throw new Error("Replay must use the recorded input"); },
+    }));
+    assert.ok("replayedOriginalPlan" in result && result.replayedOriginalPlan);
+    assert.ok("commentWriteFailures" in result && result.commentWriteFailures === 1);
+    assert.match(stderr.join("\n"), /another import holds the comment-sync lock/);
+    assert.deepEqual(await bytes(root, item!.id), before);
+  } finally {
+    lock.lock.release();
+  }
+  assert.deepEqual(readdirSync(join(root, "transactions/pm-github")), []);
+  await sync(root, true);
+  assert.equal((await comments(item!.id, {}, { pmRoot: root })).comments.length, 1);
+}));
 
 for (const replay of [false, true]) test(`Round7 annotation refusal through direct atomic API cleans its gated plan (replay=${replay})`, async () => tracker(async root => {
   const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined,
