@@ -2017,7 +2017,7 @@ const importSnapshotHeads = new WeakMap<PmItem, string>();
 
 /** Refuse a closure write when its original item generation is no longer current. */
 function closureEvidenceChanged(id: string) {
-  return createPmCliExpectedError(`GitHub closure evidence changed for ${id}. Fetch the issue and build a fresh import plan.`,
+  return createPmCliExpectedError(`GitHub closure evidence changed for ${id}. The plan conflicts with its current native dates or recorded history. Fetch the issue and build a fresh import plan.`,
     { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_import_closure_changed" } });
 }
 
@@ -2166,6 +2166,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   const mutations: GithubImportMutation[] = [];
   const itemIds = new Map<number, string>();
   const matches = new Map<string, PmItem>();
+  const submittedMatches: PmItem[] = [];
   // The transaction journal fingerprints the ordered step plan. Canonicalize
   // by the stable GitHub issue number so a retry whose API page/order changed
   // supplies the exact same plan as well as the same transaction id.
@@ -2174,11 +2175,11 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
     // Direct SDK callers may supply a match from a list or get. Build their
     // finalize projection from a fresh paired snapshot in that case.
     if (sdkOwnsFinalization && entry.fidelity && entry.match?.id && !entry.referenceOnly && !importSnapshotHeads.has(entry.match)) {
+      submittedMatches.push(entry.match);
       snapshots[index] = { ...entry, match: await captureGithubImportMatch(entry.match.id, workspace) };
     }
   }
-  entries = snapshots;
-  for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
+  for (const entry of [...snapshots].sort((a, b) => a.issueNumber - b.issueNumber)) {
     if (entry.referenceOnly && entry.match?.id) {
       itemIds.set(entry.issueNumber, entry.match.id);
       continue;
@@ -2205,24 +2206,24 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
       }
     }
   }
-  const contextVersions = await importContextVersions(pmRoot, entries, workspace.statuses);
+  const contextVersions = await importContextVersions(pmRoot, snapshots, workspace.statuses);
   const closureHeads = new Map(closureEvidenceTargets(mutations).map(id => {
     const match = matches.get(id);
     const head = match ? importSnapshotHeads.get(match)! : hashClosureHistoryHead();
     contextVersions.push(`closure:${id}:${head}`);
     return [id, head] as const;
   }));
-  const transactionId = deriveAtomicTransactionId(repo, entries, mutations, contextVersions);
+  const transactionId = deriveAtomicTransactionId(repo, snapshots, mutations, contextVersions);
   // Save all producer modes, before any SDK mutation, with their original targets.
-  if (opts.updateOnly || sdkOwnsFinalization) for (const entry of entries) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
-  const payload = { transactionId, repo: repo.toLowerCase(), entries, mutations, updateOnly: Boolean(opts.updateOnly),
+  if (opts.updateOnly || sdkOwnsFinalization) for (const entry of snapshots) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
+  const payload = { transactionId, repo: repo.toLowerCase(), entries: snapshots, mutations, updateOnly: Boolean(opts.updateOnly),
     ...(closureHeads.size ? { closureHeads: Object.fromEntries(closureHeads) } : {}),
     ...(sdkOwnsFinalization ? { finalization: "transaction" as const } : {}), ...(opts.linkDeps ? { linkDeps: true, dependencyIssues: opts.dependencyIssues } : {}), itemIds: [...itemIds] };
-  const preflight = scanGithubImportPreflight(privacyRoot, entries, mutations, payload);
+  const preflight = scanGithubImportPreflight(privacyRoot, snapshots, mutations, { ...payload, submittedMatches });
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
   validateGithubImportPlan(plan);
-  return { plan, config: { pmRoot, repo, entries, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads, transactionId, itemIds, opts, commit } };
+  return { plan, config: { pmRoot, repo, entries: snapshots, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads, transactionId, itemIds, opts, commit } };
 }
 
 /** An SDK compensation failure can wrap the refusal that caused the rollback. */
@@ -2370,7 +2371,8 @@ export function validateGithubImportPlan(record: GithubImportPlanRecord, items?:
     throw new CommandError(`Refresh cannot replay unfinished GitHub transaction ${record.transactionId}: its persisted mutation targets are invalid.`);
   }
   const heads = record.closureHeads ?? record.resolutionHeads;
-  if (heads !== undefined) {
+  // An unrelated legacy record without a usable target cannot authorize replay.
+  if (heads !== undefined && [...itemIds.values()].some(Boolean)) {
     const targets = closureEvidenceTargets(record.mutations, record.closureHeads === undefined);
     if (targets.length !== Object.keys(heads).length ||
       targets.some(id => !/^[a-f0-9]{64}$/.test(String(ownValue(heads, id))))) {
