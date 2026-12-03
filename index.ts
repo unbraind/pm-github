@@ -4599,12 +4599,9 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
     const cancelFailure = githubStatusKind(entry.status, workspace.statuses) === "canceled" ? `Could not cancel GitHub issue #${issueNumber}.` : undefined;
     rethrowImportGuard(error, cancelFailure ?? preflightDiagnostic);
     rethrowImportPolicy(error, preview);
-    if (error instanceof GithubImportOwnershipError || error instanceof GithubImportRecoveryError || linked) throw error;
-    if (cancelFailure) throw new CommandError(`${cancelFailure} ${errorMessage(error)}`);
-    const closing = githubStatusKind(entry.status, workspace.statuses) === "closed";
-    if (!closing && !githubStatusIsTerminal(match?.status, workspace.statuses)) throw error;
-    const step = closing ? match?.id ? "close reconciliation" : "close after import" : "reopen reconciliation";
-    throw new PlainImportStepError(`#${issueNumber}: ${step} failed — ${errorMessage(error)}`);
+    // The content write may already have landed. A failed finalizer leaves
+    // an incomplete mirror and must stop even an ordinary import.
+    throw error;
   }
   return id;
 }

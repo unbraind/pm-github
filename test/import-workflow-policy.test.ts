@@ -184,7 +184,7 @@ test("round three: closure fences replay their own recorded steps and admit olde
   }
 });
 
-test("round three: fenced closure commits forward ambient index events through the fence", async t => {
+test("round three: fenced closure commits forward ambient index events and warnings", async t => {
   const { pmRoot } = await tracker(t, ["close"]);
   const options = parseImportOptions({ atomic: true });
   await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] });
@@ -195,9 +195,10 @@ test("round three: fenced closure commits forward ambient index events through t
   const entry = (await prepareGithubImport(next, repo, options, undefined, item, undefined,
     { items: [item], releases: [], timeline: async () => [] }))!;
   let indexed = 0;
+  const output = t.mock.method(process.stderr, "write");
   await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onRead: [], onWrite: [],
-      onIndex: [{ layer: "project", name: "observe-fence-index", run: () => { indexed++; } }] });
+      onIndex: [{ layer: "project", name: "observe-fence-index", run: () => { indexed++; throw new Error("Fixture index hook warning"); } }] });
     const result = await importGithubAtomic(pmRoot, repo, [entry], { onTransition: async context => {
       // The transition callback is awaited inside the fenced commit, so an ambient
       // index event must reach the caller's hooks through the fence's delegates.
@@ -205,6 +206,8 @@ test("round three: fenced closure commits forward ambient index events through t
     } });
     assert.ok("updated" in result && result.updated >= 1);
   });
+  output.mock.restore();
+  assert.ok(output.mock.calls.some(call => String(call.arguments[0]).includes("extension_hook_failed:project:observe-fence-index:onIndex")));
   assert.ok(indexed > 0, "The fenced closure commit must forward ambient index events to the caller's hooks");
   assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, undefined);
 });
@@ -604,6 +607,22 @@ test("plain live finalizer refusal stops a batch before the second issue", async
   });
   const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
   assert.deepEqual(items.map(item => [item.title, item.status]), [["Issue 1", "open"]]);
+});
+
+test("plain finalization fails the batch when retained dates conflict with source creation", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const initial = issue(1, "closed");
+  const run = (sources: GhIssue[]) => runImport(repo, pmRoot, parseImportOptions({}), {
+    resolveToken: () => undefined, fetchIssues: async () => sources, fetchIssueTimeline: async () => [],
+  });
+  await run([initial]);
+  const laterCreation = { ...initial, title: "Revised issue", created_at: "2026-03-01T10:00:00Z",
+    updated_at: "2026-03-02T10:00:00Z", closed_at: null };
+  await assert.rejects(run([laterCreation, issue(2, "open")]), /needs a source closure date/);
+  const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  assert.equal(items.length, 1);
+  assert.equal(items[0]!.closed_at, initial.closed_at);
 });
 
 test("policy-free dependency guard refusal fails preview and apply, including unchanged atomic mirrors", async t => {

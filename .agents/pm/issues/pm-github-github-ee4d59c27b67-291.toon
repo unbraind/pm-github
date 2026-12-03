@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T13:41:54.228Z"
+updated_at: "2026-12-03T14:14:21.995Z"
 author: pm-github
-comments[67]{created_at,author,text}:
+comments[71]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -76,6 +76,10 @@ comments[67]{created_at,author,text}:
   "2026-12-03T13:38:25.592Z",codex-sol,"Exact-head Node 22 on 233be6b ran 2497 cases, with 11 failures from the guard contract transition. The command now rejects the guarded operations, and a committed annotation refusal also needs to retire the operational plan before rejecting. Repair that boundary and align the existing refusal fixtures with the typed command contract."
   "2026-12-03T13:41:46.984Z",codex-sol,"Node 22 corrective verification passed 13/13 named cases across coverage-remainder, round-seven and import-workflow-policy, including the 11 exact-head failures from job 144278903672. The fixtures now assert the original native guard code. Contended locks and ordinary annotation failures retain their separate retry path."
   "2026-12-03T13:41:49.492Z",codex-sol,"Committed annotation recovery revert proof: reverting only committed annotation plan cleanup in a disposable copy left the recovery plan behind after the typed refusal. An independently obstructed cleanup also lost its diagnostic on revert. Both fixed regressions passed, preserving the committed journal and original guard code. A normal sync completes the missing annotation after the refusal clears. The new local cleanup catch applies only after successful native commit and lifecycle finalization; the outer transaction restores the marked error after cleanup."
+  "2026-12-03T14:04:48.826Z",codex-sol,"Exact head c1fcaa1 passed all 2498 tests in both Node lanes. Node 26 then failed the unchanged coverage gate: 99.98 statements and lines, 99.88 branches, and 100 functions. The report names only index.ts and refresh.ts. Target the actual missing paths with named tests. The release gate failed before Bun."
+  "2026-12-03T14:14:12.133Z",codex-sol,"Finalizer coverage revert proof: restoring the prior plain finalization catch in a disposable copy let a closed mirror with conflicting retained dates be skipped and the following issue imported. The regression failed with Missing expected rejection. The fixed path stops after the content write and preserves the original lifecycle diagnostic. The separate recoverable content-error case still passes."
+  "2026-12-03T14:14:14.317Z",codex-sol,"Hook diagnostic coverage revert proof: discarding only the ambient hook warning output made the index-event test fail while the hook still ran. Restoring forwarding reports the native warning and leaves the commit successful."
+  "2026-12-03T14:14:16.902Z",codex-sol,"Coverage corrective verification passed 31/31 named Node 26 cases with focused V8 diagnostics. The original unreachable finalization skip branches are gone, and the live hook warning callback is exercised. Build, test typecheck, docstrings, lint and identity inventory passed. The coverage thresholds and test inventory are unchanged."
 files[12]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
