@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T07:58:53.431Z"
+updated_at: "2026-12-03T08:29:35.981Z"
 author: pm-github
-comments[49]{created_at,author,text}:
+comments[51]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -58,6 +58,8 @@ comments[49]{created_at,author,text}:
   "2026-12-03T07:27:15.261Z",codex-sol,"PR #326 candidate verification: 11/11 selected Node cases passed across import-workflow-policy, refresh, and coverage-remainder. The PM-linked regression command passed 4/4. The refresh reopen case confirms a transaction can retire its own resolution before finalize while the fence still detects external evidence changes. Build, test typecheck, lint, docstrings, source inventory and production audit passed. Exact-head CI is the coverage and release gate."
   "2026-12-03T07:57:45.028Z",codex-sol,"Exact-head CI for 13e5417 reported five Node 22 failures after 2441 passes. The repair preserves caller-supplied ownership and privacy validation when finalization replans from a native snapshot, keeps unscoped legacy plans discoverable for refresh filtering, and preserves the curated lifecycle refusal diagnostic. CI reference: workflow run 47058765318, Node 22 job 144088667910."
   "2026-12-03T07:58:49.150Z",codex-sol,"Node 22 corrective verification passed 12/12 by name across the five relevant files, including all five failures from run 47058765318 and the original review regressions. The newly linked PM test command passed 5/5. Build, types, docstrings, source inventory and diff checks passed."
+  "2026-12-03T08:27:53.352Z",codex-sol,"Exact-head CI for eb46b97 passed all 2446 Node 22 tests. Node 26 completed the tests and reported 99.94 percent branch coverage in the release gate, with gaps in ordinary non-staged refusal handling. Added a real-tracker regression for live provider-link, cancellation, and open finalization guard failures. The 100 percent thresholds are unchanged."
+  "2026-12-03T08:29:30.528Z",codex-sol,"Focused Node 26 V8 run passed 7/7 and reached every branch around plain import refusal handling, including each line reported by the failed release gate. The new PM-linked test passed 1/1 across five live failure scenarios. Test typecheck and lint passed."
 files[10]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
@@ -69,7 +71,7 @@ files[10]{path,scope}:
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[5]:
+tests[6]:
   - command: node --test --test-concurrency=1 test/import-workflow-policy.test.ts
     path: test/import-workflow-policy.test.ts
     scope: project
@@ -108,6 +110,15 @@ tests[5]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T07:58:18.100Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: "node --test --test-concurrency=1 --test-name-pattern=\"plain live refusals\" test/import-workflow-policy.test.ts"
+    path: test/import-workflow-policy.test.ts
+    scope: project
+    timeout_seconds: 120
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T08:28:54.830Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:

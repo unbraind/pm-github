@@ -551,6 +551,35 @@ test("review: source unassignment clears a full mirror and repeats are byte-iden
   }
 });
 
+test("plain live refusals preserve provider links, cancellation diagnostics and open finalization errors", async t => {
+  const { pmRoot } = await tracker(t);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const provider = "https://linear.app/fixture/issue/FIX-3";
+  await create({ title: "Existing owner", type: "Task", description: `[linear] linear_id=fixture linear_url=${provider}` }, { pmRoot });
+  const linked = { ...issue(3, "open"), body: `Mirrored from ${provider}` };
+  const canceled: GhIssue = { ...issue(2, "closed"), state_reason: "not_planned" };
+  const cases = [
+    { source: linked, operation: "update", error: /Could not link GitHub issue/ },
+    { source: linked, operation: "import", error: /Fixture live refusal/ },
+    { source: canceled, operation: "import", error: /Could not cancel GitHub issue/ },
+    { source: issue(1, "open"), operation: "import", error: { code: "fixture_live_refused" } },
+    { source: issue(4, "closed"), operation: "import", error: /Imported 0 issue/ },
+  ];
+  for (const { source, operation, error } of cases) {
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+        beforeMutation: [{ layer: "project", name: "fixture-live-refusal", run: context => {
+          if (context.operation !== operation) return;
+          assert.equal(context.dry_run, false);
+          return { allow: false, code: "fixture_live_refused", message: "Fixture live refusal", remediation: "Use a permitted transition." };
+        } }] });
+      await assert.rejects(runImport(repo, pmRoot, parseImportOptions({}), {
+        resolveToken: () => undefined, fetchIssues: async () => [source],
+      }), error);
+    });
+  }
+});
+
 test("review: active mutation guards decide staged create with the source actor and preview flag", async t => {
   for (const atomic of [true, false]) {
     const { pmRoot } = await tracker(t, ["close"], true);
