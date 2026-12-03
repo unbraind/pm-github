@@ -9,9 +9,11 @@ import { parse } from "yaml";
 import { nodeToolingExecutable } from "../scripts/main-invocation.ts";
 import { workflowCorpus } from "./support/corpus.ts";
 
-type Workflow = { jobs: { test: { steps: { id?: string; name?: string; if?: string; run?: string }[] } } };
+type Step = { id?: string; name?: string; if?: string; run?: string };
+type Job = { name?: string; needs?: string[]; if?: string; strategy?: { matrix: { shard: number[] } }; steps: Step[] };
+type Workflow = { jobs: Record<"scope" | "test" | "coverage" | "release", Job> };
 const workflow = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as Workflow;
-const detector = workflow.jobs.test.steps.find(step => step.id === "changes")!.run!;
+const detector = workflow.jobs.scope.steps.find(step => step.id === "changes")!.run!;
 
 test("PR detector keeps docs cheap and source deletions, renames and unusual names gated", () => {
   const root = mkdtempSync(join(tmpdir(), "pm-ci-changes-"));
@@ -105,11 +107,30 @@ test("workflow corpora preserve the default set and quick prefix with original c
 
 
 test("docs and tracker changes retain privacy without running product tests", () => {
-  const steps = workflow.jobs.test.steps;
-  const privacy = steps.find(step => step.run === "npm run privacy");
-  assert.ok(privacy);
-  assert.equal(privacy.if, "steps.changes.outputs.code != 'true'");
-  for (const name of ["Engines floor build and tests", "Quick npm release gate", "Bun install and bunx smoke"]) {
-    assert.match(steps.find(step => step.name === name)!.if!, /code == 'true'/);
+  const { test: floor, coverage, release } = workflow.jobs;
+  for (const job of [floor, release]) {
+    const privacy = job.steps.find(step => step.run === "npm run privacy");
+    assert.equal(privacy?.if, "needs.scope.outputs.code != 'true'");
+  }
+  assert.equal(floor.name, "test (22)");
+  assert.equal(release.name, "test (26)");
+  assert.deepEqual(release.needs, ["scope", "coverage"]);
+  assert.equal(coverage.if, "needs.scope.outputs.code == 'true'");
+  assert.deepEqual(coverage.strategy?.matrix.shard, [1, 2, 3]);
+  assert.match(floor.steps.find(step => step.name === "Engines floor build and tests")!.if!, /code == 'true'/);
+  for (const name of ["Download V8 receipts", "Quick npm release gate", "Bun install and bunx smoke"]) {
+    assert.match(release.steps.find(step => step.name === name)!.if!, /code == 'true'/);
+  }
+
+  const requireCollection = release.steps.find(step => step.name === "Require successful test collection for code changes")!.run!;
+  for (const [scope, code, collection, expected] of [
+    ["success", "true", "success", 0], ["success", "true", "failure", 1],
+    ["success", "true", "skipped", 1], ["success", "false", "skipped", 0],
+    ["failure", "", "skipped", 1], ["success", "", "skipped", 1],
+  ] as const) {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", requireCollection], {
+      env: { ...process.env, SCOPE_RESULT: scope, CODE_CHANGED: code, COVERAGE_RESULT: collection },
+    });
+    assert.equal(result.status, expected, JSON.stringify({ scope, code, collection }));
   }
 });
