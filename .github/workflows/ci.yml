@@ -11,24 +11,24 @@ concurrency:
   group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  PM_TEST_DEPTH: quick
+  PM_TELEMETRY_DISABLED: "1"
+  PM_SENTRY_DISABLED: "1"
+
 jobs:
-  test:
+  scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      PM_TEST_DEPTH: quick
-    strategy:
-      fail-fast: false
-      matrix:
-        # 22 is the floor declared in `engines` and the first line that strips
-        # TypeScript without a flag; 26 is what the fleet develops against.
-        node-version: [22, 26]
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
 
       - name: Detect code changes
         id: changes
@@ -51,14 +51,26 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js
+  test:
+    name: test (22)
+    needs: scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The floor declared in engines.
+      NODE_VERSION: '22'
+    steps:
+      - *checkout
+      - &setup-node
+        name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Setup Bun
-        if: steps.changes.outputs.code == 'true'
+      - &setup-bun
+        name: Setup Bun
+        if: needs.scope.outputs.code == 'true'
         uses: oven-sh/setup-bun@v2.2.0
         with:
           # Exact pin: setup-bun resolves floating versions via an
@@ -67,11 +79,13 @@ jobs:
           # 3 runs in a row). An exact version downloads directly instead.
           bun-version: "1.3.14"
 
-      - name: Install dependencies
+      - &install
+        name: Install dependencies
         run: npm ci
 
-      - name: Verify tracked pm project health
-        if: steps.changes.outputs.code != 'true' || matrix.node-version == 26
+      - &health
+        name: Verify tracked pm project health
+        if: needs.scope.outputs.code != 'true' || env.NODE_VERSION == '26'
         shell: bash
         run: |
           set -euo pipefail
@@ -89,19 +103,21 @@ jobs:
           # still exiting successfully.
           ./node_modules/.bin/pm health --strict-exit --require-merge-drivers
 
-      - name: Check documentation and tracker privacy
-        if: steps.changes.outputs.code != 'true'
+      - &docs-privacy
+        name: Check documentation and tracker privacy
+        if: needs.scope.outputs.code != 'true'
         run: npm run privacy
 
-      - name: Check documentation and tracker changes
-        if: steps.changes.outputs.code != 'true'
+      - &docs-checks
+        name: Check documentation and tracker changes
+        if: needs.scope.outputs.code != 'true'
         run: |
           npm run changelog:check
           npm run pack:dry-run
           npm run verify:release-publish-attestation
 
       - name: Engines floor build and tests
-        if: steps.changes.outputs.code == 'true' && matrix.node-version == 22
+        if: needs.scope.outputs.code == 'true'
         run: |
           npm run build
           npm run build:test
@@ -109,15 +125,150 @@ jobs:
           export PATH="$PWD/node_modules/.bin:$PATH"
           node --test --test-concurrency=4 test/*.test.ts
 
+  coverage:
+    name: Node 26 coverage shard ${{ matrix.shard }}
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_VERSION: '26'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - *setup-node
+      - *setup-bun
+      - *install
+
+      - name: Build once and collect coverage
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+        run: |
+          echo "### Node 26 coverage shard $SHARD/$SHARD_TOTAL" >> "$GITHUB_STEP_SUMMARY"
+          started=$SECONDS
+          npm run build
+          npm run build:test
+          echo "- Build and test typecheck: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+
+          receipts="$RUNNER_TEMP/coverage-shard"
+          mkdir -p "$receipts"
+          test_globs=$(node -p 'require("./package.json").coverageGate.tests.join("\n")')
+          mapfile -t tests <<< "$test_globs"
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          started=$SECONDS
+          TZ=UTC NODE_V8_COVERAGE="$receipts" node --test --test-concurrency=2 \
+            --test-shard="$SHARD/$SHARD_TOTAL" --test-reporter=spec "${tests[@]}" | tee "$RUNNER_TEMP/node26-tests.log"
+          count=$(awk '/^ℹ tests [0-9]+$/ { count=$3 } END { print count }' "$RUNNER_TEMP/node26-tests.log")
+          [[ "$count" =~ ^[1-9][0-9]*$ ]]
+          echo "- $count tests and V8 collection: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+
+          # Paths are significant to c8 and to source-map resolution. Record
+          # the checkout and runtime so the report job can refuse a mismatch.
+          printf '%s\n' "$(git rev-parse HEAD)" "$(pwd -P)" "$(node --version)" > "$receipts/context"
+          printf '%s\n' "$count" > "$receipts/test-count"
+          started=$SECONDS
+          tar -I 'gzip -1' -cf "$RUNNER_TEMP/coverage.tar.gz" -C "$receipts" .
+          echo "- Archive receipts: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload V8 receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node26-coverage-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  release:
+    name: test (26)
+    needs: [scope, coverage]
+    # Run the required check even if a prerequisite failed so a skipped job
+    # cannot satisfy branch protection for a code change.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_VERSION: '26'
+    steps:
+      - name: Require successful test collection for code changes
+        shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          CODE_CHANGED: ${{ needs.scope.outputs.code }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
+        run: |
+          [[ "$SCOPE_RESULT" == success ]]
+          case "$CODE_CHANGED" in
+            true) [[ "$COVERAGE_RESULT" == success ]] ;;
+            false) [[ "$COVERAGE_RESULT" == skipped ]] ;;
+            *) exit 1 ;;
+          esac
+
+      - *checkout
+      - *setup-node
+      - *setup-bun
+      - *install
+      - *health
+
+      - *docs-privacy
+      - *docs-checks
+
+      - name: Download V8 receipts
+        if: needs.scope.outputs.code == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node26-coverage-*
+          path: ${{ runner.temp }}/node26-coverage
+
       - name: Quick npm release gate
-        if: steps.changes.outputs.code == 'true' && matrix.node-version == 26
-        run: npm run release:check
+        if: needs.scope.outputs.code == 'true'
+        shell: bash
+        run: |
+          echo "### Quick npm release gate (Node 26)" >> "$GITHUB_STEP_SUMMARY"
+          timed() {
+            local label=$1 started=$SECONDS result=0
+            shift
+            "$@" || result=$?
+            echo "- $label: $((SECONDS - started))s (exit $result)" >> "$GITHUB_STEP_SUMMARY"
+            return "$result"
+          }
+
+          timed "Typecheck, build, docstrings, lint, duplication and privacy" npm run release:check:before-coverage
+          started=$SECONDS
+          mkdir coverage/v8
+          context=$(printf '%s\n' "$(git rev-parse HEAD)" "$(pwd -P)" "$(node --version)")
+          total=0
+          for shard in 1 2 3; do
+            receipts="$RUNNER_TEMP/node26-coverage-$shard"
+            mkdir "$receipts"
+            tar -xzf "$RUNNER_TEMP/node26-coverage/node26-coverage-$shard/coverage.tar.gz" -C "$receipts"
+            [[ "$(cat "$receipts/context")" == "$context" ]]
+            count=$(cat "$receipts/test-count")
+            [[ "$count" =~ ^[1-9][0-9]*$ ]]
+            total=$((total + count))
+            for receipt in "$receipts/"*.json; do
+              mv -- "$receipt" "coverage/v8/$shard-${receipt##*/}"
+            done
+          done
+          echo "Node 26 coverage collected from $total tests across all three shards"
+          echo "- Unpack receipts from $total tests: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+          timed "Exact all-source coverage merge" node scripts/coverage-gate.ts --report-only
+          timed "Production audit, pack, changelog and publish attestation" npm run release:check:after-coverage
 
       # The gate's packed tests prove npm and native Bun consumers. They do not
       # prove bunx, so exercise that launcher explicitly instead of another gate.
       - name: Bun install and bunx smoke
-        if: steps.changes.outputs.code == 'true' && matrix.node-version == 26
+        if: needs.scope.outputs.code == 'true'
+        shell: bash
         run: |
+          started=$SECONDS
+          trap 'echo "- Bun install and bunx smoke: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"' EXIT
           bun install --no-save
           bunx --bun --no-install pm --version
           bun test --timeout 600000 test/package-metadata.test.ts test/packed-fixture.test.ts
