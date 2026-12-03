@@ -2,15 +2,13 @@ id: pm-github-github-ee4d59c27b67-291
 title: Validate gated previews against workflow policy and align plain import finalization
 description: "GH issue #291: https://github.com/unbraind/pm-github/issues/291 · author @unbraind · created 2026-11-26T20:32:47Z · updated 2026-11-26T20:32:47Z"
 type: Issue
-status: in_progress
+status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T18:11:05.363Z"
-assignee: codex-sol
-claim_principal: codex-sol
+updated_at: "2026-12-03T18:16:36.624Z"
 author: pm-github
-comments[75]{created_at,author,text}:
+comments[76]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -86,6 +84,7 @@ comments[75]{created_at,author,text}:
   "2026-12-03T18:10:48.520Z",codex-sol,"Coverage revert proofs for the three Node 26 gaps at index.ts:2297, 4592, and 4655. Temporarily swallowing the unexpected legacy owner snapshot error made the regression fail with the generic ownership-plan refusal. Removing the linked write failure made the real lease-contention regression fail because import skipped the link and advanced the batch. Removing the replay failure count made the real comment-sync lease regression fail on the missing count. Each reverted behavior exited 1 in a disposable copy. The fixed regressions passed on Node 26, with focused c8 recording those paths."
   "2026-12-03T18:10:57.716Z",codex-sol,"PRRT_kwDOTbN4pM6_N6uI revert proof. Removing only the source root from relocation preflight caused the real pending Markdown-to-TOON recovery regression to exit 1 during staged replay on reviewed retained content. The fixed path converts the file and retires the plan. Without the matching hash, refresh refuses before a request or write. Audited read-time admission and live replay, which use their native root, and both staged import projections, which already forward the source root."
   "2026-12-03T18:11:05.354Z",codex-sol,PRRT_kwDOTbN4pM6_N6uP revert proof. Restoring only the live snapshot workspace in dry-run refresh caused the regression to exit 1 with the fixture writer holding the item lock. The fixed test previews the unchanged item through both modes with the lease still held and verifies identical source bytes. Staged mutation validation can still take a lease in the disposable tracker.
+  "2026-12-03T18:16:33.557Z",codex-sol,"Named Node 26 tests passed through the pinned PM runner: 188 passed across test/import-workflow-policy.test.ts, test/refresh.test.ts, test/review-round3-identity.test.ts, and test/round-seven.test.ts, with zero failures or skips. Build, test typecheck, docstrings, lint, duplication and strict PM health with isolated global settings passed. The previous three shard receipts confirm exactly the three listed branch gaps. The shared local object store has four old commits outside this branch ancestry flagged by the privacy audit. CI will check the pushed head in its own checkout."
 files[13]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
