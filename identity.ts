@@ -123,6 +123,9 @@ function plan(items: IdentityItem[], key: string, owner: string, detach: string)
     refuse("ambiguous_identity", "Inspect the graph and provider records. Select one independently declared owner and a duplicate carrying only a GitHub tag; conflicting source metadata requires manual provider review.");
   }
   if (typeof target.external_ref === "string" && identity(target.external_ref) === key) refuse("unsupported_repair", "The pinned SDK cannot clear core external_ref through audited item mutations. Repair that reference through its owning provider workflow; this command can detach GitHub tags only.");
+  if (!edges.some(edge => edge.item === detach && edge.identity === key && edge.source === "tag")) {
+    refuse("ambiguous_identity", "The duplicate must carry the matching GitHub tag before it can be detached.");
+  }
   const tags = target.tags!;
   const retained = tags.filter(tag => identity(tag) !== key);
   const changes: IdentityRepairPlan["changes"] = [{ field: "tags", before: tags, after: retained }];

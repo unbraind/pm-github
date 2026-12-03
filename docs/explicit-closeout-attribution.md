@@ -18,7 +18,33 @@ Declaration keywords are close, fix, resolve and deliver, including their existi
 
 The complete selected PR set is evaluated before SDK writes. A `delivery-pr:` tag is an explicit item-owned delivery link and can supply attribution without a body declaration. Multiple tags or a tag outside the selected set cannot silently fall back. Generic `pr_url` metadata remains contextual. Without an explicit delivery link, immutable SDK history determines the last acceptance-criteria change (or item creation when no later edit exists). Exactly one linked merged PR must claim the exact item in its description or commit messages and merge strictly after that cutoff. Unrelated later edits do not move it. Unavailable history holds delivery.
 
-Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently. All candidates appear in `needs_review` plan rows and the compact closeout PR body; the item stays open. For an all-held workflow run, a privacy-gated tracker `closeout-review.json` artifact provides a reviewable diff without changing any item or item history.
+Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently.
+
+When attribution is unresolved, all candidates for that item appear in
+`needs_review` plan rows and the item stays open. The closeout PR presents those
+rows inline when they fit. An oversized plan is
+available through the PR’s link to the complete privacy-gated report at the
+proposed commit. The workflow preserves existing files and tries a filename
+with the report's SHA-256 digest when the standard path would stage different
+bytes or Git ignores the untracked path. Checkout conversions such as CRLF
+preserve reuse when the index and the bytes Git would stage match the report.
+The workflow scans the staged tracker before the caller generator runs. It
+scans generated changes before the caller policy runs. When one PR wins attribution, superseded candidates remain
+`duplicate_selection` skips. The publication keeps their reported gaps and
+head-check results. The legacy receipt omits the original commit read for these
+candidates, so `commit_evidence.selection` is `unreported`. The workflow rechecks
+the PR metadata and complete commit list within a shared time budget and records
+`readable`, `unavailable`, or `not_checked` as `commit_evidence.recheck`.
+A readable recheck describes current access to the commit list. A policy refusal
+uses `refuse` rows and also keeps the item open for review. The separate JSON
+review report records the reasons and evidence for holds and refusals. The PR
+links to the report. The tracker diff shows the changes proposed by the run.
+Both linked reports use ordinary JSON up to 16 MiB. For larger reports, the
+link opens a Markdown index with ordered UTF-8 parts. Remove the final marker
+and newline from each raw part, then concatenate the remaining bytes in that
+order. Verify the recovered JSON against the SHA-256 shown in the index.
+The workflow scans the complete report before splitting it and verifies
+every part and the index in Git before publication.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
 
@@ -65,7 +91,7 @@ Unreadable commit messages on a linked mention can hide a competing post-criteri
 
 Candidate collection is independent of merge/check eligibility. A merged PR claiming delivery with missing or invalid merge facts, head checks, protection metadata, or commit pages remains in the ambiguity set. A fully inspected mention/link-only PR does not enter that set. Unknown merged flags and timestamps also remain plausible; `--since` fetches uncertain listing entries instead of discarding them. Only a validated timestamp can place a claim before the criteria cutoff. Commit pagination must match the PR detail response's declared commit count; missing counts or truncated pages remain unreadable evidence, including a cut that could hide a declaration after a body mention. Unreadable commit sets also retain possible commit-only links when descriptions contain no references. A failed PR read cannot prove linkage is absent, so it conservatively holds eligible active items with the unreadable PR number. Foreign, terminal, explicitly excluded, epic and active-parent items remain ineligible. An explicit valid item-owned delivery link can still resolve competing candidates, but cannot waive its chosen PR's evidence requirements.
 
-Review rows retain every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
+Review rows retain the decision reason, every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
 
 The workflow explicitly calls `gh pr merge --disable-auto` for owned closeout PRs before any guard, installation, evidence query or caller-check dispatch. Only an existing `autoMergeRequest` is revoked; an unarmed PR needs no disabling mutation. An `always()` cleanup repeats revocation on a hold, no publication, disabled CI, failure or cancellation, including failure after auto-merge was armed during the dispatch step. It uses the caller repository identity and fixed closeout branch, filters out fork heads, and fails before publication if initial revocation is denied. Successful App runs may arm only after caller checks are dispatched and the review hold is clear. The armed flag records only an observed successful arm: a failed or unavailable arm leaves the flag unset, so the always() cleanup revokes any request armed earlier in the same run instead of letting it survive. Held PR bodies state that automatic merge is disabled because attribution needs review.
 
@@ -102,7 +128,7 @@ Candidate evidence and item decisions have different roles. `CheckGate` retains 
 | Final item decision | Candidate role | Report action / code | Publication |
 | --- | --- | --- | --- |
 | Chosen, with complete passing evidence | Chosen PR | `close` / `head_checks_passed` | Closed item and its chosen provenance |
-| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count, without a refusal or review hold |
+| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count and informational candidate evidence |
 | Blocking hold | Every candidate | `needs_review` / `needs_review`, all candidate numbers and applicable evidence gaps | Open item and review artifact |
 | Close-policy refusal (`workflow_policy_refused`) | Every candidate | `refuse` / `close_refused`, the sanitized SDK reason and missing-field evidence | Open item; the refusal is published in the review artifact and PR summary while the remaining plan still closes |
 

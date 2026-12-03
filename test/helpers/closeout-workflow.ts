@@ -69,7 +69,8 @@ export interface DecisionCase {
   selection: "explicit delivery tag" | "single post-criteria claim" | "ambiguous" | "claim kinds";
   primaryClaim: ClaimKind;
   competitorClaim: ClaimKind;
-  competitor: "none" | "valid" | "missing merge SHA" | "failed evidence fetch" | "failed checks" | "pagination cut";
+  competitor: "none" | "valid" | "missing merge SHA" | "failed evidence fetch" | "failed checks" | "pagination cut"
+    | "failed commit fetch" | "truncated commits" | "commit fetch recovered";
   peer: "none" | "retag mid-run";
 }
 
@@ -83,7 +84,14 @@ async function decisionEvidence(url: string, res: ServerResponse, cell: Decision
     jsonResponse(res, 200, (cell.competitor === "none" ? [2] : [2, 1]).map(n => ({ number: n, merged_at: at(n === 2 ? 8 : 4), updated_at: at(8) })));
   } else if (url.includes("/commits?")) {
     const kind = number === 2 ? cell.primaryClaim : cell.competitorClaim;
-    jsonResponse(res, 200, kind === "commit claim" ? [{ commit: { message: `PM item: ${id}` } }] : []);
+    if (number === 1 && (cell.competitor === "failed commit fetch" ||
+        (cell.competitor === "commit fetch recovered" && env.COMPETITOR_COMMIT_REQUESTED !== "true"))) {
+      env.COMPETITOR_COMMIT_REQUESTED = "true";
+      jsonResponse(res, 403, { message: "Private commit response body" });
+      return;
+    }
+    const commits = kind === "commit claim" ? [{ commit: { message: `PM item: ${id}` } }] : [];
+    jsonResponse(res, 200, commits);
   }
   else if (number) {
     if (number === 1 && cell.competitor === "failed evidence fetch") { jsonResponse(res, 403, {}); return; }
@@ -95,7 +103,7 @@ async function decisionEvidence(url: string, res: ServerResponse, cell: Decision
     const link = `https://github.com/acme/widgets/blob/main/.agents/pm/tasks/${id}.toon`;
     const body = kind === "closing keyword" ? `Closes ${link}` : kind === "mention-only" ? `See ${link}` : kind === "link-only" ? link : "Routine work";
     jsonResponse(res, 200, { number, body,
-      commits: kind === "commit claim" ? 1 : 0, merged: true, merged_at: at(number === 2 ? 8 : 4),
+      commits: number === 1 && cell.competitor === "truncated commits" ? 2 : kind === "commit claim" ? 1 : 0, merged: true, merged_at: at(number === 2 ? 8 : 4),
       merge_commit_sha: number === 1 && cell.competitor === "missing merge SHA" ? null : (number === 1 ? "a" : "b").repeat(40),
       html_url: `https://github.com/acme/widgets/pull/${number}`, head: { sha: String(number).repeat(40) }, base: { ref: "trunk", repo: { full_name: "acme/widgets" } } });
   } else if (url.includes("/protection/")) jsonResponse(res, 200, { contexts: ["CI"], checks: [] });
@@ -121,9 +129,15 @@ export async function fixture(fn: (f: WorkflowFixture) => Promise<void>, cell?: 
   mkdirSync(root);
   // PM_TELEMETRY_INLINE_FLUSH keeps the pm CLI's telemetry flush inside each command, so no detached
   // worker can still be writing under the disposable global root when teardown removes it.
+  // Workflow children load only the packed extension build, the pm CLI and caller tooling: their V8
+  // coverage receipts cover excluded paths alone, and child_process re-injects a removed coverage
+  // variable into every spawned environment. Pin it empty so children never write merge-only receipts
+  // the coverage gate would discard anyway; authored sources stay covered by the test processes.
   const env: NodeJS.ProcessEnv = { ...process.env, PM_AUTHOR: "fixture", PM_GLOBAL_PATH: join(base, "global"), PM_TELEMETRY_INLINE_FLUSH: "1",
+    PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@users.noreply.github.com",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@users.noreply.github.com" };
+  env.NODE_V8_COVERAGE = "";
   const git = (...args: string[]) => command(root, "git", args, env);
   const pmRoot = join(root, ".agents/pm");
   command(root, "git", ["init", "--bare", remote], env);
@@ -173,6 +187,13 @@ if [[ "$1 $2" == 'package install' ]]; then
   [[ "$3" == "npm:pm-github@$PM_GITHUB_VERSION" && "$4" == --project ]] || exit 95
   exec "$REAL_PM" package install "$ARCHIVE" --project
 fi
+if [[ "$1 $2" == 'github workflow-diagnostic' && "\${DIAGNOSTIC_UNAVAILABLE:-false}" == true ]]; then
+  exit 1
+fi
+if [[ "$1 $2" == 'github closeout' && -n "\${CLOSEOUT_RECEIPT:-}" ]]; then
+  cat -- "$CLOSEOUT_RECEIPT"
+  exit 0
+fi
 exec "$REAL_PM" "$@"
 `, { mode: 0o755 });
   writeFileSync(join(tools, "gh"), `#!/usr/bin/env bash
@@ -185,19 +206,31 @@ case "$1 $2" in
   "api graphql") printf true ;;
   "api repos/acme/widgets/branches/"*) printf '{"protected":true,"protection":{"required_status_checks":{"contexts":["CI"],"checks":[]}}}' ;;
   "api repos/acme/widgets/rules/branches/"*) printf '[[]]' ;;
+  "api repos/acme/widgets/pulls/"*) curl --fail-with-body --silent --show-error -- "$PM_GITHUB_API_BASE/$2" ;;
   "auth setup-git") ;;
   "pr list")
     if [[ -f "$PR_STATE" ]]; then
       printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"isCrossRepository":false,"autoMergeRequest":%s}]' "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
     else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
   "pr create"|"pr edit")
-    [[ "\${PR_DENIED:-false}" != true ]] || exit 1
+    if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
+    if [[ -n "\${PR_REFUSAL:-}" ]]; then
+      printf '%s\\n' "$PR_REFUSAL" >&2
+      exit 1
+    fi
+    if [[ "\${PR_DENIED:-false}" == true ]]; then
+      printf '%s\\n' 'HTTP 403: Resource not accessible by integration' >&2
+      exit 1
+    fi
+    while [[ $# -gt 0 && "$1" != --body-file ]]; do shift; done
+    body_bytes="$(wc -c < "$2")"
+    if [[ "$body_bytes" -gt 65536 || "\${PR_SIZE_DENIED:-false}" == true ]]; then
+      printf '%s\\n' 'GraphQL: Body is too long (maximum is 65536 characters)' "\${PR_ERROR_DETAIL:-}" >&2
+      exit 1
+    fi
+    cp -- "$2" "$PR_BODY"
     touch "$PR_STATE"
-    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi
-    while [[ $# -gt 0 ]]; do
-      if [[ "$1" == --body-file ]]; then cp "$2" "$PR_BODY"; break; fi
-      shift
-    done ;;
+    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi ;;
   "pr merge")
     if [[ "$*" == *--disable-auto* ]]; then
       [[ "\${DISABLE_DENIED:-false}" != true ]] || exit 1
@@ -280,8 +313,13 @@ ${shell(name, source)}
 
 export const setup = ["Disarm previous closeout auto-merge", "Require caller default branch", "Validate closeout inputs", "Validate npm project directory", "Prepare sync branch from default branch",
   "Install dependencies", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension", "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available"];
-export const finish = ["Close delivered tracker items", "Run caller post-closeout script", "Gate proposed commit", "Check caller changelog policy", "Verify strict pm health",
-  "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"];
+export const preparePublication = "Prepare bounded closeout publication";
+export const verifyPreparedTracker = "Verify prepared closeout tracker";
+const finishNames = new Set(["Close delivered tracker items", preparePublication, "Gate prepared closeout changes", "Run caller post-closeout script", "Gate proposed commit", verifyPreparedTracker,
+  "Check caller changelog policy", "Verify strict pm health", "Validate publication credentials", "Commit gated closeout changes and open review PR", "Dispatch caller CI and report parked runs"]);
+/** Run the selected steps in workflow order so ordering regressions reach the caller fixtures. */
+export const finish = workflow.split("      - name: ").map(part => part.split("\n", 1)[0]!).filter(name => finishNames.has(name));
+assert.equal(finish.length, finishNames.size);
 
 /** No remote bot ref is the publication invariant for every refused or no-op run. */
 export function unpublished(git: (...args: string[]) => string): void {
