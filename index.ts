@@ -2156,11 +2156,7 @@ export async function importGithubAtomic(
   const moves = await preflightGithubImportFileMoves(workspace, mutations, {
     ...replayFileMoveSideData(plan, itemIds), dependencySnapshotWarning: opts.dependencySnapshotWarning,
   });
-  if (opts.requireGitGate) {
-    const replacements = new Map(mutations.flatMap(row =>
-      row.op === "update" && typeof row.options?.body === "string" ? [[row.id, row.options.body] as const] : []));
-    await assertGithubImportGitGate(workspace, replacements);
-  }
+  if (opts.requireGitGate) await assertGithubImportGitGate(workspace, githubImportBodyReplacements(mutations));
   await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
   const result = await commitGithubImportTransaction({ pmRoot, repo, entries: plan.entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit, moves });
   await removeGithubImportPlan(pmRoot, transactionId);
@@ -2319,7 +2315,7 @@ export async function resumeGithubImport(
       return { transactionId: record.transactionId, recovered: true, recoveredItems: record.entries.length,
         imported: 0, updated: 0, itemIds, referenceLinks: importReferenceLinks(record.entries) };
     }
-    assertImportWriteGate({ pmRoot });
+    await assertGithubImportReplayGitGate(pmRoot, record);
   }
   const { commitItemMutations: commit } = await resolveAtomicSdkFunctions(opts);
   const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations, replayFileMoveSideData(record, itemIds));
@@ -3272,6 +3268,8 @@ export interface DepLinkResult {
   unresolved: number;
   orderingCycleWarnings: string[];
   failures: string[];
+  /** Cause reported when dependency linking could not pass its snapshot preflight. */
+  snapshotWarning?: string;
 }
 
 // Strip fenced (```…```) and inline (`…`) code so `#123` mentions inside code
@@ -3503,7 +3501,8 @@ export async function linkImportedDependencies(
   const applyEdge = deps.applyDependencyLink ?? ((edge: ResolvedDepEdge, root: string) => defaultApplyDependencyLink(edge, root, repo, [...provenance].find(([, id]) => id === edge.targetId)![0], moves));
   const failures: string[] = [];
   if (moves?.dependencySnapshotWarning !== undefined) {
-    return { linked: 0, unresolved: 0, orderingCycleWarnings: [], failures: [moves.dependencySnapshotWarning] };
+    return { linked: 0, unresolved: 0, orderingCycleWarnings: [], failures: [moves.dependencySnapshotWarning],
+      snapshotWarning: moves.dependencySnapshotWarning };
   }
 
   // Resolve the SDK-backed helpers and take the pre-edge snapshot. This runs
@@ -3882,6 +3881,22 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
 function assertImportWriteGate(input: TrackerGateInput): void {
   const report = runCommandTrackerGate(input);
   if (report.verdict === "fail") throw new CommandError(JSON.stringify({ ...report, error: "pm github gate: FAIL before write" }));
+}
+
+/** Project body replacements from the exact native update rows. */
+function githubImportBodyReplacements(mutations: readonly GithubImportMutation[]): Map<string, string> {
+  return new Map(mutations.flatMap(row =>
+    row.op === "update" && typeof row.options?.body === "string" ? [[row.id, row.options.body] as const] : []));
+}
+
+/** Use the SDK preview to exclude updates the recovery journal would adopt or skip. */
+async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImportPlanRecord): Promise<void> {
+  const report = runCommandTrackerGate({ pmRoot });
+  if (report.verdict === "pass") return;
+  const mutations = githubImportSdkMutations(record);
+  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github" });
+  const pending = preview.records.flatMap(row => row.execution === "applied" ? [record.mutations[row.index]!] : []);
+  await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(pending));
 }
 
 /** Scan the Git input with the old body masked only on the working side of an exact replacement. */
@@ -4899,7 +4914,10 @@ function reportDepLink(result: DepLinkResult | undefined): void {
   if (result.unresolved > 0) parts.push(`${result.unresolved} unresolved ref(s)`);
   console.error(`--link-deps: ${parts.join(", ")}.`);
   for (const warning of result.orderingCycleWarnings) console.error(`  ⚠ ${warning}`);
-  for (const failure of result.failures) console.error(`  ⚠ ${failure}`);
+  for (const failure of result.failures) {
+    const prefix = failure === result.snapshotWarning ? "⚠" : "✗ link failed:";
+    console.error(`  ${prefix} ${failure}`);
+  }
 }
 
 /**

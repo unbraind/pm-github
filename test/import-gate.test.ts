@@ -22,7 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { init, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument } from "@unbrained/pm-cli/sdk";
+import { init, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
@@ -388,6 +388,60 @@ test("gated import replaces the old body of an untracked Markdown mirror", async
     assert.equal(stored.expected_result, "Local acceptance");
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
+
+for (const mode of ["prepared", "prepared with public body", "step_applied"] as const) {
+  test(`gated stale-body recovery checks pending body updates (${mode})`, async () => {
+    const interruption = mode === "step_applied" ? mode : "prepared";
+    const { root, base, git } = initSyncRepo();
+    const pmRoot = path.join(root, ".agents/pm");
+    const stale = "/" + "tmp/recovery-old-body";
+    const originalBody = "Original public body";
+    const incoming = issue(44, "Updated mirror", "Public replacement");
+    try {
+      const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44",
+        body: originalBody }, { pmRoot });
+      const relative = `.agents/pm/issues/${item.id}.toon`;
+      const file = path.join(root, relative);
+      assert.equal(git(["add", ".agents/pm"]).status, 0);
+      assert.equal(git(["commit", "-m", "Original mirror"]).status, 0);
+      if (mode === "prepared") fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(originalBody, stale));
+      const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
+      const options = parseImportOptions({ gate: true, atomic: true });
+      await assert.rejects(() => runImport("acme/widgets", root, options, { ...source,
+        commitAtomic: (tracker, repo, entries) => importGithubAtomic(tracker, repo, entries, { gate: true, requireGitGate: true,
+          onTransition: ({ transition, stepId }) => {
+            if (transition === interruption && (!stepId || /^\d+-update-/.test(stepId))) {
+              throw new WorkspaceTransactionInterruptedError("fixture stops at the selected transition");
+            }
+          },
+        }),
+      }), /was interrupted/);
+      const plans = path.join(pmRoot, "transactions", "pm-github");
+      const saved = fs.readdirSync(plans);
+      assert.equal(saved.length, 1);
+      if (interruption === "step_applied") {
+        const updated = fs.readFileSync(file, "utf8");
+        assert.ok(updated.includes(incoming.body!));
+        const retained = updated.replace(incoming.body!, stale);
+        fs.writeFileSync(file, retained);
+        await assert.rejects(() => runImport("acme/widgets", root, options, source), /FAIL before write/);
+        assert.equal(fs.readFileSync(file, "utf8"), retained);
+        assert.deepEqual(fs.readdirSync(plans), saved);
+      } else {
+        if (mode === "prepared") {
+          assert.equal(git(["add", "--", relative]).status, 0);
+          await assert.rejects(() => runImport("acme/widgets", root, options, source), /FAIL before write/);
+          assert.deepEqual(fs.readdirSync(plans), saved);
+          assert.equal(git(["reset", "HEAD", "--", relative]).status, 0);
+        }
+        const recovered = await runImport("acme/widgets", root, options, source);
+        assert.equal(Reflect.get(recovered, "replayedOriginalPlan"), true);
+        assert.equal((await get(item.id, {}, { pmRoot })).item.body, incoming.body);
+        assert.deepEqual(fs.readdirSync(plans), []);
+      }
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+}
 
 test("gated import refuses the unsafe replacement body before writing", async () => {
   const { root, base, git } = initSyncRepo();

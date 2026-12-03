@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-03T06:39:07.941Z"
+updated_at: "2026-12-03T07:02:06.614Z"
 author: codex-agent
-comments[40]{created_at,author,text}:
+comments[41]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -50,13 +50,14 @@ comments[40]{created_at,author,text}:
   "2026-12-03T06:28:32.492Z",codex-sol,"Review round for PR 325: scan planned replacement bodies while retaining staged and unrelated Git checks. Keep dependency snapshot failures advisory and clarify the batch-level gate help."
   "2026-12-03T06:34:38.965Z",codex-sol,"Behavioral revert proofs in a disposable copy. PRRT_kwDOTbN4pM6--aBK: restoring the live-diff scan at both apply gates failed 4 of 4 cases. Plain, atomic and untracked legacy mirror cases refused the overwritten body. The unsafe replacement case reported the overwritten body as a second finding. PRRT_kwDOTbN4pM6--aBH: restoring the uncaught preflight metadata read failed 2 of 2 apply cases with the injected snapshot error before content committed."
   "2026-12-03T06:39:07.926Z",codex-sol,"Restored final patch passed 14 focused import-gate cases through the pinned linked-test runner in a disposable tracker and 28 dependency cases by file. Final disposable reverts reproduced 4 privacy failures and 2 snapshot failures. Staged and retained fields, unrelated items, and the incoming body remain gated. Help and README now describe checks around the import write phase. Build, test typecheck, lint, docstrings, duplication, production audit and pack dry-run passed. Watch the single pushed head on PR 325 for CI."
+  "2026-12-03T07:02:06.605Z",codex-sol,"The single pushed head failed the Node 22 job in six cases: one existing dependency-edge stderr assertion and five generated ownership inventory assertions. Restored the existing edge-failure message, kept the snapshot advisory with its cause, and regenerated the inventory anchors. Greptile thread PRRT_kwDOTbN4pM6_ApOj reproduced on that head after interrupting the native SDK before the replacement. Recovery now projects only updates that the SDK preview actually applies. Reverting to the live-only replay scan failed the prepared case. Masking every saved body update failed the already-applied case because it bypassed the pre-write refusal. The final linked Node 22 batch passed 17 of 17 and focused Node 26 passed 6 of 6. These follow-up fixes are local under the one-push limit."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
   test/import-gate.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
-tests[16]:
+tests[17]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -182,6 +183,14 @@ tests[16]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T06:34:58.750Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+  - command: PM_TEST_DEPTH=quick PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='atomic dependency linking records|ownership inventory|inventory CLI|gated stale-body recovery|gated import write routes|gated recovery retires|dependency snapshot failure|unstaged mirror body|unsafe replacement body|untracked Markdown mirror' test/coverage-edges.test.ts test/identity-inventory.test.ts test/review-round3-identity.test.ts test/import-gate.test.ts
+    scope: project
+    timeout_seconds: 600
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T06:59:31.155Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
 docs[2]{path,scope}:
