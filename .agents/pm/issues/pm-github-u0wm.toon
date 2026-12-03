@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-03T03:42:40.450Z"
+updated_at: "2026-12-03T04:13:44.759Z"
 author: codex-agent
-comments[36]{created_at,author,text}:
+comments[37]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -46,6 +46,7 @@ comments[36]{created_at,author,text}:
   "2026-12-02T07:02:09.206Z",codex-agent,"Round 6 verification passed all 14 linked Markdown and inventory cases. Independent recheck at 92644b6 reproduced both plain-tracker Git prerequisite failures in Round 7 and Round 17; the current code passed both unchanged fixtures. Exact-head status is at https://github.com/unbraind/pm-github/pull/325/checks."
   "2026-12-03T03:41:40.439Z",codex-agent,"Exact head 5673eee passed the Node 22 job and all 2,426 Node 26 tests. Its Node 26 release gate reported 99.89 percent branch coverage, with line, statement and function coverage at 100 percent. The follow-up exercises missing files, unjournaled edits and restoration after a later finalized row. It consolidates duplicated preflight routing and keeps CI thresholds unchanged. See https://github.com/unbraind/pm-github/actions/runs/46829511898/job/143282912423."
   "2026-12-03T03:42:35.191Z",codex-agent,"The corrected preflight and compensation code passed 24 named import and replay cases with focused branch instrumentation. All exercised compensation branch ranges were covered. Pinned pm test passed 10 linked rollback and inventory cases, and the isolated SDK 2026.10.23 run passed all 5 applicable rollback cases. Typecheck, build, test-source build, lint, docstrings and the generated ownership inventory passed."
+  "2026-12-03T04:13:44.739Z",codex-agent,"Exact code head ffbf25f reached the 30-minute CI watch limit with the Node 26 release gate still running. Node 22 passed all 2,429 tests, including the packed minimum-SDK consumer. CodeQL, Semgrep, and Greptile passed. Review apps that skipped or reached their quotas did not provide review evidence. Node 26 job: https://github.com/unbraind/pm-github/actions/runs/47029792686/job/143991638351. This receipt adds tracker evidence only. A subsequent head needs its own checks."
 files[5]{path,scope}:
   index.ts,project
   test/identity-inventory.test.ts,project
