@@ -165,6 +165,15 @@ test("round three: closure fences replay their own recorded steps and admit olde
     if (format !== "current") {
       const { closureHeads, ...older } = record;
       if (format === "resolution") older.resolutionHeads = closureHeads;
+      else {
+        const [saved] = older.entries;
+        const match = { ...saved!.match! };
+        // Released compact matches carried identity and type without a
+        // source closure baseline. Keep the saved SDK rows verbatim.
+        delete match.github_state;
+        delete match.github_closed_at;
+        older.entries = [{ ...saved!, match }];
+      }
       writeFileSync(join(pmRoot, "transactions/pm-github", `${record.transactionId}.json`), JSON.stringify(older));
     }
     const again = await importGithubAtomic(pmRoot, repo, [entry]);
@@ -650,6 +659,25 @@ test("gated dependency validation reports an unavailable staged edge snapshot", 
     assert.match(verified.stderr.join("\n"), /plan verified/);
     assert.equal(Reflect.get(verified.result, "dependencyValidation"), undefined);
     assert.equal(Reflect.get(verified.result, "unresolvedDependencyRefs"), 1);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  }
+});
+
+test("gated dependency previews report ambiguity in a staged edge", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  for (const title of ["First dependency owner", "Second dependency owner"]) {
+    await create({ title, type: "Issue", description: `GH issue #2: ${issue(2, "open").html_url}` }, { pmRoot });
+  }
+  const before = durableSnapshot(pmRoot);
+  for (const atomic of [false, true]) {
+    const { result, stderr } = await captureStderr(() => runImport(repo, pmRoot,
+      parseImportOptions({ atomic, gate: true, dryRun: true, linkDeps: true }),
+      { resolveToken: () => undefined, fetchIssues: async () => [{ ...issue(1, "open"), body: "Blocked by #2" }] }));
+    assert.equal(Reflect.get(result, "dependencyValidation"), "incomplete");
+    assert.equal(Reflect.get(result, "unresolvedDependencyRefs"), 1);
+    assert.match(Reflect.get(result, "dependencyLinkFailures")[0], /ambiguous_github_dependency_owner.*fixture\/project#2/);
+    assert.match(stderr.join("\n"), /dependency validation incomplete/);
+    assert.doesNotMatch(stderr.join("\n"), /plan verified/);
     assert.deepEqual(durableSnapshot(pmRoot), before);
   }
 });

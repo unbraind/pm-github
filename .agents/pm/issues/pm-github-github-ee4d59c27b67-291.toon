@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T13:03:20.045Z"
+updated_at: "2026-12-03T13:14:08.207Z"
 author: pm-github
-comments[60]{created_at,author,text}:
+comments[64]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -69,6 +69,10 @@ comments[60]{created_at,author,text}:
   "2026-12-03T13:03:11.988Z",codex-sol,"PRRT_kwDOTbN4pM6_EvQw revert proof: restoring the atomic-only snapshot condition made the ungated preview fail with the existing mirror locked by its live owner. Fixed code previews the update while the original lease remains held."
   "2026-12-03T13:03:14.083Z",codex-sol,"PRRT_kwDOTbN4pM6_EvQo revert proof: a disposable checkout with dependencies available and no dist directory failed the linked JSON CLI case with ENOENT when its build was omitted. The case passed after building in the same checkout. Replaced the immutable test command with one history-recorded pm test invocation, retaining the file, options and timeout. The updated PM-linked policy suite passed 47/47."
   "2026-12-03T13:03:16.505Z",codex-sol,"Reconciled main at 5ce48c8 and kept stale-body replacement, file-move privacy and terminal recovery checks. A history-free atomic preview retains the projection and labels mutation validation unavailable because the SDK cannot stage a restorable update. The inherited legacy recovery fixtures now remove closure heads together with finalizer rows. Build, test typecheck, docstrings, lint and ownership inventory passed. Focused verification across import-workflow-policy, import-gate and review-round3-identity passed 14/14 after reconciliation. Existing Node 26 run at d036dc0 reached the 30-minute cap, tracked separately in pm-github#333."
+  "2026-12-03T13:11:51.194Z",codex-sol,Greptile reviewed 6419e90 and identified a legacy saved-plan fence and missing staged edge diagnostics. Confirming both with real trackers before changing the shared paths. The original exact-head check is below the required confidence threshold.
+  "2026-12-03T13:14:01.342Z",codex-sol,"PRRT_kwDOTbN4pM6_KknT revert proof: reverting only withClosureEvidenceFence in a disposable copy made the compact legacy plan fail with github_import_closure_changed. The plan retained its recorded finalize rows and lacked closure heads and source closure fields, matching released storage. Fixed replay completes and applies the recorded closure. Current closure-head and older resolution-head cases still fence their recorded targets."
+  "2026-12-03T13:14:03.127Z",codex-sol,"PRRT_kwDOTbN4pM6_Kkna revert proof: reverting only staged dependency reporting in a disposable copy suppressed the ambiguity failures and returned dependencyValidation undefined. The fixed plain and atomic previews show the ambiguous owner diagnostic, one unresolved reference and incomplete validation. Both source trackers stay byte-identical across the preview."
+  "2026-12-03T13:14:04.894Z",codex-sol,"The Greptile follow-up passed 10/10 focused policy cases on the fixed source, including the two independently reverted cases. The previous pushed head passed 47/47 through the PM-linked command and 1/1 against the packed minimum SDK. Its CI tracker health, CodeQL and Semgrep passed. The pre-existing Dependabot startup failure produced no jobs or logs on either head checked and is separate from import CI."
 files[10]{path,scope}:
   import-fidelity.ts,project
   index.ts,project

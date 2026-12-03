@@ -2079,10 +2079,11 @@ async function captureGithubImportMatch(id: string, workspace: Awaited<ReturnTyp
 
 /** Recheck the closure snapshot and history generation inside the native item lock. */
 function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0], run: () => Promise<T>): Promise<T> {
-  const matches = new Map(config.entries.map(entry => [entry.match?.id, entry.match]));
-  const targets = new Set<string | undefined>(closureEvidenceTargets(config.mutations));
-  if (!targets.size) return run();
   const heads = config.closureHeads ?? config.resolutionHeads;
+  // Released plans can carry exact finalize rows without any closure baseline.
+  // Replay their original SDK mutations under the normal ownership guard.
+  if (!heads || Object.keys(heads).length === 0) return run();
+  const matches = new Map(config.entries.map(entry => [entry.match?.id, entry.match]));
   const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
   const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
   const registrations = getActiveExtensionRegistrations();
@@ -2095,16 +2096,15 @@ function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImpor
       beforeMutation: [{ name: "pm-github-closure-fence", layer: "project", run: async context => {
         const before = context.before?.metadata;
         const id = before?.id;
-        if (context.operation === "import" && targets.has(id)) {
+        if (context.operation === "import" && id && Object.hasOwn(heads, id)) {
           const match = matches.get(id);
-          const head = ownValue(heads, id!);
           // A native reopen in this transaction can retire resolution before finalize.
           // The history head distinguishes that write from an external evidence change.
           const sameClosure = ownValue(match, "github_state") === ownValue(before, "github_state") &&
             normalizeImportValue("github_closed_at", ownValue(match, "github_closed_at")) ===
             normalizeImportValue("github_closed_at", ownValue(before, "github_closed_at"));
-          if (!sameClosure || (head !== undefined && head !== await closureHistoryHead(config.pmRoot, id!, config.transactionId))) {
-            throw closureEvidenceChanged(id!);
+          if (!sameClosure || heads[id] !== await closureHistoryHead(config.pmRoot, id, config.transactionId)) {
+            throw closureEvidenceChanged(id);
           }
         }
         // Older SDKs supply the mutation document but have no actor field.
@@ -4909,9 +4909,11 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   /** Report verification only after every applicable pre-write check has passed. */
   const reportVerifiedPlan = () => {
     const warning = dependencyWarning();
-    if (warning !== undefined) console.error(`--link-deps: dependency validation unavailable — ${warning}`);
+    const failures = stagedDepLink?.failures.length ?? 0;
     if (stagedMutationWarning) console.error(`pm github gate: mutation validation unavailable — ${stagedMutationWarning}`);
-    if (opts.gate && warning === undefined && !stagedMutationWarning) console.error(
+    if (warning !== undefined) console.error(`--link-deps: dependency validation unavailable — ${warning}`);
+    else if (failures > 0) console.error(`--link-deps: dependency validation incomplete — ${failures} failure(s).`);
+    else if (opts.gate && !stagedMutationWarning) console.error(
       `pm github gate: plan verified — ${gateCompleteness!.planned} planned, ${gateCompleteness!.skipped} skipped, ` +
       `${gateIdempotency!.matched_by_provenance} matched by provenance, ${gateIdempotency!.adopted} adopted, ${gateIdempotency!.new_entries} new.`);
   };
@@ -5201,10 +5203,12 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     ...(addedComments > 0 ? { addedComments } : {}), ...fetchFields, ...depLinkResultFields(depLink), ...localIssueReferenceReceipt(referenceLinks), ...planFields, ...(gateReceipt ? { gate: gateReceipt } : {}) };
 }
 
-/** Report an unavailable edge pass or genuinely unresolved references in a preview. */
+/** Report snapshot availability, staged edge failures, and unresolved references in a preview. */
 function dependencyPreviewFields(result: DepLinkResult | undefined, warning: string | undefined): Record<string, unknown> {
   if (warning !== undefined) return { dependencyValidation: "unavailable", dependencyLinkFailures: [warning] };
-  return result ? { unresolvedDependencyRefs: result.unresolved } : {};
+  if (!result) return {};
+  return { unresolvedDependencyRefs: result.unresolved,
+    ...(result.failures.length > 0 ? { dependencyValidation: "incomplete", dependencyLinkFailures: result.failures } : {}) };
 }
 
 /**
