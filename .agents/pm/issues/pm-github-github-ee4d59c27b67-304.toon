@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#304","github_author:unbraind"
 created_at: "2026-11-28T05:30:54Z"
-updated_at: "2026-12-03T01:24:14.657Z"
+updated_at: "2026-12-03T01:51:02.135Z"
 author: pm-github
-comments[29]{created_at,author,text}:
+comments[31]{created_at,author,text}:
   "2026-11-29T15:27:07.562Z",codex-agent,"Reproduced on d3ef365. Two plans for one unlinked native item each reported created=1, with two issue POSTs and no returned number. Both registered entry points share the REST apply loop. The separate Projects attachment path is already tracked by #303."
   "2026-11-29T15:33:47.635Z",codex-agent,"Design: reserve a repository/item binding before POST and replace it atomically with the returned issue number. The export planner and apply-time ownership check consult the same binding. Preserve ambiguous attempts across restarts, report the confirmed number on local persistence failure, and permit a new attempt after a definitive refusal. An export-specific record preserves existing issue-form guarantees and supports exporting a native item to multiple repositories."
   "2026-11-29T15:39:40.031Z",codex-agent,"Behavioral revert proofs in disposable source copies: replacing exclusive publication let the competing sender create while the first was in flight. Suppressing the confirmed number changed already_bound to ambiguous on the second native plan. Clearing the pending record after a dropped response produced 2 POSTs instead of 1. Restoring generic retries yielded 5 POSTs on 503 and 6 with redirects. Omitting the public creates rows failed all four packed assertions (npm/Bun, JSON/TOON). Each mutation was isolated and restored. The fixed linked regression passed."
@@ -38,14 +38,17 @@ comments[29]{created_at,author,text}:
   "2026-12-03T01:21:17.105Z",codex-sol,"Disposable-checkout revert proofs with fixture telemetry disabled. PRRT_kwDOTbN4pM69xCG4 restoring the old inventory failed the status-PATCH routing assertion. PRRT_kwDOTbN4pM69xCG5 reverting the listed-path lstat made the dangling link pass without the required exception. PRRT_kwDOTbN4pM69xCG9 bypassing plan-time binding agreement lost the refusal in preview and apply, and limiting the leased guard to creates lost the late-conflict refusal in both plain and atomic imports. PRRT_kwDOTbN4pM69xCHD comparing with only the initial GET failed both fresh-state PATCH assertions. PRRT_kwDOTbN4pM69xCHK restoring the old README failed the ambiguity rule assertion. PRRT_kwDOTbN4pM69xCHQ adding a native provenance tag and history event before throwing passed the original assertions and failed the new byte comparison. All mutations were isolated from the PR worktree."
   "2026-12-03T01:22:28.227Z",codex-sol,"The pinned linked export test passed 40/40 including the four packed npm and Bun JSON and TOON consumers. The Node filesystem injection distinguishes a vanished entry from a dangling link; the Bun binding test exercises the dangling refusal directly. Typecheck, production and test builds, lint, docstrings, duplication and the ownership inventory check passed. Apply keeps the initial status probe and repeats the GET inside the native lease before comparing states, preserving the existing stale-target and missing-issue behavior. Coverage and release gates are assigned to CI for the pushed head."
   "2026-12-03T01:24:14.657Z",codex-sol,"The four linked neighboring test files passed 131/131. The final status and routing rerun passed 6/6, including a failed fresh read and a local status change between reads. Reverting the leased GET failed both final state-comparison cases. The focused changed-path run passed 17/17 and exercised every branch in the binding scan and leased binding check. Project-only strict health and validate passed. The tracker item is open and unclaimed. Exact PR checks will be monitored after push."
+  "2026-12-03T01:50:09.344Z",codex-sol,"Exact head 4960272 failed Node 22 in the durable recovery case for pre-journal ownership lease contention (2433 passed, 1 failed). The competing-binding check took the lease outside the native guard before it could classify the contention as a retained-plan outcome. The local Node 22 revert proof reproduced the exact changed title where the original saved title was expected. The binding check now runs inside the existing native guard under the same lease. CI https://github.com/unbraind/pm-github/actions/runs/47011481133/job/143930177308."
+  "2026-12-03T01:51:02.132Z",codex-sol,"Node 22 local verification passed the pinned durable recovery test 21/21, including the saved-plan case that failed on 4960272. Seven selected export and import binding cases also passed on Node 22, including late competing bindings in both plain and atomic apply. Typecheck, build, lint, docstrings and the regenerated ownership inventory check passed."
 files[4]{path,scope}:
   export-binding.ts,project
   index.ts,project
   test/export-creation.test.ts,project
   test/review-import-identity.test.ts,project
-tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   npm run build && node --test --test-concurrency=1 test/export-creation.test.ts,project,900,codex-sol,"2026-11-30T19:15:35.378Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=2 test/handler-failures.test.ts test/round-seventeen.test.ts test/review-import-identity.test.ts test/identity-inventory.test.ts,project,900,codex-sol,"2026-12-03T01:21:24.742Z",local_mutation,fix/fence-repeated-rest-issue-creation
+  node --test --test-concurrency=1 test/durable-recovery.test.ts,project,900,codex-sol,"2026-12-03T01:50:16.063Z",local_mutation,fix/fence-repeated-rest-issue-creation
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

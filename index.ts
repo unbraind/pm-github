@@ -2005,8 +2005,9 @@ async function withCurrentImportBindings<T>(root: string, repo: string, targets:
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
   const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id, config.pmRoot));
   try { return await commitGithubImportTransactionUnchecked({ ...config,
-    commit: input => withReservedIdRepair(targets, () => withCurrentImportBindings(config.pmRoot, config.repo, targets,
-      () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input)))),
+    // The native guard owns lease-acquisition failures and preserves the pending plan.
+    commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets,
+      () => withCurrentImportBindings(config.pmRoot, config.repo, targets, () => config.commit(input)))),
   }); }
   catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) {
