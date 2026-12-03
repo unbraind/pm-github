@@ -468,7 +468,7 @@ test("atomic relocation rejects a local edit after preflight under the native lo
   assert.equal(stored.expected_result, stale);
 }));
 
-for (const mode of ["restore", "resume", "peer edit"] as const) test(`atomic relocation compensation preserves the correct item version (${mode})`, async () => tracker(async root => {
+for (const mode of ["restore", "resume", "peer edit", "raw edit", "removed", "after finalize"] as const) test(`atomic relocation compensation preserves the correct item version (${mode})`, async () => tracker(async root => {
   const repo = "fixture/issues";
   const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: `gh:${repo}#7` }, { pmRoot: root });
   const match = (await get(item.id, {}, { pmRoot: root })).item;
@@ -477,11 +477,19 @@ for (const mode of ["restore", "resume", "peer edit"] as const) test(`atomic rel
   const next = { ...issue(repo), number: 8, html_url: `https://github.com/${repo}/issues/8` };
   const second = (await prepareGithubImport(next, repo, parseImportOptions({}), undefined, undefined, undefined, corpus))!;
   const failure = "Fixture failed after relocating the first mirror";
+  const destination = join(root, "issues", `${item.id}.toon`);
+  const failureStep = mode === "after finalize" ? /^\d+-finalize-/ : /^\d+-update-/;
   await assert.rejects(() => importGithubAtomic(root, repo, [first, second], { onTransition: async context => {
-    if (mode === "resume" && context.transition === "step_compensating") {
-      throw new WorkspaceTransactionInterruptedError("Retain the rollback");
+    if (context.transition === "step_compensating") {
+      if (mode === "resume") throw new WorkspaceTransactionInterruptedError("Retain the rollback");
+      if (mode === "removed") rmSync(destination);
+      if (mode === "raw edit") {
+        const { document } = await readLocatedItem({ id: item.id, type: "Issue", itemPath: destination, item_format: "toon" });
+        document.metadata.title = "Offline edit after the move";
+        writeFileSync(destination, serializeItemDocument(document, { format: "toon" }));
+      }
     }
-    if (context.transition === "step_recorded" && /^\d+-update-/.test(context.stepId ?? "")) {
+    if (context.transition === "step_recorded" && failureStep.test(context.stepId ?? "")) {
       assert.equal((await get(item.id, {}, { pmRoot: root })).item.type, "Issue");
       if (mode === "peer edit") await mutateItem({
         pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update",
@@ -502,11 +510,16 @@ for (const mode of ["restore", "resume", "peer edit"] as const) test(`atomic rel
       if (context.transition === "compensated") throw new WorkspaceTransactionInterruptedError("Pause after rollback");
     } }), /Pause after rollback/);
   }
+  if (mode === "removed") {
+    assert.ok(!snapshot(root)[`issues/${item.id}.toon`]);
+    assert.ok(!snapshot(root)[`tasks/${item.id}.toon`]);
+    return;
+  }
   const stored = (await get(item.id, {}, { pmRoot: root })).item;
   const history = await readHistorySnapshot(getHistoryPath(root, item.id), item.id);
-  if (mode === "peer edit") {
+  if (mode === "peer edit" || mode === "raw edit") {
     assert.equal(stored.type, "Issue");
-    assert.equal(stored.title, "Local edit after the move");
+    assert.equal(stored.title, mode === "peer edit" ? "Local edit after the move" : "Offline edit after the move");
     assert.equal(history.entries.at(-1)?.op, "update");
   } else {
     assert.equal(stored.type, "Task");

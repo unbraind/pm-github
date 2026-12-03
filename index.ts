@@ -2026,8 +2026,8 @@ async function commitGithubImportTransaction(config: Parameters<typeof commitGit
     opts: { ...config.opts, onTransition: async context => {
       compensation = undefined;
       await config.opts.onTransition?.(context);
-      if (context.transition === "step_compensating" && context.stepId) {
-        compensation = await readGithubImportMoveCompensation(config, context.stepId);
+      if (context.transition === "step_compensating") {
+        compensation = await readGithubImportMoveCompensation(config, String(context.stepId));
       }
     } },
     commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input))),
@@ -3311,7 +3311,7 @@ function phraseToKind(raw: string): { kind: DepRefKind; phrase: string } {
  * position. There is no nested quantifier or look-ahead over unbounded input,
  * so the parser cannot backtrack catastrophically on adversarial bodies.
  */
-export function parseDependencyReferences(body: string, sourceRepo: string): ParsedDepRef[] {
+export function parseDependencyReferences(body: string | null, sourceRepo: string): ParsedDepRef[] {
   if (!body) return [];
   const text = stripCodeSpans(body);
   const repoLc = sourceRepo.toLowerCase();
@@ -3393,7 +3393,7 @@ export function planDependencyLinks(
     // have nowhere to attach; leave them for a later re-run rather than count
     // them as unresolved targets.
     if (!sourceId) continue;
-    for (const ref of parseDependencyReferences(issue.body ?? "", repoLc)) {
+    for (const ref of parseDependencyReferences(issue.body, repoLc)) {
       const targetKey = `${ref.repo}#${ref.number}`;
       if (targetKey === sourceKey) continue; // self-reference by provenance
       const targetId = provenance.get(targetKey);
@@ -3415,7 +3415,7 @@ export function planDependencyLinks(
 export function countDependencyRefCandidates(repo: string, issues: readonly GhIssue[]): number {
   const repoLc = repo.toLowerCase();
   let n = 0;
-  for (const issue of issues) n += parseDependencyReferences(issue.body ?? "", repoLc).length;
+  for (const issue of issues) n += parseDependencyReferences(issue.body, repoLc).length;
   return n;
 }
 
@@ -3918,11 +3918,10 @@ async function readGithubImportMoveCompensation(
 ): Promise<GithubImportMoveCompensation | undefined> {
   const { pmRoot, transactionId, mutations } = config;
   const row = mutations[Number(stepId.split("-", 1)[0]) - 1];
-  if (row?.op !== "update" || typeof row.options?.type !== "string") return;
+  if (row?.op !== "update") return;
   const { id } = row;
   const journal = JSON.parse(await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")) as SdkTransactionJournal;
-  const targetUpdatedAt = ownValue(journal.compensationData, stepId)?.target_updated_at;
-  if (typeof targetUpdatedAt !== "string") return;
+  const targetUpdatedAt = String(ownValue(journal.compensationData, stepId)?.target_updated_at);
   const { settings, types } = await readGithubWorkspace(pmRoot);
   const located = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
   if (!located) return;
@@ -3930,15 +3929,18 @@ async function readGithubImportMoveCompensation(
   const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, located.id), located.id);
   if (history.entries.at(-1)?.after_hash !== sdkHashDocument(document)) return;
   const transactionMarker = `bulk-item-transaction ${transactionId} `;
-  const applyMarker = `${transactionMarker}${stepId} apply`;
-  for (let index = history.entries.length - 1; index >= 0; index--) {
-    const entry = history.entries[index]!;
-    if (entry.message === applyMarker || entry.message?.startsWith(`${applyMarker} | `)) {
-      return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
-        historyBytes: Buffer.byteLength(history.raw!) } };
-    }
-    if (entry.op !== "restore" || !entry.message?.startsWith(transactionMarker) || !entry.message.endsWith(" compensate")) return;
-  }
+  const undoSuffix = " compensate";
+  const lastForward = [...history.entries].reverse().find(entry => {
+    const message = String(entry.message);
+    return !isDeepStrictEqual(
+      [entry.op, message.slice(0, transactionMarker.length), message.slice(-undoSuffix.length)],
+      ["restore", transactionMarker, undoSuffix],
+    );
+  });
+  const [marker] = String(lastForward?.message).split(" | ", 1);
+  if (marker !== `${transactionMarker}${stepId} apply`) return;
+  return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
+    historyBytes: Buffer.byteLength(history.raw!) } };
 }
 
 /** Creation uses a new document or leaves an existing upsert target untouched. */
@@ -3962,8 +3964,7 @@ function guardGithubImportFileMove(
     assertGithubImportOwner(before, target, peers);
     const revision = githubImportMoveRevision(pmRoot, id, before);
     const compensation = activeCompensation?.();
-    if (compensation?.id === id && after.updated_at === compensation.targetUpdatedAt &&
-        isDeepStrictEqual(compensation.revision, revision)) return;
+    if (isDeepStrictEqual(compensation, { id, targetUpdatedAt: after.updated_at, revision })) return;
     const approved = proof.moves.get(id);
     if (!approved || approved.destination !== destination || !fs.existsSync(approved.source) ||
         !isDeepStrictEqual(approved.revision, revision)) {
@@ -4001,15 +4002,18 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
     const synced = extractSyncedCommentIds(stored);
     if (entry.comments.some(comment => !synced.has(comment.id))) ids.add(id);
   }
-  if (dependencyIssues?.some(issue => parseDependencyReferences(issue.body ?? "", repo).length > 0)) {
-    const repositories = [repo, ...dependencyIssues.flatMap(issue => parseDependencyReferences(issue.body ?? "", repo).map(ref => ref.repo))];
-    const ambiguous = new Map<string, string[]>();
-    const provenance = buildProvenanceIndexFromMetadata(await sdkListAllItemMetadata(pmRoot), ambiguous, repositories);
-    for (const [number, id] of itemIds) {
-      const key = `${repo.toLowerCase()}#${number}`;
-      if (!ambiguous.has(key)) provenance.set(key, id);
+  if (dependencyIssues) {
+    const references = dependencyIssues.flatMap(issue => parseDependencyReferences(issue.body, repo));
+    if (references.length) {
+      const repositories = [repo, ...references.map(ref => ref.repo)];
+      const ambiguous = new Map<string, string[]>();
+      const provenance = buildProvenanceIndexFromMetadata(await sdkListAllItemMetadata(pmRoot), ambiguous, repositories);
+      for (const [number, id] of itemIds) {
+        const key = `${repo.toLowerCase()}#${number}`;
+        if (!ambiguous.has(key)) provenance.set(key, id);
+      }
+      for (const edge of planDependencyLinks(repo, dependencyIssues, provenance).edges) ids.add(edge.sourceId);
     }
-    for (const edge of planDependencyLinks(repo, dependencyIssues, provenance).edges) ids.add(edge.sourceId);
   }
   return [...ids].map(id => ({ op: "update", id, options: {} }));
 }
@@ -4018,7 +4022,7 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
 async function preflightGithubImportFileMoves(
   workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
   mutations: readonly GithubImportMutation[],
-  sideData?: GithubImportMoveSideData,
+  sideData: GithubImportMoveSideData,
 ): Promise<GithubImportMoveProof> {
   const { pmRoot, settings, types } = workspace;
   const typeNames = new Map(Object.entries(types.alias_to_type));
@@ -4031,13 +4035,10 @@ async function preflightGithubImportFileMoves(
   const moves = new Map<string, GithubImportFileMove>();
   const sources = new Map<string, { id: string; file: string; type: unknown; native: PmItem; retained: Record<string, unknown> } | null>();
   const plannedItems: { itemId: string; fields: Record<string, unknown> }[] = [];
-  const rows = sideData ? [...mutations, ...await githubImportSideFileWrites(pmRoot, sideData)] : mutations;
+  const rows = [...mutations, ...await githubImportSideFileWrites(pmRoot, sideData)];
   for (const row of rows) {
     if (!writesGithubImportItemFile(row)) continue;
     const requestedType = row.op === "update" && typeof row.options?.type === "string" ? row.options.type : undefined;
-    if (requestedType !== undefined && !destination(row.id, requestedType)) {
-      throw new CommandError(`The destination type for GitHub import item ${row.id} is not registered.`, EXIT_CODE.USAGE);
-    }
     let source = sources.get(row.id);
     if (source === undefined) {
       const current = await sdkLocateItem(pmRoot, row.id, settings.id_prefix, settings.item_format, types.type_to_folder);
@@ -4048,15 +4049,17 @@ async function preflightGithubImportFileMoves(
       } else source = null;
       sources.set(row.id, source);
     }
-    if (!source) continue;
-    const type = requestedType ?? source.type;
-    const target = destination(source.id, type);
+    if (!source && requestedType === undefined) continue;
+    const type = requestedType ?? source!.type;
+    const target = destination(source?.id ?? row.id, type);
     if (!target) throw new CommandError(`The destination type for GitHub import item ${row.id} is not registered.`, EXIT_CODE.USAGE);
+    if (!source) continue;
     const fields = { ...source.retained };
     if (row.op === "update") {
       for (const field of githubImportMoveUpdateFields) if (ownValue(row.options, field) !== undefined) delete fields[field];
     } else if (row.op === "finalize") {
-      for (const field of [...Object.keys(row.set ?? {}), ...(row.unset ?? [])]) delete fields[field];
+      for (const field of Object.keys({ ...row.set })) delete fields[field];
+      for (const field of new Set(row.unset)) delete fields[field];
     }
     if (source.file !== target) {
       if (!moves.has(row.id)) moves.set(row.id, { source: source.file, destination: target, revision: githubImportMoveRevision(pmRoot, source.id, source.native) });
