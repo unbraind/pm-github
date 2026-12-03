@@ -14,6 +14,7 @@ import { testTime } from "./support/time.ts";
 // at run time, so no tracked blob holds a complete credential or host path.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -307,6 +308,139 @@ test("gated import replaces a committed stale mirror body with clean source", as
     assert.equal(stored.item.body, incoming.body);
     assert.equal(stored.item.expected_result, stale, "local acceptance fields remain locally owned");
     assert.ok(fs.readFileSync(historyFile, "utf8").startsWith(oldHistory));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+for (const atomic of [false, true]) test(`gated import replaces an unstaged mirror body (atomic=${atomic})`, async () => {
+  const { root, base, git } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const stale = "/" + "tmp/unstaged-old-body";
+  const incoming = issue(44, "Updated mirror", "Public replacement");
+  try {
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44",
+      body: "Original public body", expectedResult: "Local acceptance" }, { pmRoot });
+    const { item: other } = await createImportMirror({ title: "Other mirror", type: "Issue", tags: "gh:acme/widgets#45",
+      body: "Other public body" }, { pmRoot });
+    const relative = `.agents/pm/issues/${item.id}.toon`;
+    const otherFile = path.join(pmRoot, "issues", `${other.id}.toon`);
+    const otherOriginal = fs.readFileSync(otherFile, "utf8");
+    const file = path.join(root, relative);
+    const original = fs.readFileSync(file, "utf8");
+    assert.equal(git(["add", ".agents/pm"]).status, 0);
+    assert.equal(git(["commit", "-m", "Original mirror"]).status, 0);
+    const dirty = original.replace("Original public body", stale);
+    assert.notEqual(dirty, original);
+    fs.writeFileSync(file, dirty);
+    const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
+    const options = { atomic, gate: true };
+    const preview = await runImport("acme/widgets", root, parseImportOptions({ ...options, dryRun: true }), source);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+    assert.equal(fs.readFileSync(file, "utf8"), dirty);
+
+    const blocked = async (field: string, id = item.id) => {
+      const bytes = fs.readFileSync(file, "utf8");
+      await assert.rejects(() => runImport("acme/widgets", root, parseImportOptions(options), source), (error: unknown) => {
+        assert.ok(error instanceof CommandError);
+        const report = JSON.parse(error.message) as { findings: { field: string; item_id: string }[] };
+        assert.ok(report.findings.some(finding => finding.field === field && finding.item_id === id));
+        return true;
+      });
+      assert.equal(fs.readFileSync(file, "utf8"), bytes);
+    };
+    fs.writeFileSync(file, dirty.replace("Local acceptance", stale));
+    await blocked("expected_result");
+    fs.writeFileSync(file, dirty);
+    assert.equal(git(["add", relative]).status, 0);
+    await blocked("body");
+    assert.equal(git(["reset", "HEAD", "--", relative]).status, 0);
+    fs.writeFileSync(otherFile, otherOriginal.replace("Other public body", stale));
+    await blocked("body", other.id);
+    fs.writeFileSync(otherFile, otherOriginal);
+
+    const applied = await runImport("acme/widgets", root, parseImportOptions(options), source);
+    assert.equal(Reflect.get(applied, "updated"), 1);
+    assert.equal(Reflect.get(applied, "gate").verdict, "pass");
+    assert.equal((await get(item.id, {}, { pmRoot })).item.body, incoming.body);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("gated import replaces the old body of an untracked Markdown mirror", async () => {
+  const { root, base } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const stale = "/" + "tmp/untracked-legacy-body";
+  const incoming = issue(44, "Updated mirror", "Public replacement");
+  try {
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Task", tags: "gh:acme/widgets#44",
+      body: "Old text", expectedResult: "Local acceptance" }, { pmRoot });
+    const toon = path.join(pmRoot, "tasks", `${item.id}.toon`);
+    const markdown = path.join(pmRoot, "tasks", `${item.id}.md`);
+    await storeLegacyMarkdownTask(item.id, toon, markdown);
+    const original = fs.readFileSync(markdown, "utf8");
+    const dirty = original.replace(/^\{/m, "{ ").replace("Old text", `Old text\n${stale}`);
+    const options = parseImportOptions({ gate: true, atomic: true, type: "Task" });
+    const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
+    fs.writeFileSync(markdown, dirty);
+    const result = await runImport("acme/widgets", root, options, source);
+    assert.equal(Reflect.get(result, "updated"), 1);
+    assert.equal(Reflect.get(result, "gate").verdict, "pass");
+    const { item: stored } = await get(item.id, {}, { pmRoot });
+    assert.equal(stored.body, incoming.body);
+    assert.equal(stored.expected_result, "Local acceptance");
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("gated import refuses the unsafe replacement body before writing", async () => {
+  const { root, base, git } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const stale = "/" + "tmp/unstaged-old-body";
+  const incoming = issue(44, "Updated mirror", "/" + "tmp/unsafe-replacement");
+  try {
+    const { item } = await createImportMirror({ title: "Previous mirror", type: "Issue", tags: "gh:acme/widgets#44",
+      body: "Original public body" }, { pmRoot });
+    assert.equal(git(["add", ".agents/pm"]).status, 0);
+    assert.equal(git(["commit", "-m", "Original mirror"]).status, 0);
+    const file = path.join(pmRoot, "issues", `${item.id}.toon`);
+    const dirty = fs.readFileSync(file, "utf8").replace("Original public body", stale);
+    fs.writeFileSync(file, dirty);
+    const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
+    const expectedHash = createHash("sha256").update(incoming.body!).digest("hex");
+    await assert.rejects(() => runImport("acme/widgets", root, parseImportOptions({ gate: true }), source), (error: unknown) => {
+      assert.ok(error instanceof CommandError);
+      const report = JSON.parse(error.message) as { findings: { field: string; item_id: string; hash: string }[] };
+      assert.deepEqual(report.findings.map(({ field, item_id, hash }) => ({ field, item_id, hash })),
+        [{ field: "body", item_id: item.id, hash: expectedHash }]);
+      return true;
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), dirty);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+for (const atomic of [false, true]) test(`dependency snapshot failure leaves gated content import intact (atomic=${atomic})`, async () => {
+  const { root, base } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const repo = "acme/widgets";
+  const issues = [issue(44, "Current source", "Depends on #45"), issue(45, "Peer", "Clean peer")];
+  const options = { atomic, gate: true, linkDeps: true };
+  const failure = "fixture dependency snapshot unavailable";
+  let reads = 0;
+  try {
+    const dependencies = { resolveToken: () => undefined, fetchIssues: async () => issues, fetchIssueTimeline: async () => [],
+      listItemMetadata: async () => { reads++; throw new Error(failure); },
+      applyDependencyLink: () => { assert.fail("no edge write may follow failed relocation preflight"); } };
+    const result = await runImport(repo, root, parseImportOptions(options), dependencies);
+    assert.equal(reads, 1);
+    assert.equal(Reflect.get(result, "imported"), 2);
+    assert.equal(Reflect.get(result, "linkedDependencies"), 0);
+    assert.deepEqual(Reflect.get(result, "dependencyLinkFailures"), [`dependency linking skipped: ${failure}`]);
+    assert.equal(Reflect.get(result, "gate").verdict, "pass");
+    const { id_prefix: prefix } = await readSettings(pmRoot);
+    const { item } = await get(deriveAtomicItemId(repo, 44, prefix, normalizeItemId), {}, { pmRoot });
+    assert.equal(item.body, issues[0]!.body);
+    assert.ok(!item.dependencies?.length);
+    const preview = await runImport(repo, root, parseImportOptions({ ...options, dryRun: true }), dependencies);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 0);
+    assert.deepEqual(Reflect.get(preview, "dependencyLinkFailures"), [`dependency linking skipped: ${failure}`]);
+    assert.equal(reads, 2);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
