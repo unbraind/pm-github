@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T22:54:54.171Z"
+updated_at: "2026-12-03T23:06:38.759Z"
 author: pm-github
-comments[94]{created_at,author,text}:
+comments[95]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -103,7 +103,9 @@ comments[94]{created_at,author,text}:
   "2026-12-03T22:52:21.924Z",codex-sol,"PRRT_kwDOTbN4pM6_Z4YA: reverting the deferred diagnostic caused the pending-annotation dependency test to fail because stderr omitted the deferral and printed plan verified. The fixed path still applies the annotation and edge in order. PRRT_kwDOTbN4pM6_Z4YF: changing both source-create authors to fixture-wrong-actor failed the literal actor assertion. With the actor mutation still in place, reverting the assertion to equality between observations made the test pass."
   "2026-12-03T22:52:26.262Z",codex-sol,"PRRT_kwDOTbN4pM6_Z4X0: replaced the standalone refresh test registration through pm test so it builds before running. In an archive checkout without dist, the registered-command case failed with ENOENT on dist when run without the build. After npm run build, the same case passed."
   "2026-12-03T22:54:50.886Z",codex-sol,"Node 26.13 passed both pinned PM-linked commands individually: npm run build followed by node --test --test-concurrency=1 for test/import-workflow-policy.test.ts and test/refresh.test.ts. The standalone refresh run passed 59 tests. Typecheck, test typecheck, docstrings, lint, duplication, production audit and strict health with isolated global PM settings passed. The preceding push had all three Node 26 coverage shards and test (26) green. The forthcoming push will be checked against its exact head."
-files[15]{path,scope}:
+  "2026-12-03T23:06:34.594Z",codex-sol,"CI for 119c5a8 failed four shard 3 assertions because the index.ts edits shifted the generated ownership inventory anchors. The old inventory reproduced the failure with node scripts/identity-inventory.ts --check. Regenerated the inventory, verified its derived anchors, and ran node --test --test-concurrency=1 test/identity-inventory.test.ts directly and through pinned pm test. All five tests passed in both runs."
+files[16]{path,scope}:
+  docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project
   index.ts,project
   refresh.ts,project
@@ -119,7 +121,7 @@ files[15]{path,scope}:
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[8]:
+tests[9]:
   - command: node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts
     scope: project
     provenance:
@@ -183,6 +185,13 @@ tests[8]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T22:49:53.040Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: node --test --test-concurrency=1 test/identity-inventory.test.ts
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T23:06:23.411Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:
