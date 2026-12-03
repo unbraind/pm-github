@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-02T06:56:15.824Z"
+updated_at: "2026-12-03T04:39:02.308Z"
 author: pm-github
-comments[41]{created_at,author,text}:
+comments[42]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -50,6 +50,7 @@ comments[41]{created_at,author,text}:
   "2026-12-02T06:02:01.171Z",pi-glm,"The second exact-head attempt failed only the ownership inventory cases in the Node 22 lane: the minimum-SDK and coverage fixes shifted index.ts source lines after the post-merge inventory regeneration, leaving stale anchors. The inventory was regenerated from the current sources and test/identity-inventory.test.ts passes all five cases, including the stale-anchor refusal."
   "2026-12-02T06:56:12.851Z",codex-sol,"Continuation verified all ten outstanding review threads and the prior behavioral revert receipts. The ordinary skip first landed in 63177fb and its gated diagnostic in 2f09751. The pinned SDK normalizes primitive guard failures, and the 6e7c37e plain finalization regression confirms the typed refusal for both open and link-only issues. The b8acafd annotation clarification keeps the one-attempt retry contract. The closure fence, dependency and audit diagnostics, all-skipped plan parity, and ordered journal recovery landed in 1d5c872. The SDK-floor and fence-index fixes landed in 3266e2a, and a151728 corrected the generated ownership anchors. Builds and the five named ownership inventory tests passed locally. The production audit found zero vulnerabilities."
   "2026-12-02T06:56:15.823Z",codex-sol,"Exact-head CI at a151728 passed Node 22, CodeQL, Semgrep, and all 2,443 Node 26 tests. The Node 26 job hit its 30-minute cap while c8 was merging receipts, before the coverage result or Bun smoke. Job: https://github.com/unbraind/pm-github/actions/runs/46821539561/job/143256311638. The runner ceiling is already tracked in pm-github-ltrt and its workflow and coverage runner are outside this review round. Follow the next exact-head check at https://github.com/unbraind/pm-github/pull/326/checks. Item remains open and unclaimed."
+  "2026-12-03T04:39:02.307Z",codex-sol,"Exact-head CI at f7d2fc0 completed within the watch window. Node 22 passed. Node 26 passed 2,443 tests with zero failures or skips, certified exact 100/100/100/100 coverage across 38 authored modules, passed the quick release gate and Bun smoke, and reported zero production audit findings. CodeQL and Semgrep passed. CI: https://github.com/unbraind/pm-github/actions/runs/46828720534. Main subsequently advanced by release metadata only, so the review branch is taking that base update and will receive a new exact-head run."
 files[7]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
