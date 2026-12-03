@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T18:16:36.624Z"
+updated_at: "2026-12-03T20:04:44.117Z"
 author: pm-github
-comments[76]{created_at,author,text}:
+comments[80]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -85,13 +85,19 @@ comments[76]{created_at,author,text}:
   "2026-12-03T18:10:57.716Z",codex-sol,"PRRT_kwDOTbN4pM6_N6uI revert proof. Removing only the source root from relocation preflight caused the real pending Markdown-to-TOON recovery regression to exit 1 during staged replay on reviewed retained content. The fixed path converts the file and retires the plan. Without the matching hash, refresh refuses before a request or write. Audited read-time admission and live replay, which use their native root, and both staged import projections, which already forward the source root."
   "2026-12-03T18:11:05.354Z",codex-sol,PRRT_kwDOTbN4pM6_N6uP revert proof. Restoring only the live snapshot workspace in dry-run refresh caused the regression to exit 1 with the fixture writer holding the item lock. The fixed test previews the unchanged item through both modes with the lease still held and verifies identical source bytes. Staged mutation validation can still take a lease in the disposable tracker.
   "2026-12-03T18:16:33.557Z",codex-sol,"Named Node 26 tests passed through the pinned PM runner: 188 passed across test/import-workflow-policy.test.ts, test/refresh.test.ts, test/review-round3-identity.test.ts, and test/round-seven.test.ts, with zero failures or skips. Build, test typecheck, docstrings, lint, duplication and strict PM health with isolated global settings passed. The previous three shard receipts confirm exactly the three listed branch gaps. The shared local object store has four old commits outside this branch ancestry flagged by the privacy audit. CI will check the pushed head in its own checkout."
-files[13]{path,scope}:
+  "2026-12-03T19:45:39.026Z",codex-sol,"CodeRabbit round on 9cc9380: seven threads read. Start with one error classifier across staged and live import and refresh, preserve SDK compensation members, then fix journal restore attribution and the four review follow-ups. Existing exact-head CI is green."
+  "2026-12-03T19:52:49.242Z",codex-sol,"Classifier replaces catch decisions in atomic journal commit and committed annotation cleanup, staged tracker and refresh replay, citation writes and ambiguity planning, selected issue and optional comment fetch, annotation reads/appends and file-move admission, dependency edge apply, initial and advisory snapshots, ordinary item mutation and finalization, and staged/live plain item skip handling. Audit, guard, compensation and privacy refusals stop the import. Known operation-specific retry codes can skip. Unknown failures propagate. Live workflow dependency policy denials with a written audit retain their per-edge receipt; audit-write failures propagate."
+  "2026-12-03T20:00:37.462Z",codex-sol,"Behavioral reverts in a disposable package copy, one mutation at a time: PRRT_kwDOTbN4pM6_Vn6I extracting the first aggregate member dropped the incomplete-compensation warning; the classifier precedence mutant also failed its compensation case. PRRT_kwDOTbN4pM6_Vn6O dropping exact message attribution refused the closure on PM CLI 2026.11.22 staged replay. PRRT_kwDOTbN4pM6_Vn6W swallowing the live annotation error produced a missing-rejection failure. PRRT_kwDOTbN4pM6_Vn6h removing assignment intent collapsed two of three source receipts. PRRT_kwDOTbN4pM6_Vn6l moving the dependency check back before the pending comment made its guard deny apply. PRRT_kwDOTbN4pM6_Vn6q skipping annotations on unchanged atomic repeats lost the single expected append. PRRT_kwDOTbN4pM6_Vn51 running the historical registration in a clean package copy failed with ENOENT on dist. All mutated source copies were restored."
+  "2026-12-03T20:04:40.918Z",codex-sol,"Node 26.13 verification: corrected PM-linked command passed 194 tests across import workflow policy, refresh, third-round identity and round seven. The five selected import-gate/link-deps fixtures and both unknown-error probes passed. The permission, unsupported-type and inventory witnesses passed on targeted reruns. The packed consumer passed against the declared SDK floor 2026.10.23. The staged and live compensation restore regression passed on the finalization floor 2026.11.22. Typecheck, test typecheck, docstrings, lint, duplication and production audit passed. Additional catch decisions use the classifier for missing recovery files and directories, exclusive plan publication, item-owner conflict cleanup, optional settings, and staged schema path reads. CI for the pushed commit is tracked at the existing PR checks page."
+files[15]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
   refresh.ts,project
   test/coverage-remainder.test.ts,project
   test/import-fidelity.test.ts,project
+  test/import-gate.test.ts,project
   test/import-workflow-policy.test.ts,project
+  test/link-deps.test.ts,project
   test/refresh.test.ts,project
   test/review-round3-identity.test.ts,project
   test/round-seven.test.ts,project
@@ -157,12 +163,12 @@ tests[8]:
       created_at: "2026-12-03T13:41:09.633Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
-  - command: node --test --test-concurrency=2 test/import-workflow-policy.test.ts test/refresh.test.ts test/review-round3-identity.test.ts test/round-seven.test.ts
+  - command: npm run build && node --test --test-concurrency=2 test/import-workflow-policy.test.ts test/refresh.test.ts test/review-round3-identity.test.ts test/round-seven.test.ts
     scope: project
     timeout_seconds: 900
     provenance:
       author: codex-sol
-      created_at: "2026-12-03T18:07:40.510Z"
+      created_at: "2026-12-03T19:53:43.540Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:

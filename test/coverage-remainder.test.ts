@@ -159,11 +159,15 @@ test("atomic import falls back when settings are unreadable and reports interrup
       syncAnnotations: false,
     };
     const committed = await importGithubAtomic(root, "acme/widgets", [entry], {
-      readSettings: async () => { throw new Error("settings unreadable"); },
+      readSettings: async () => { throw Object.assign(new Error("settings unreadable"), { code: "EACCES" }); },
       normalizeItemId: (value) => value,
       commitItemMutations: async () => ({ status: "committed", recovered: false, transactionId: "tx", results: {} }),
     });
     assert.equal(committed.recovered, false);
+    const settingsFault = new Error("Unexpected settings failure");
+    await assert.rejects(importGithubAtomic(root, "acme/widgets", [entry], {
+      readSettings: async () => { throw settingsFault; },
+    }), error => error === settingsFault);
     const interrupted = new Error("stopped");
     interrupted.name = "WorkspaceTransactionInterruptedError";
     await assert.rejects(
@@ -219,9 +223,9 @@ test("export apply records a non-Error failure and an update missing its number"
   assert.match(stderr.join("\n"), /missing its GitHub issue number/);
 });
 
-test("dependency linking reports a non-Error snapshot failure and a detector failure", async () => {
+test("dependency linking reports an unavailable snapshot and a detector failure", async () => {
   const skipped = await linkImportedDependencies("acme/widgets", [issue({ body: "Blocked by #2" })], "unused", {
-    listItemMetadata: async () => { throw "metadata down"; },
+    listItemMetadata: async () => { throw Object.assign(new Error("metadata down"), { code: "EIO" }); },
   });
   assert.match(skipped.failures[0] ?? "", /metadata down/);
   const advised = await linkImportedDependencies("acme/widgets", [issue({ number: 1, body: "Blocked by #2" })], "unused", {
@@ -230,11 +234,42 @@ test("dependency linking reports a non-Error snapshot failure and a detector fai
       { id: "pm-2", github_repo: "acme/widgets", github_number: 2, tags: ["gh:acme/widgets#2"], status: "open" },
     ],
     applyDependencyLink: () => ({ ok: true, stderr: "" }),
-    collectOrderingCycleWarnings: () => { throw "detector down"; },
+    collectOrderingCycleWarnings: () => { throw Object.assign(new Error("detector down"), { code: "EIO" }); },
   });
   assert.deepEqual(advised.failures, ["ordering-cycle advisory skipped: detector down"]);
   assert.deepEqual(advised.orderingCycleWarnings, []);
   assert.equal(advised.linked, 1);
+});
+
+test("optional comment and dependency phases propagate unexpected errors", async () => {
+  const root = gitTracker("pm-github-classifier-");
+  try {
+    const source = issue({ body: "Blocked by #2", comments: 1 });
+    const incoming = [source, issue({ number: 2, html_url: "https://github.com/acme/widgets/issues/2" })];
+    const fetch = { resolveToken: () => undefined, fetchIssues: async () => incoming };
+    const fault = new Error("Unexpected collaborator failure");
+    const fail = async () => { throw fault; };
+    const sameFault = (error: unknown) => error === fault;
+    await assert.rejects(runImport("acme/widgets", root, opts({ "with-comments": true }), {
+      ...fetch, fetchIssueComments: fail,
+    }), sameFault);
+    await assert.rejects(runImport("acme/widgets", root, opts({ gate: true, "link-deps": true }), {
+      ...fetch, listItemMetadata: fail,
+    }), sameFault);
+    await assert.rejects(linkImportedDependencies("acme/widgets", incoming, root, { listItemMetadata: fail }), sameFault);
+
+    const metadata = incoming.map(({ number }) => ({ id: `pm-${number}`, github_repo: "acme/widgets", github_number: number, tags: [] }));
+    await assert.rejects(linkImportedDependencies("acme/widgets", incoming, root, {
+      listItemMetadata: async () => metadata,
+      applyDependencyLink: () => ({ ok: true, stderr: "" }),
+      collectOrderingCycleWarnings: () => { throw fault; },
+    }), sameFault);
+
+    const privacyRefusal = Object.assign(new Error("Fixture privacy refusal"), { code: "github_import_preflight_failed" });
+    await assert.rejects(runImport("acme/widgets", root, opts({}), {
+      ...fetch, fetchIssues: async () => { throw privacyRefusal; },
+    }), error => error === privacyRefusal);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test("ungated import skips a blank title, reports comment-fetch failure, and previews link-deps", async () => {
@@ -245,7 +280,7 @@ test("ungated import skips a blank title, reports comment-fetch failure, and pre
       resolveToken: () => "tok",
       readItems: () => [],
       fetchIssues: async () => [issue({ title: "   ", number: 1 }), issue({ number: 2, body: "Blocked by #9" })],
-      fetchIssueComments: async () => { throw "comments down"; },
+      fetchIssueComments: async () => { throw Object.assign(new Error("comments down"), { code: "ECONNRESET" }); },
     }));
     assert.ok("dryRun" in result);
     assert.equal(result.dryRun, true);
@@ -753,7 +788,7 @@ test("gated comment failures stop before mutation and recovered receipts permit 
   const tracker = path.join(root, ".agents/pm");
   try {
     await assert.rejects(runImport("acme/widgets", tracker, opts({ gate: true, atomic: true, "with-comments": true }), {
-      resolveToken: () => undefined, fetchIssues: async () => [issue()], fetchIssueComments: async () => { throw new Error("comments unavailable"); },
+      resolveToken: () => undefined, fetchIssues: async () => [issue()], fetchIssueComments: async () => { throw Object.assign(new Error("comments unavailable"), { code: "ECONNRESET" }); },
     }), /comments for issue #7 could not be read/);
     assert.deepEqual(fs.readdirSync(path.join(tracker, "issues")).filter(name => name.endsWith(".toon")), []);
     const recovered = await captureStderr(() => runImport("acme/widgets", tracker, opts({ atomic: true }), {

@@ -42,7 +42,7 @@ import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
   type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
-import { isGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
+import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
 import { planGithubLabelMigration, readLabelMigrationJson, type GithubLabelMigrationInput } from "./labels.ts";
 import { captureGithubDiscussion, refuseDiscussion } from "./discussions.ts";
@@ -69,7 +69,7 @@ import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
 
 import {
-  PmClient, PmCliError, createPmCliExpectedError,
+  PmClient, PmCliError, createPmCliExpectedError, isPmCliExpectedError,
   comments as pmCommentsFn,
   commitItemMutations as sdkCommitItemMutations,
   isExternalDependencyReference,
@@ -849,8 +849,8 @@ export const EXIT_CODE = {
 export class CommandError extends Error {
   /** Numeric exit code the runtime propagates to the shell (one of {@link EXIT_CODE}). */
   exitCode: number;
-  constructor(message: string, exitCode: number = EXIT_CODE.GENERIC_FAILURE) {
-    super(message);
+  constructor(message: string, exitCode: number = EXIT_CODE.GENERIC_FAILURE, cause?: unknown) {
+    super(message, { cause });
     this.name = "CommandError";
     this.exitCode = exitCode;
   }
@@ -1816,7 +1816,7 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const unfinished: UnfinishedGithubImport[] = [];
   const journalNames = await fs.promises.readdir(sdkJournalDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw new CommandError("Refresh cannot inspect GitHub transaction journals.");
   });
   for (const name of journalNames) {
@@ -1840,7 +1840,7 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
 /** Discover retained producer plans even when their SDK journals already committed. */
 export async function listRetainedGithubImportPlans(pmRoot: string): Promise<GithubImportPlanRecord[]> {
   const names = await fs.promises.readdir(importPlanDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw new GithubImportRecoveryError("github_import_plan_missing", "GitHub recovery plans could not be read; restore readable original plans before retrying.");
   });
   const records: GithubImportPlanRecord[] = [];
@@ -1858,7 +1858,7 @@ async function persistGithubImportPlan(pmRoot: string, record: GithubImportPlanR
   const file = path.join(importPlanDir(pmRoot), `${record.transactionId}.json`);
   try { await writeGithubStateAtomic(file, `${JSON.stringify(record, null, 2)}\n`, { exclusive: true, onStaged }); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} already has a recorded plan. Retry to replay that plan; no new plan was written.`);
+    if (classifyImportError(error, ["EEXIST"]) === "recoverable-skip") throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} already has a recorded plan. Retry to replay that plan; no new plan was written.`);
     throw new GithubImportRecoveryError("github_import_plan_write_failed", `Transaction ${record.transactionId} original plan could not be published durably. Retain any original plan and retry the import; no SDK mutation started.`);
   }
 }
@@ -1891,8 +1891,9 @@ async function readPersistedGithubImportPlan(pmRoot: string, transactionId: stri
     if ((record as GithubImportPlanRecord).transactionId !== transactionId) throw new Error("Mismatched recovery identity");
     return record as GithubImportPlanRecord;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    if (error instanceof GithubImportRecoveryError) throw error;
+    const classification = classifyImportError(error, ["ENOENT"]);
+    if (classification === "recoverable-skip") return null;
+    if (classification === "fatal-propagate" || error instanceof GithubImportRecoveryError) throwImportError(error);
     throw new GithubImportRecoveryError("github_import_plan_corrupt", `Transaction ${transactionId} original plan is corrupt or unreadable. Restore its original plan from a verified copy or reconcile its SDK journal before retrying; retain tracker history and do not start a new import.`);
   }
 }
@@ -1935,6 +1936,7 @@ async function commitGithubImportTransactionUnchecked(config: {
   };
   const sdkMutations = githubImportSdkMutations(config);
   let committed = false;
+  let annotating = false;
   try {
     const result = await commit({
       pmRoot,
@@ -1958,24 +1960,15 @@ async function commitGithubImportTransactionUnchecked(config: {
     if (!ownsFinalization) await finalizeLegacy(false);
     let commentFailures = 0;
     let addedComments = 0;
-    try {
-      for (const entry of entries) if (entry.syncAnnotations) {
-        const id = itemIds.get(entry.issueNumber)!;
-        const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
-        const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, owner, config.previewPolicy);
-        commentFailures += synced.failed;
-        addedComments += synced.added;
-      }
-    } catch (error) {
-      // The item journal is already committed and finalization is complete.
-      // Retire its recovery plan so a normal import can retry annotations.
-      if (isGithubMutationGuardRefusal(error) && !config.previewPolicy) {
-        await removeGithubImportPlan(pmRoot, transactionId).catch(() => {
-          console.error("GitHub import could not durably retire its committed recovery plan. Inspect the tracker before retrying.");
-        });
-      }
-      throw error;
+    annotating = true;
+    for (const entry of entries) if (entry.syncAnnotations) {
+      const id = itemIds.get(entry.issueNumber)!;
+      const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
+      const synced = await syncGithubCommentsToAnnotations(id, entry.comments, pmRoot, entry.issueNumber, owner, config.previewPolicy);
+      commentFailures += synced.failed;
+      addedComments += synced.added;
     }
+    annotating = false;
     const depLink = opts.linkDeps ? await linkImportedDependencies(config.repo, opts.dependencyIssues ?? entries.map(entry => ({
       number: entry.issueNumber, title: entry.title, body: entry.sourceBody ?? entry.body,
       state: entry.fidelity?.github_state === "closed" ? "closed" : "open", labels: [], assignee: null, milestone: null,
@@ -2000,10 +1993,20 @@ async function commitGithubImportTransactionUnchecked(config: {
       itemIds,
     };
   } catch (err: unknown) {
-    const errorContext = err && typeof err === "object" && "context" in err ? err.context : undefined;
-    const sdkCode = errorContext && typeof errorContext === "object" && "code" in errorContext ? errorContext.code : undefined;
+    const classification = classifyImportError(err);
+    if (annotating) {
+      // The item journal is committed. A normal import can now retry annotations.
+      if (!config.previewPolicy) {
+        await removeGithubImportPlan(pmRoot, transactionId).catch(() => {
+          console.error("GitHub import could not durably retire its committed recovery plan. Inspect the tracker before retrying.");
+        });
+      }
+      throwImportError(err, { preview: config.previewPolicy });
+    }
+    const sdkCode = importErrorCode(err);
     const reservedIdentity = sdkCode === "item_identity_reserved";
     const mismatchedPlan = sdkCode === "transaction_plan_mismatch";
+    let compensating = false;
     // A committed legacy journal can still need source finalization. Annotation failures
     // are reported separately and never retain a committed item plan for replay.
     // Only known compensation or a failure before journal creation permits cleanup;
@@ -2011,36 +2014,36 @@ async function commitGithubImportTransactionUnchecked(config: {
     if (!committed && !reservedIdentity && !mismatchedPlan) {
       const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")
         .then(contents => JSON.parse(contents) as SdkTransactionJournal)
-        .catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : null);
+        .catch(error => classifyImportError(error, ["ENOENT"]) === "recoverable-skip" ? undefined : null);
+      compensating = journal?.status === "compensating";
       if (journal?.status === "committed") committed = true;
       else if (journal === undefined || journal?.status === "compensated" || journal?.status === "abandoned") {
         await removeGithubImportPlan(pmRoot, transactionId).catch(() => {});
       }
     }
-    // A second refusal during compensation cannot replace the original staged verdict.
-    rethrowImportGuard(err);
-    rethrowImportPolicy(err, config.previewPolicy);
     const msg = errorMessage(err);
-    if (err && typeof err === "object" && "code" in err && ["github_import_owner_conflict", "github_identity_conflict", "github_import_closure_changed"].includes(String(err.code))) throw err;
     const label = `${opts.updateOnly ? "Refresh" : "Atomic GitHub import"} transaction ${transactionId}`;
+    if (compensating || isSdkCompensationFailure(err)) {
+      const recovery = config.previewPolicy ? undefined
+        : `${label}: compensation was incomplete. The tracker may contain partially applied state; retry to resume transaction ${transactionId}, then inspect its durable journal if recovery still fails.`;
+      throwImportError(err, { preview: config.previewPolicy, recovery });
+    }
+    if (classification === "fatal-propagate" ||
+        ["github_import_owner_conflict", "github_identity_conflict"].includes(sdkCode ?? "")) {
+      throwImportError(err, { preview: config.previewPolicy });
+    }
     if (mismatchedPlan) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
     if (reservedIdentity) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate original target(s) ${mutations.filter(mutation => mutation.op === "create").map(mutation => mutation.id).join(", ")}: compensation retained their history. Inspect pm history and explicitly restore their original live versions with pm restore before retrying this same transaction. Keep its recorded plan and history; changed GitHub input was not applied.`);
-    if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`);
-    if (err instanceof AggregateError || /compensation failed/i.test(msg)) {
-      throw new CommandError(
-        `${label} failed and compensation was incomplete. The tracker may contain partially applied state; retry to resume transaction ${transactionId}, then inspect its durable journal if recovery still fails. Underlying error: ${msg}`,
-        EXIT_CODE.GENERIC_FAILURE,
-      );
-    }
+    if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
     if (err instanceof Error && err.name === "WorkspaceTransactionInterruptedError") {
       throw new CommandError(
         `${label} was interrupted. Its durable journal is resumable; retry to continue transaction ${transactionId}. Underlying error: ${msg}`,
-        EXIT_CODE.GENERIC_FAILURE,
+        EXIT_CODE.GENERIC_FAILURE, err,
       );
     }
     throw new CommandError(
       `${label} failed after the SDK completed its normal compensation path; no new partial committed state is expected. Underlying error: ${msg}`,
-      EXIT_CODE.GENERIC_FAILURE,
+      EXIT_CODE.GENERIC_FAILURE, err,
     );
   }
 }
@@ -2053,10 +2056,27 @@ function hashClosureHistoryHead(head?: Awaited<ReturnType<typeof sdkReadHistoryS
 /** Identify the latest immutable history entry before this transaction's own writes. */
 async function closureHistoryHead(pmRoot: string, id: string, ownTransaction?: string): Promise<string> {
   const { entries } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+  if (!ownTransaction) return hashClosureHistoryHead(entries.at(-1));
   const marker = `bulk-item-transaction ${ownTransaction} `;
-  const head = entries.reverse().find(entry => !ownTransaction ||
-    !(String(entry.context?.item_transaction_step).startsWith(marker) ||
-      (entry.op === "create" && entry.message?.startsWith(marker))));
+  // The 2026.11.22 SDK records restores using the exact compensation message.
+  // Read the active journal only when a legacy restore could change the fence.
+  const legacyRestores = entries.some(entry => entry.op === "restore" &&
+    (entry.message?.startsWith(marker) || String(entry.context?.item_transaction_step).startsWith(marker)));
+  const ownRestores = new Set<string>();
+  if (legacyRestores) {
+    const file = path.join(sdkJournalDir(pmRoot), `${ownTransaction}.json`);
+    const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
+    if (journal.transactionId === ownTransaction && Array.isArray(journal.stepIds)) {
+      for (const step of journal.stepIds) {
+        if (journalStepItemIds([step])[0] === id) ownRestores.add(`${marker}${step} compensate`);
+      }
+    }
+  }
+  const head = entries.reverse().find(entry => {
+    const attribution = String(entry.context?.item_transaction_step);
+    if (entry.op === "restore") return !ownRestores.has(attribution) && !ownRestores.has(entry.message ?? "");
+    return !attribution.startsWith(marker) && !(entry.op === "create" && entry.message?.startsWith(marker));
+  });
   return hashClosureHistoryHead(head);
 }
 
@@ -2164,9 +2184,9 @@ async function commitGithubImportTransaction(config: Parameters<typeof commitGit
   });
   try { return await (config.previewPolicy ? commitOwnedImport() : withGithubMutationGuards(config.pmRoot, commitOwnedImport)); }
   catch (error: unknown) {
-    if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) {
+    if (classifyImportError(error, ["github_import_owner_conflict", "github_identity_conflict"]) === "recoverable-skip") {
       const missing = await fs.promises.lstat(path.join(sdkJournalDir(config.pmRoot), `${config.transactionId}.json`))
-        .then(() => false, (failure: NodeJS.ErrnoException) => failure.code === "ENOENT");
+        .then(() => false, failure => classifyImportError(failure, ["ENOENT"]) === "recoverable-skip");
       if (missing) await removeGithubImportPlan(config.pmRoot, config.transactionId);
     }
     throw error;
@@ -2268,9 +2288,9 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   try {
     const settings = await readSettings(pmRoot);
     if (settings?.id_prefix) idPrefix = String(settings.id_prefix);
-  } catch {
-    // Match normal import resilience: an unreadable optional setting falls
-    // back to the canonical prefix; the mutation still validates the tracker.
+  } catch (error) {
+    // A missing or unreadable optional setting can use the canonical prefix.
+    if (classifyImportError(error, ["ENOENT", "EACCES", "EPERM", "EIO"]) !== "recoverable-skip") throwImportError(error);
   }
 
   const submittedMatches: PmItem[] = [];
@@ -2322,9 +2342,50 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   return { plan, config: { pmRoot, repo, entries: snapshots, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads, transactionId, itemIds, opts, commit, moves } };
 }
 
-/** An SDK compensation failure can wrap the refusal that caused the rollback. */
-function primaryImportError(error: unknown): unknown {
-  return error instanceof AggregateError ? error.errors[0] : error;
+/** Read native codes and the known code-less forms from supported SDK versions. */
+function importErrorCode(error: unknown): string | undefined {
+  if (error instanceof AmbiguousCitationError) return "ambiguous_citation";
+  if (error instanceof PlainImportStepError) return "github_import_step_failed";
+  if (isPmCliExpectedError(error)) {
+    if (error.context.code) return error.context.code;
+    if (error.exitCode === EXIT_CODE.NOT_FOUND && /^Item .+ not found$/.test(error.message)) return "item_not_found";
+    if (error.exitCode === EXIT_CODE.USAGE && error.message.startsWith('Invalid type value "')) return "unknown_item_type";
+    if (/^GitHub comment \d+ has an invalid source timestamp and was refused\.$/.test(error.message)) return "github_comment_invalid_timestamp";
+  }
+  if (error && typeof error === "object" && "code" in error && typeof error.code === "string") return error.code;
+  return undefined;
+}
+
+/** Recovery is opt-in at each catch and never takes precedence over these refusals. */
+const fatalImportCodes = new Set([
+  "workflow_policy_audit_failed", "github_import_preflight_failed", "github_import_closure_changed",
+  "github_import_source_drift", "item_revision_conflict", "transaction_partial_mutation",
+]);
+
+/** Recognize the SDK envelope even when its journal cannot be read. */
+function isSdkCompensationFailure(error: unknown): boolean {
+  return error instanceof AggregateError && error.message.startsWith("Workspace transaction failed and compensation failed:");
+}
+
+/** Classify every member before deciding whether a catch can continue. @internal */
+export function classifyImportError(error: unknown, recoverable: readonly string[] = []): "fatal-propagate" | "recoverable-skip" | "unknown" {
+  if (error instanceof AggregateError) {
+    const members = error.errors.map((member: unknown) => classifyImportError(member, recoverable));
+    if (members.includes("fatal-propagate") || isSdkCompensationFailure(error)) return "fatal-propagate";
+    return members.length && members.every(kind => kind === "recoverable-skip") ? "recoverable-skip" : "unknown";
+  }
+  const code = importErrorCode(error);
+  if (isGithubMutationGuardRefusal(error) || fatalImportCodes.has(code ?? "")) return "fatal-propagate";
+  if (code && recoverable.includes(code)) return "recoverable-skip";
+  return code === "workflow_policy_refused" ? "fatal-propagate" : "unknown";
+}
+
+/** Select the most severe diagnostic while retaining the complete original error. */
+function primaryImportRefusal(error: unknown): unknown {
+  if (!(error instanceof AggregateError)) return error;
+  const members: unknown[] = error.errors.map(primaryImportRefusal);
+  return members.find(member => classifyImportError(member) === "fatal-propagate") ??
+    members.find(isPmCliExpectedError) ?? members[0];
 }
 
 /** Durable workspace history effects supported by the current SDK. */
@@ -2334,33 +2395,39 @@ interface ImportPolicySideEffect {
   record_hash?: string;
 }
 
-/** Report bounded SDK violations and the audit effects of the actual tracker, when durable. @internal */
-export function rethrowImportPolicy(error: unknown, preview = false): void {
-  // A secondary compensation error cannot replace the original staged verdict.
-  const aggregate = error instanceof AggregateError;
-  const refusal = primaryImportError(error);
-  if (!(refusal instanceof PmCliError)) return;
-  if (refusal.code === "workflow_policy_audit_failed") {
-    if (!preview) throw refusal;
-    throw createPmCliExpectedError("Workflow policy refusal could not be recorded during staged validation.",
-      { exitCode: refusal.exitCode, context: { code: refusal.code } });
+/** Render a refusal without exposing disposable audit receipts or discarding aggregate members. @internal */
+export function throwImportError(error: unknown, options: { preview?: boolean; diagnostic?: string; recovery?: string } = {}): never {
+  const { preview, diagnostic, recovery } = options;
+  if (!diagnostic && !recovery && classifyImportError(error) === "unknown") throw error;
+  const refusal = primaryImportRefusal(error);
+  if (!isPmCliExpectedError(refusal)) {
+    if (!recovery && !diagnostic) throw error;
+    const code = importErrorCode(refusal);
+    const detail = classifyImportError(refusal) === "fatal-propagate" ? errorMessage(refusal) : undefined;
+    throw createPmCliExpectedError([diagnostic, detail, recovery].filter(Boolean).join(" "),
+      { exitCode: EXIT_CODE.GENERIC_FAILURE, context: code ? { code } : undefined, cause: error });
   }
-  if (refusal.code !== "workflow_policy_refused") return;
-  const violations = (refusal.context.policy_violations ?? []).map(({ policy_id, rule, missing_fields }) => ({ policy_id, rule, missing_fields }));
-  const count = refusal.context.policy_violation_count ?? violations.length;
-  const detail = violations.map(row => `${row.policy_id} (${row.rule})`).join(", ");
-  const missing = [...new Set(violations.flatMap(row => row.missing_fields))];
-  // Older published SDK declarations predate the workspace audit receipt.
-  const context = refusal.context as typeof refusal.context & {
-    side_effects?: ImportPolicySideEffect[];
-  };
-  const effects = preview ? [] : context.side_effects ?? [];
-  const omitted = count > violations.length ? ` ${count - violations.length} more policy violation(s) omitted.` : "";
-  const audit = effects.length ? " A refusal audit was appended to tracker-relative history/_workspace.jsonl." : "";
-  const recovery = aggregate && !preview ? " Compensation was incomplete. Inspect the durable transaction before retrying." : "";
-  throw createPmCliExpectedError(`GitHub import refused (workflow_policy_refused): ${detail}.${missing.length ? ` Missing: ${missing.join(", ")}.` : ""}${omitted}${audit}${recovery}`,
-    { exitCode: refusal.exitCode, context: { code: "workflow_policy_refused", policy_violations: violations, policy_violation_count: count,
-      ...(effects.length ? { side_effects: effects } : {}) } });
+  const { code, exitCode, context } = refusal;
+  let message = refusal.message;
+  let evidence = context;
+  if (code === "workflow_policy_audit_failed" && preview) {
+    message = "Workflow policy refusal could not be recorded during staged validation.";
+    evidence = { code };
+  } else if (code === "workflow_policy_refused") {
+    const violations = (context.policy_violations ?? []).map(({ policy_id, rule, missing_fields }) => ({ policy_id, rule, missing_fields }));
+    const count = context.policy_violation_count ?? violations.length;
+    const detail = violations.map(row => `${row.policy_id} (${row.rule})`).join(", ");
+    const missing = [...new Set(violations.flatMap(row => row.missing_fields))];
+    const effects = preview ? [] : (context as typeof context & { side_effects?: ImportPolicySideEffect[] }).side_effects ?? [];
+    const omitted = count > violations.length ? ` ${count - violations.length} more policy violation(s) omitted.` : "";
+    const audit = effects.length ? " A refusal audit was appended to tracker-relative history/_workspace.jsonl." : "";
+    message = `GitHub import refused (workflow_policy_refused): ${detail}.${missing.length ? ` Missing: ${missing.join(", ")}.` : ""}${omitted}${audit}`;
+    evidence = { code, policy_violations: violations, policy_violation_count: count, ...(effects.length ? { side_effects: effects } : {}) };
+  }
+  if (!diagnostic && !recovery && error === refusal && evidence === context) throw error;
+  const reported = createPmCliExpectedError([diagnostic, message, recovery].filter(Boolean).join(" "), { exitCode, context: evidence, cause: error });
+  if (isGithubMutationGuardRefusal(refusal)) rememberGithubMutationGuardRefusal(reported);
+  throw reported;
 }
 
 /** Preserve SDK policy evidence when a live citation update is refused. @internal */
@@ -2368,9 +2435,7 @@ export async function applyGithubImportReferences(pmRoot: string, repo: string, 
   try {
     return await applyLocalIssueReferences(pmRoot, repo, mirrors, planned);
   } catch (error) {
-    rethrowImportGuard(error);
-    rethrowImportPolicy(error);
-    throw error;
+    throwImportError(error);
   }
 }
 
@@ -2567,7 +2632,7 @@ function refuseSnapshotRecovery(): never {
 async function resumePendingGithubImport(pmRoot: string, repo: string, opts: AtomicImportOptions = {}, beforeReplay?: (record: GithubImportPlanRecord) => Promise<void>, selectedIds?: ReadonlySet<string>): Promise<GithubImportCommitResult | undefined> {
   const pending = await listUnfinishedGithubImports(pmRoot);
   const names = await fs.promises.readdir(importPlanDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw error;
   });
   const ids = new Set([...pending.map(journal => journal.transactionId), ...names.filter(name => name.endsWith(".json")).map(name => name.slice(0, -5))]);
@@ -2661,7 +2726,7 @@ async function fetchSelectedIssues(repo: string, numbers: readonly number[], opt
     try {
       ({ body } = await fetchJSON(`${githubApiBase()}/repos/${repo}/issues/${number}`, token));
     } catch (err: unknown) {
-      if (!isGithubHttpRefusal(err) || err.code !== "github_api_http_404") throw err;
+      if (classifyImportError(err, ["github_api_http_404"]) !== "recoverable-skip" || !isGithubHttpRefusal(err)) throwImportError(err);
       if (opts.expectSource !== undefined) return { issues, missingIssues: [number] };
       if (!opts.dryRun) throw createPmCliExpectedError(`GitHub issue ${repo}#${number} was not found (HTTP 404); no issues were imported. ${err.message}`, { exitCode: EXIT_CODE.NOT_FOUND, context: err.context });
       missingIssues.push(number);
@@ -2698,9 +2763,13 @@ export async function fetchComments(issue: GhIssue, repo: string, token?: string
     try {
       page = JSON.parse(body);
     } catch {
-      throw new CommandError("GitHub comments response is not valid JSON.");
+      throw createPmCliExpectedError("GitHub comments response is not valid JSON.", {
+        exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_comments_invalid_response" },
+      });
     }
-    if (!Array.isArray(page)) throw new CommandError("GitHub comments response must be an array.");
+    if (!Array.isArray(page)) throw createPmCliExpectedError("GitHub comments response must be an array.", {
+      exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_comments_invalid_response" },
+    });
     comments.push(...(page as GhComment[]));
     nextUrl = parseNextLink(linkHeader);
   }
@@ -3267,6 +3336,7 @@ export async function syncGithubCommentsToAnnotations(
     try {
       existing = await readStoredComments(itemId, pmRoot);
     } catch (err: unknown) {
+      if (classifyImportError(err, ["item_not_found", "ENOENT"]) !== "recoverable-skip") throwImportError(err, { preview: previewPolicy });
       const msg = errorMessage(err);
       console.error(`#${issueNumber}: could not read existing comments for ${itemId} — ${msg}`);
       return { added: 0, skipped: 0, failed: comments.length };
@@ -3286,8 +3356,9 @@ export async function syncGithubCommentsToAnnotations(
         added += writes;
         skipped += 1 - writes;
       } catch (err: unknown) {
-        rethrowImportGuard(err);
-        if (previewPolicy) rethrowImportPolicy(err, true);
+        if (classifyImportError(err, ["github_comment_invalid_timestamp", "lock_conflict", "lock_lost", "ownership_conflict", "EACCES", "EPERM", "EROFS"]) !== "recoverable-skip") {
+          throwImportError(err, { preview: previewPolicy });
+        }
         const msg = errorMessage(err);
         console.error(`#${issueNumber}: comment ${c.id} sync failed — ${msg}`);
         failed++;
@@ -3706,22 +3777,22 @@ function defaultDepLinkSdk(): DepLinkSdk {
  * @param pmRoot - Workspace root for the `pm` invocation.
  * @returns Whether the write succeeded, whether it added an edge, and any stderr.
  */
-async function defaultApplyDependencyLink(edge: ResolvedDepEdge, pmRoot: string, repo: string, targetKey: string, moves: GithubImportMoveProof | undefined, previewPolicy: boolean): Promise<{ ok: boolean; stderr: string; changed?: boolean }> {
-  try {
-    const [targetRepo, targetNumber] = targetKey.split("#");
-    const target = { id: edge.sourceId, repo, number: edge.sourceIssue,
-      related: [{ id: edge.targetId, repo: targetRepo!, number: Number(targetNumber) }] };
-    const receipt = await mutateGithubOwnedItem(pmRoot, moves ? guardGithubImportFileMove(pmRoot, target, moves) : target, "update", {
-      dep: [`id=${edge.targetId},kind=${edge.kind}`],
-      message: `GitHub #${edge.sourceIssue}: ${edge.phrase}`,
-    }) as { changed_field_count?: number };
-    return { ok: true, stderr: "", changed: receipt.changed_field_count !== 0 };
-  } catch (error: unknown) {
-    rethrowImportGuard(error);
-    rethrowImportPolicy(error, previewPolicy);
-    return { ok: false, stderr: `${error instanceof GithubImportOwnershipError || (error as { code?: string })?.code === "github_import_owner_conflict" ? "ambiguous_github_dependency_owner: " : ""}${errorMessage(error)}` };
-  }
+async function defaultApplyDependencyLink(edge: ResolvedDepEdge, pmRoot: string, repo: string, targetKey: string, moves: GithubImportMoveProof | undefined): Promise<{ ok: boolean; stderr: string; changed?: boolean }> {
+  const [targetRepo, targetNumber] = targetKey.split("#");
+  const target = { id: edge.sourceId, repo, number: edge.sourceIssue,
+    related: [{ id: edge.targetId, repo: targetRepo!, number: Number(targetNumber) }] };
+  const receipt = await mutateGithubOwnedItem(pmRoot, moves ? guardGithubImportFileMove(pmRoot, target, moves) : target, "update", {
+    dep: [`id=${edge.targetId},kind=${edge.kind}`],
+    message: `GitHub #${edge.sourceIssue}: ${edge.phrase}`,
+  }) as { changed_field_count?: number };
+  return { ok: true, stderr: "", changed: receipt.changed_field_count !== 0 };
 }
+
+/** Known edge failures leave just that edge retryable. */
+const dependencyWriteFailures = ["github_import_owner_conflict", "dependency_target_not_found", "lock_conflict", "lock_lost", "ownership_conflict"];
+
+/** Known read failures leave the optional dependency pass retryable. */
+const dependencyReadFailures = ["ENOENT", "EACCES", "EPERM", "EIO", "lock_conflict"];
 
 /**
  * The `--link-deps` second pass. Snapshots the workspace, resolves body
@@ -3737,7 +3808,7 @@ export async function linkImportedDependencies(
   moves?: GithubImportMoveProof,
   previewPolicy = false,
 ): Promise<DepLinkResult> {
-  const applyEdge = deps.applyDependencyLink ?? ((edge: ResolvedDepEdge, root: string) => defaultApplyDependencyLink(edge, root, repo, [...provenance].find(([, id]) => id === edge.targetId)![0], moves, previewPolicy));
+  const applyEdge = deps.applyDependencyLink ?? ((edge: ResolvedDepEdge, root: string) => defaultApplyDependencyLink(edge, root, repo, [...provenance].find(([, id]) => id === edge.targetId)![0], moves));
   const failures: string[] = [];
   const policyRefusals: NonNullable<DepLinkResult["policyRefusals"]> = [];
   if (moves?.dependencySnapshotWarning !== undefined) {
@@ -3765,7 +3836,7 @@ export async function linkImportedDependencies(
     collect = deps.collectOrderingCycleWarnings ?? sdk!.collectNewOrderingCycleWarnings;
     before = await listMeta(pmRoot);
   } catch (err: unknown) {
-    rethrowImportGuard(err);
+    if (classifyImportError(err, dependencyReadFailures) !== "recoverable-skip") throwImportError(err, { preview: previewPolicy });
     const snapshotWarning = `dependency linking skipped: ${errorMessage(err)}`;
     return { linked: 0, unresolved: 0, orderingCycleWarnings: [], failures: [snapshotWarning], snapshotWarning };
   }
@@ -3789,14 +3860,17 @@ export async function linkImportedDependencies(
     try {
       res = await applyEdge(edge, pmRoot);
     } catch (error: unknown) {
-      rethrowImportGuard(error);
-      if (previewPolicy || !(error instanceof PmCliError) || error.code !== "workflow_policy_refused") throw error;
-      // Older published SDK declarations predate the workspace audit receipt.
-      const { policy_violations, policy_violation_count } = error.context;
-      const { side_effects } = error.context as typeof error.context & { side_effects?: readonly ImportPolicySideEffect[] };
-      policyRefusals.push({ issue: edge.sourceIssue, source_item: edge.sourceId, target_item: edge.targetId, kind: edge.kind,
-        code: error.code, policy_violations, policy_violation_count, side_effects });
-      res = { ok: false, stderr: error.message };
+      const recoverable = previewPolicy ? dependencyWriteFailures : [...dependencyWriteFailures, "workflow_policy_refused"];
+      if (classifyImportError(error, recoverable) !== "recoverable-skip") throwImportError(error, { preview: previewPolicy });
+      if (isPmCliExpectedError(error) && error.code === "workflow_policy_refused") {
+        // Older published SDK declarations predate the workspace audit receipt.
+        const { policy_violations, policy_violation_count } = error.context;
+        const { side_effects } = error.context as typeof error.context & { side_effects?: readonly ImportPolicySideEffect[] };
+        policyRefusals.push({ issue: edge.sourceIssue, source_item: edge.sourceId, target_item: edge.targetId, kind: edge.kind,
+          code: error.code, policy_violations, policy_violation_count, side_effects });
+      }
+      const ownership = importErrorCode(error) === "github_import_owner_conflict" ? "ambiguous_github_dependency_owner: " : "";
+      res = { ok: false, stderr: `${ownership}${errorMessage(error)}` };
     }
     if (res.ok) {
       if ("changed" in res && res.changed === false) continue;
@@ -3818,12 +3892,18 @@ export async function linkImportedDependencies(
         for (const w of collect(before, after, id)) warnings.add(w);
       }
     } catch (err: unknown) {
-      rethrowImportGuard(err);
+      if (classifyImportError(err, dependencyReadFailures) !== "recoverable-skip") throwImportError(err, { preview: previewPolicy });
       failures.push(`ordering-cycle advisory skipped: ${errorMessage(err)}`);
     }
   }
   return { linked, unresolved, orderingCycleWarnings: [...warnings], failures, ...(policyRefusals.length ? { policyRefusals } : {}) };
 }
+
+/** Provider and transport failures which leave optional comments retryable. */
+const commentFetchFailures = [
+  "ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND",
+  ...[401, 403, 404, 410, 422, 429, 500, 502, 503, 504].map(status => `github_api_http_${status}`),
+];
 
 /**
  * Render one GitHub issue into the import-ready desired state.
@@ -3877,8 +3957,13 @@ export async function prepareGithubImport(
     try {
       comments = await fetchIssueComments!(issue, repo, token);
     } catch (err: unknown) {
+      const classification = classifyImportError(err, commentFetchFailures);
+      if ((opts.gate || opts.expectSource !== undefined) &&
+          (classification === "recoverable-skip" || importErrorCode(err) === "github_comments_invalid_response")) {
+        throw new CommandError(`pm github gate: comments for issue #${issue.number} could not be read.`, EXIT_CODE.GENERIC_FAILURE, err);
+      }
+      if (classification !== "recoverable-skip") throwImportError(err);
       const msg = errorMessage(err);
-      if (opts.gate || opts.expectSource !== undefined) throw new CommandError(`pm github gate: comments for issue #${issue.number} could not be read.`);
       // The gated case throws above, so this diagnostic always names the plain path.
       console.error(`#${issue.number}: failed to fetch comments — ${msg}`);
     }
@@ -4099,7 +4184,7 @@ export function runCommandTrackerGate(input: TrackerGateInput): GateReport {
   try {
     return runTrackerGate(input);
   } catch (error: unknown) {
-    throw new CommandError(error instanceof GateInputError ? error.message : "pm github gate: scanner error; scan did not complete.", EXIT_CODE.GENERIC_FAILURE);
+    throw new CommandError(error instanceof GateInputError ? error.message : "pm github gate: scanner error; scan did not complete.", EXIT_CODE.GENERIC_FAILURE, error);
   }
 }
 
@@ -4121,7 +4206,7 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
   const lines = formatGateReport(report);
   console.error(lines.join("\n"));
   if (report.verdict === "fail") {
-    throw new CommandError(JSON.stringify({ ...report, error: "pm github gate: FAIL" }), EXIT_CODE.GENERIC_FAILURE);
+    throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...report, error: "pm github gate: FAIL" }));
   }
   return {
     verdict: report.verdict,
@@ -4134,7 +4219,7 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
 /** Require a readable, passing gate input before any gated import writes or replays. */
 function assertImportWriteGate(input: TrackerGateInput): void {
   const report = runCommandTrackerGate(input);
-  if (report.verdict === "fail") throw new CommandError(JSON.stringify({ ...report, error: "pm github gate: FAIL before write" }));
+  if (report.verdict === "fail") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...report, error: "pm github gate: FAIL before write" }));
 }
 
 /** Project body replacements from the exact native update rows. */
@@ -4371,7 +4456,9 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
   for (const entry of entries) {
     const id = itemIds.get(entry.issueNumber);
     if (!id || !entry.syncAnnotations || !entry.comments.length) continue;
-    const stored = await readStoredComments(id, pmRoot).catch(() => undefined);
+    const stored = await readStoredComments(id, pmRoot).catch(error => {
+      if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") throwImportError(error);
+    });
     // Missing create targets and unreadable comment lists cannot append to an existing file.
     if (!stored) continue;
     const synced = extractSyncedCommentIds(stored);
@@ -4387,7 +4474,7 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
       try {
         metadata = await (input.listItemMetadata ?? sdkListAllItemMetadata)(pmRoot);
       } catch (error: unknown) {
-        rethrowImportGuard(error);
+        if (classifyImportError(error, dependencyReadFailures) !== "recoverable-skip") throwImportError(error);
         dependencySnapshotWarning = `dependency linking skipped: ${errorMessage(error)}`;
       }
       if (metadata) {
@@ -4556,14 +4643,6 @@ export function hasWorkflowPolicy(pmRoot: string): boolean {
 /** A recoverable per-issue failure in the ordinary importer's best-effort batch. */
 class PlainImportStepError extends CommandError {}
 
-/** Propagate the original guard refusal before applying any recovery rule. */
-function rethrowImportGuard(error: unknown, diagnostic?: string): void {
-  const refusal = primaryImportError(error);
-  if (!isGithubMutationGuardRefusal(refusal)) return;
-  if (!diagnostic) throw refusal;
-  throw createPmCliExpectedError(`${diagnostic} ${refusal.message}`, { exitCode: refusal.exitCode, context: refusal.context });
-}
-
 /** Apply one ordinary mirror's content and source lifecycle, retaining the existing native item type. */
 async function applyPlainImportEntry(pmRoot: string, repo: string, entry: PreparedGithubImport, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, preview = false, moves?: GithubImportMoveProof) {
   const { match, issueNumber, assignee, milestone, fidelity } = entry;
@@ -4585,9 +4664,9 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
       await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
     } catch (error) {
       const linkFailure = linked ? `Could not link GitHub issue #${issueNumber} to its existing owner.` : undefined;
-      rethrowImportGuard(error, linkFailure ?? preflightDiagnostic);
-      rethrowImportPolicy(error, preview);
-      if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict", "github_import_plan_drift"].includes(String(error.code))) throw error;
+      if (classifyImportError(error, ["unknown_item_type", "lock_conflict", "lock_lost", "ownership_conflict"]) !== "recoverable-skip") {
+        throwImportError(error, { preview, diagnostic: isGithubMutationGuardRefusal(error) ? linkFailure ?? preflightDiagnostic : undefined });
+      }
       await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
       if (linkFailure) throw new CommandError(linkFailure);
       throw new PlainImportStepError(`#${issueNumber}: ${action} failed — ${errorMessage(error)}`);
@@ -4597,11 +4676,8 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
     await persistImportFidelity(pmRoot, id, fidelity!, Boolean(entry.linkOnly), false, assignee, entry.preserveContent, target);
   } catch (error) {
     const cancelFailure = githubStatusKind(entry.status, workspace.statuses) === "canceled" ? `Could not cancel GitHub issue #${issueNumber}.` : undefined;
-    rethrowImportGuard(error, cancelFailure ?? preflightDiagnostic);
-    rethrowImportPolicy(error, preview);
-    // The content write may already have landed. A failed finalizer leaves
-    // an incomplete mirror and must stop even an ordinary import.
-    throw error;
+    // A failed finalizer leaves an incomplete mirror and stops the entire import.
+    throwImportError(error, { preview, diagnostic: isGithubMutationGuardRefusal(error) ? cancelFailure ?? preflightDiagnostic : undefined });
   }
   return id;
 }
@@ -4671,12 +4747,13 @@ export async function runImport(
       fetched = await (dependencies.fetchIssues ?? fetchAllIssues)(repo, opts, token);
     }
   } catch (err: unknown) {
+    if (classifyImportError(err) === "fatal-propagate") throwImportError(err);
     const msg = errorMessage(err);
     if (isGithubHttpRefusal(err)) {
       const exitCode = err.code === "github_api_http_404" ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE;
       throw createPmCliExpectedError(`Failed to fetch issues from ${repo}: ${msg}`, { exitCode, context: err.context });
     }
-    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}`);
+    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
   }
   if (opts.expectSource !== undefined && missingIssues.length > 0) refuseImportSourceDrift();
 
@@ -4691,7 +4768,10 @@ export async function runImport(
   /** Check the source evidence before any item or journal is written. */
   const sourceReceipt = (entries: readonly PreparedGithubImport[]) => {
     if (!opts.gate && opts.expectSource === undefined) return {};
-    const snapshot = importSourceSnapshot(repo, filtered, missingIssues, entries);
+    const assignmentIntent = [...filtered].sort((a, b) => a.number - b.number)
+      .map(issue => [issue.number, issue.assignee === undefined ? ["omitted"] : ["supplied", issue.assignee?.login ?? null]]);
+    const snapshot = crypto.createHash("sha256").update(importSourceSnapshot(repo, filtered, missingIssues, entries))
+      .update(JSON.stringify(assignmentIntent)).digest("hex");
     if (opts.expectSource !== undefined && opts.expectSource !== snapshot) refuseImportSourceDrift();
     return { source_snapshot: snapshot };
   };
@@ -4806,7 +4886,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
           fidelityContext,
         );
       } catch (error) {
-        if (!(error instanceof AmbiguousCitationError)) throw error;
+        if (classifyImportError(error, ["ambiguous_citation"]) !== "recoverable-skip" || !(error instanceof AmbiguousCitationError)) throwImportError(error);
         ambiguous.push(error.entry);
         for (const candidate of error.entry.citation_candidates ?? []) citationCandidates.push({ issue: issue.number, ...candidate });
         continue;
@@ -5110,7 +5190,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
           try {
             id = await applyPlainImportEntry(root, repo, entry, workspace, true);
           } catch (error) {
-            if (!(error instanceof PlainImportStepError)) throw error;
+            if (classifyImportError(error, ["github_import_step_failed"]) !== "recoverable-skip" || !(error instanceof PlainImportStepError)) throwImportError(error);
             if (!opts.gate) continue;
             throw new CommandError(`pm github gate: 1 planned write(s) failed during preflight. ${error.message}`);
           }
@@ -5121,7 +5201,10 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
           failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
         }
       }
-      if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined) {
+      // Policy-free apply writes annotations in the live retry phase. Check its
+      // edges there too, so guards observe those comments before deciding.
+      if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined &&
+          (validateWorkflowPolicy || !gatePlan!.some(entry => entry.syncAnnotations && entry.comments.length))) {
         stagedDepLink = await linkImportedDependencies(repo, filtered, root, dependencyReads, undefined, true);
       }
       await applyLocalIssueReferences(root, repo, mirrors, referencePlan);
@@ -5147,7 +5230,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
         try {
           id = await applyPlainImportEntry(pmRoot, repo, entry, workspace, false, commandMoves);
         } catch (error) {
-          if (!(error instanceof PlainImportStepError)) throw error;
+          if (classifyImportError(error, ["github_import_step_failed"]) !== "recoverable-skip" || !(error instanceof PlainImportStepError)) throwImportError(error);
           console.error(error.message);
           skipped++;
           continue;

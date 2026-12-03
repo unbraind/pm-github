@@ -9,9 +9,9 @@ import { mkdtemp, cp, rm, chmod, readdir, lstat, readFile, writeFile, copyFile, 
 import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, isAbsolute, sep, dirname } from "node:path";
-import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, PmCliError, createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
+import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, type PmCliError } from "@unbrained/pm-cli/sdk";
 import {
-  CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, rethrowImportPolicy,
+  CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, classifyImportError, throwImportError,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
   resolveGitHubToken, resumeGithubImport, assertGithubImportReplayPreflight, validateGithubImportFidelity, validateGithubImportPlan,
   type GhIssue, type GithubImportPlanRecord, type PmItem, type PreparedGithubImport,
@@ -143,7 +143,7 @@ const isolatedTrackerExclusions = new Set(["runtime", "locks", "github-webhooks"
 async function isolateSchemaPaths(source: string, root: string): Promise<void> {
   const file = join(root, "settings.json");
   const raw = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
+    if (classifyImportError(error, ["ENOENT"]) !== "recoverable-skip") throwImportError(error);
   });
   if (!raw) return;
   const settings = JSON.parse(raw) as { schema?: { files?: Record<string, unknown> } };
@@ -160,7 +160,7 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
       if (!copy) {
         copy = join(dirname(root), `external-schema-${external.size}.json`);
         const info = await stat(configured).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
+          if (classifyImportError(error, ["ENOENT"]) !== "recoverable-skip") throwImportError(error);
         });
         if (info && !info.isFile()) throw new CommandError("Offline tracker operations require ordinary schema files.");
         if (info) await copyFile(configured, copy);
@@ -179,11 +179,10 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
 /** Retain the origin of guard errors without changing the extension's diagnostic. */
 const githubMutationGuardRefusals = new WeakSet<object>();
 
-/** Native refusals whose actionable diagnostics survive recovery staging. */
-const recoveryRefusalCodes = new Set<string | undefined>([
-  "workflow_policy_refused", "workflow_policy_audit_failed", "github_import_closure_changed",
-  "github_import_owner_conflict", "github_identity_conflict", "item_revision_conflict",
-]);
+/** Keep guard attribution when the caller adds context to its diagnostic. @internal */
+export function rememberGithubMutationGuardRefusal(error: object): void {
+  githubMutationGuardRefusals.add(error);
+}
 
 /** Identify a guard denial even when an extension chooses its own refusal code. @internal */
 export function isGithubMutationGuardRefusal(error: unknown): error is PmCliError {
@@ -214,7 +213,7 @@ export function withGithubMutationGuards<T>(pmRoot: string, run: () => Promise<T
           // The SDK's read-only view remains bound to the staged copy.
           const input = { ...context, author, ...(stagedRoot ? { pm_root: pmRoot, dry_run: true } : {}) };
           return sourceGuard(input).catch((error: Error) => {
-            githubMutationGuardRefusals.add(error);
+            rememberGithubMutationGuardRefusal(error);
             throw error;
           });
         } }] });
@@ -238,8 +237,7 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
     }
     await isolateSchemaPaths(pmRoot, root);
     return await withGithubMutationGuards(pmRoot, () => run(root), root).catch(error => {
-      rethrowImportPolicy(error, true);
-      throw error;
+      throwImportError(error, { preview: true });
     });
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -351,12 +349,10 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       });
     } catch (error) {
       const prefix = `Refresh cannot replay unfinished GitHub transaction ${staging}`;
-      if (isGithubMutationGuardRefusal(error) || (error instanceof PmCliError && recoveryRefusalCodes.has(error.code))) {
-        const { code, reason, nextSteps, policy_violations, policy_violation_count } = error.context;
-        throw createPmCliExpectedError(`${prefix}: ${error.message} Nothing was refreshed.`,
-          { exitCode: error.exitCode, context: { code, reason, nextSteps, policy_violations, policy_violation_count } });
+      if (classifyImportError(error) === "fatal-propagate") {
+        throwImportError(error, { preview: true, diagnostic: `${prefix}:`, recovery: "Nothing was refreshed." });
       }
-      throw new CommandError(`${prefix}: its persisted plan cannot resume the durable journal; nothing was refreshed.`);
+      throwImportError(error, { preview: true, diagnostic: `${prefix}: its persisted plan cannot resume the durable journal; nothing was refreshed.` });
     }
     for (const record of records) {
       const result = await resumeGithubImport(pmRoot, record);
