@@ -18,6 +18,7 @@ import { init, normalizeItemId, create, mutateItem, readSettings, listAllComplet
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
+  acquireImportLock,
   deriveAtomicItemId, applyClientFilters,
   applyExportPlan,
   buildIssuesUrl,
@@ -558,6 +559,48 @@ test("non-atomic import reports native update, close, reopen and create guard re
       }), { code: "fixture_refused", message: new RegExp(`denied ${entry.operation}`) });
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("comment-lock acquisition backs off and retries when it cannot stat the published lock", { timeout: 5000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-github-lock-retry-"));
+  const { statSync } = fs;
+  const { setTimeout } = globalThis;
+  const clock = Date.now;
+  t.after(() => {
+    fs.statSync = statSync;
+    globalThis.setTimeout = setTimeout;
+    Date.now = clock;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const itemId = "fixture-retry";
+  const lockPath = importCommentSyncLockPath(root, itemId);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  fs.symlinkSync(path.join(root, "missing-lock-target"), lockPath);
+  const now = clock();
+  Date.now = () => now;
+  let removed = false;
+  let waited = false;
+  globalThis.setTimeout = new Proxy(setTimeout, {
+    apply(timer, receiver, args) {
+      const delay = args[1];
+      if (removed && typeof delay === "number" && delay > 0 && delay <= 80) waited = true;
+      return Reflect.apply(timer, receiver, args);
+    },
+  });
+  fs.statSync = new Proxy(statSync, {
+    apply(stat, receiver, args) {
+      if (args[0] === lockPath && !removed) {
+        fs.unlinkSync(lockPath);
+        removed = true;
+      }
+      return Reflect.apply(stat, receiver, args);
+    },
+  });
+  const result = await acquireImportLock(root, itemId, { waitMs: 80 });
+  assert.equal(result.status, "acquired");
+  result.lock.release();
+  assert.equal(removed, true);
+  assert.equal(waited, true);
 });
 
 test("comment sync skips a contended lock and reports a per-comment write failure", nonRootOnly, async () => {

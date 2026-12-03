@@ -1433,16 +1433,24 @@ for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports h
   const commentPath = `/repos/${repo}/issues/2/comments`;
   const nextPath = `${commentPath}?page=2`;
   let stall = mode !== "source-bound";
-  t.mock.method(globalThis, "setTimeout", new Proxy(globalThis.setTimeout, {
+  let closeStalledResponse: (() => void) | undefined;
+  const { setTimeout } = globalThis;
+  t.after(() => { globalThis.setTimeout = setTimeout; });
+  globalThis.setTimeout = new Proxy(setTimeout, {
     apply(timer, receiver, args) {
       if (args[1] === 30_000) args[1] = 500;
       return Reflect.apply(timer, receiver, args);
     },
-  }));
+  });
   await withMockGithub((req, res, _body, baseUrl) => {
     if (req.url === nextPath) {
-      if (stall) { res.writeHead(200); res.write("["); }
-      else jsonResponse(res, 200, [{ id: 2, body: "Second comment", created_at: upstream[1]!.updated_at, user: null }]);
+      if (stall) {
+        closeStalledResponse = () => { req.socket.destroy(); };
+        res.writeHead(200);
+        res.write("[");
+      } else {
+        jsonResponse(res, 200, [{ id: 2, body: "Second comment", created_at: upstream[1]!.updated_at, user: null }]);
+      }
     } else if (req.url?.startsWith(commentPath)) {
       jsonResponse(res, 200, [{ id: 1, body: "First comment", created_at: upstream[1]!.updated_at, user: null }],
         { Link: `<${baseUrl}${nextPath}>; rel="next"` });
@@ -1450,31 +1458,35 @@ for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports h
       jsonResponse(res, 200, upstream);
     }
   }, async server => {
-    const run = (options: Record<string, unknown> = {}) => runImport(repo, pmRoot,
-      parseImportOptions({ "with-comments": true, ...options }), { resolveToken: () => undefined });
-    if (mode === "ungated") {
-      const { result, stderr } = await captureStderr(() => run());
-      assert.equal(Reflect.get(result, "imported"), 2);
-      assert.match(stderr.join("\n"), /#2: failed to fetch comments.*request timed out after 30s/);
-      const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
-      const { item } = await get(items.find(row => row.github_number === 2)!.id, { full: true }, { pmRoot });
-      assert.equal(item.body, upstream[1]!.body);
-    } else {
-      let options: Record<string, unknown> = { gate: true };
-      if (mode === "source-bound") {
-        const preview = await run({ gate: true, dryRun: true });
-        const digest = Reflect.get(preview, "source_snapshot");
-        assert.match(digest, /^[a-f0-9]{64}$/);
-        options = { "expect-source": digest };
-        stall = true;
+    try {
+      const run = (options: Record<string, unknown> = {}) => runImport(repo, pmRoot,
+        parseImportOptions({ "with-comments": true, ...options }), { resolveToken: () => undefined });
+      if (mode === "ungated") {
+        const { result, stderr } = await captureStderr(() => run());
+        assert.equal(Reflect.get(result, "imported"), 2);
+        assert.match(stderr.join("\n"), /#2: failed to fetch comments.*request timed out after 30s/);
+        const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+        const { item } = await get(items.find(row => row.github_number === 2)!.id, { full: true }, { pmRoot });
+        assert.equal(item.body, upstream[1]!.body);
+      } else {
+        let options: Record<string, unknown> = { gate: true };
+        if (mode === "source-bound") {
+          const preview = await run({ gate: true, dryRun: true });
+          const digest = Reflect.get(preview, "source_snapshot");
+          assert.match(digest, /^[a-f0-9]{64}$/);
+          options = { "expect-source": digest };
+          stall = true;
+        }
+        await assert.rejects(run(options), {
+          message: /pm github gate: comments for issue #2 could not be read/,
+          cause: Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" }),
+        });
+        assert.deepEqual(durableSnapshot(pmRoot), before);
       }
-      await assert.rejects(run(options), {
-        message: /pm github gate: comments for issue #2 could not be read/,
-        cause: Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" }),
-      });
-      assert.deepEqual(durableSnapshot(pmRoot), before);
+      assert.equal(server.requests.filter(req => req.url === nextPath).length, mode === "source-bound" ? 2 : 1);
+    } finally {
+      closeStalledResponse?.();
     }
-    assert.equal(server.requests.filter(req => req.url === nextPath).length, mode === "source-bound" ? 2 : 1);
   });
 });
 
