@@ -9,7 +9,7 @@ import { mkdtemp, cp, rm, chmod, readdir, lstat, readFile, writeFile, copyFile, 
 import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, isAbsolute, sep, dirname } from "node:path";
-import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, resolvePmRoot, PmCliError, createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
+import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, PmCliError, createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import {
   CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, rethrowImportPolicy,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
@@ -177,7 +177,7 @@ async function isolateSchemaPaths(source: string, root: string): Promise<void> {
 }
 
 /** Retain the origin of guard errors without changing the extension's diagnostic. */
-const stagedGuardRefusals = new WeakSet<object>();
+const githubMutationGuardRefusals = new WeakSet<object>();
 
 /** Native refusals whose actionable diagnostics survive recovery staging. */
 const recoveryRefusalCodes = new Set<string | undefined>([
@@ -185,27 +185,36 @@ const recoveryRefusalCodes = new Set<string | undefined>([
   "github_import_owner_conflict", "github_identity_conflict", "item_revision_conflict",
 ]);
 
-/** Identify a staged guard denial even when an extension chooses its own refusal code. @internal */
-export function isStagedGuardRefusal(error: unknown): boolean {
-  return stagedGuardRefusals.has(error as object);
+/** Identify a guard denial even when an extension chooses its own refusal code. @internal */
+export function isGithubMutationGuardRefusal(error: unknown): error is PmCliError {
+  return githubMutationGuardRefusals.has(error as object);
 }
 
-/** Preserve source identity and registrations while evaluating staged mutations. */
-function withSourceMutationGuards<T>(pmRoot: string, stagedRoot: string, run: () => Promise<T>): Promise<T> {
+/** Track the origin of native guard errors in both live writes and disposable previews. @internal */
+export function withGithubMutationGuards<T>(pmRoot: string, run: () => Promise<T>, stagedRoot?: string): Promise<T> {
   const registrations = getActiveExtensionRegistrations();
-  // Capture the caller's guard dispatch before opening an extension-free scope.
+  // Bind delegates before opening an extension-free scope.
+  const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
+  /** Keep live SDK hook diagnostics in the caller's output channel. */
+  const warn = async (result: Promise<string[]>) => {
+    for (const warning of await result) writeStderr(`Warning: ${warning}\n`);
+  };
   const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
-  return runWithActiveExtensions({ path: stagedRoot, noExtensions: true }, async () => {
+  return runWithActiveExtensions({ path: stagedRoot ?? pmRoot, noExtensions: true }, async () => {
     setActiveExtensionRegistrations(registrations);
-    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
-      beforeMutation: [{ name: "pm-github-preview", layer: "project",
+    const name = "pm-github-guard";
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
+      onRead: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onRead(context)) }],
+      onWrite: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onWrite(context)) }],
+      onIndex: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onIndex(context)) }],
+      beforeMutation: [{ name, layer: "project",
         run: context => {
           // Older SDKs supply the mutation document but have no actor field.
           const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
           // The SDK's read-only view remains bound to the staged copy.
-          const input = { ...context, pm_root: pmRoot, author, dry_run: true };
+          const input = { ...context, author, ...(stagedRoot ? { pm_root: pmRoot, dry_run: true } : {}) };
           return sourceGuard(input).catch((error: Error) => {
-            stagedGuardRefusals.add(error);
+            githubMutationGuardRefusals.add(error);
             throw error;
           });
         } }] });
@@ -228,7 +237,7 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
       await chmod(join(entry.parentPath, entry.name), entry.isDirectory() ? 0o700 : 0o600);
     }
     await isolateSchemaPaths(pmRoot, root);
-    return await withSourceMutationGuards(pmRoot, root, () => run(root)).catch(error => {
+    return await withGithubMutationGuards(pmRoot, () => run(root), root).catch(error => {
       rethrowImportPolicy(error, true);
       throw error;
     });
@@ -342,7 +351,7 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       });
     } catch (error) {
       const prefix = `Refresh cannot replay unfinished GitHub transaction ${staging}`;
-      if (error instanceof PmCliError && (isStagedGuardRefusal(error) || recoveryRefusalCodes.has(error.code))) {
+      if (isGithubMutationGuardRefusal(error) || (error instanceof PmCliError && recoveryRefusalCodes.has(error.code))) {
         const { code, reason, nextSteps, policy_violations, policy_violation_count } = error.context;
         throw createPmCliExpectedError(`${prefix}: ${error.message} Nothing was refreshed.`,
           { exitCode: error.exitCode, context: { code, reason, nextSteps, policy_violations, policy_violation_count } });

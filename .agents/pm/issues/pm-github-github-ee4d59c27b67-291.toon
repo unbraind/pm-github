@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T08:29:35.981Z"
+updated_at: "2026-12-03T13:03:20.045Z"
 author: pm-github
-comments[51]{created_at,author,text}:
+comments[60]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -60,6 +60,15 @@ comments[51]{created_at,author,text}:
   "2026-12-03T07:58:49.150Z",codex-sol,"Node 22 corrective verification passed 12/12 by name across the five relevant files, including all five failures from run 47058765318 and the original review regressions. The newly linked PM test command passed 5/5. Build, types, docstrings, source inventory and diff checks passed."
   "2026-12-03T08:27:53.352Z",codex-sol,"Exact-head CI for eb46b97 passed all 2446 Node 22 tests. Node 26 completed the tests and reported 99.94 percent branch coverage in the release gate, with gaps in ordinary non-staged refusal handling. Added a real-tracker regression for live provider-link, cancellation, and open finalization guard failures. The 100 percent thresholds are unchanged."
   "2026-12-03T08:29:30.528Z",codex-sol,"Focused Node 26 V8 run passed 7/7 and reached every branch around plain import refusal handling, including each line reported by the failed release gate. The new PM-linked test passed 1/1 across five live failure scenarios. Test typecheck and lint passed."
+  "2026-12-03T12:49:12.270Z",codex-sol,"Continuing PR #326 from d036dc0. Read all five review threads. Audit every import and edge recovery boundary for typed guard refusal propagation and test the two live paths, unavailable dependency validation, preview lease contention, and the linked command from fresh dependencies. Main has advanced through PR #325 with overlapping import paths, so reconcile that change before implementing the fixes."
+  "2026-12-03T13:03:03.318Z",codex-sol,"Catch audit, mutations: applyPlainImportEntry checks marked refusals at the native create/update and persistImportFidelity boundaries before its best-effort step classification. persistImportFidelity and appendGithubComment let the native write reject. The plain staged/live loops only handle PlainImportStepError. syncGithubCommentsToAnnotations propagates marked append refusals and keeps ordinary comment read/append failures retryable. Citation writes rethrow their errors. commitGithubImportTransactionUnchecked preserves the primary marked refusal after journal cleanup, including an AggregateError; the outer transaction catch only performs ownership cleanup and rethrows. The live and disposable bridges mark errors from the same ambient guard dispatch. Refresh staging preserves the typed refusal in its command diagnostic."
+  "2026-12-03T13:03:04.971Z",codex-sol,"Catch audit, dependency and read-only paths: file-move dependency metadata, the pre-edge snapshot, native edge applier, edge dispatch and post-edge cycle advisory all propagate marked guard refusals. Ordinary snapshot failures make preview validation unavailable and carry a reason. Missing endpoints remain unresolved. Native workflow policy diagnostics keep their existing audit contract. The journal and plan read/parse/cleanup handlers handle storage or fail closed; the terminal SDK receipt check fails closed. Settings and staged annotation reads have no mutation. Lifetime, ownership, citation, API and JSON parsing catches classify their own error types; ownership and reserved-ID adapters rethrow other write errors."
+  "2026-12-03T13:03:06.662Z",codex-sol,"PRRT_kwDOTbN4pM6_EvQs revert proof: disabling live guard marking only made the two-issue plain test fail with Missing expected rejection. The reverted run skipped the refused closed mirror and imported the second issue. Fixed code rejects with fixture_closed_finalizer_refused and leaves only the first, open mirror."
+  "2026-12-03T13:03:08.458Z",codex-sol,"PRRT_kwDOTbN4pM6_EvRB revert proof: disabling live guard marking only made gated atomic apply on unchanged mirrors pass the privacy gate, report no item transaction and return successfully after the edge was refused. The test failed with Missing expected rejection. Fixed code reports fixture_edge_refused in gated preview and apply, and in ungated apply, in both modes."
+  "2026-12-03T13:03:10.172Z",codex-sol,"PRRT_kwDOTbN4pM6_EvRI revert proof: discarding only the staged edge results restored the false verification and left dependencyValidation undefined. The regression passes in plain, atomic changed and atomic unchanged previews. A successful snapshot with an absent endpoint reports one unresolved reference."
+  "2026-12-03T13:03:11.988Z",codex-sol,"PRRT_kwDOTbN4pM6_EvQw revert proof: restoring the atomic-only snapshot condition made the ungated preview fail with the existing mirror locked by its live owner. Fixed code previews the update while the original lease remains held."
+  "2026-12-03T13:03:14.083Z",codex-sol,"PRRT_kwDOTbN4pM6_EvQo revert proof: a disposable checkout with dependencies available and no dist directory failed the linked JSON CLI case with ENOENT when its build was omitted. The case passed after building in the same checkout. Replaced the immutable test command with one history-recorded pm test invocation, retaining the file, options and timeout. The updated PM-linked policy suite passed 47/47."
+  "2026-12-03T13:03:16.505Z",codex-sol,"Reconciled main at 5ce48c8 and kept stale-body replacement, file-move privacy and terminal recovery checks. A history-free atomic preview retains the projection and labels mutation validation unavailable because the SDK cannot stage a restorable update. The inherited legacy recovery fixtures now remove closure heads together with finalizer rows. Build, test typecheck, docstrings, lint and ownership inventory passed. Focused verification across import-workflow-policy, import-gate and review-round3-identity passed 14/14 after reconciliation. Existing Node 26 run at d036dc0 reached the 30-minute cap, tracked separately in pm-github#333."
 files[10]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
@@ -72,15 +81,6 @@ files[10]{path,scope}:
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
 tests[6]:
-  - command: node --test --test-concurrency=1 test/import-workflow-policy.test.ts
-    path: test/import-workflow-policy.test.ts
-    scope: project
-    timeout_seconds: 900
-    provenance:
-      author: codex-agent
-      created_at: "2026-11-30T23:31:05.967Z"
-      source_kind: local_mutation
-      source_ref: fix/gated-preview-policy-validation
   - command: node --test --test-concurrency=1 test/refresh.test.ts
     scope: project
     provenance:
@@ -119,6 +119,15 @@ tests[6]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T08:28:54.830Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: npm run build && node --test --test-concurrency=1 test/import-workflow-policy.test.ts
+    path: test/import-workflow-policy.test.ts
+    scope: project
+    timeout_seconds: 900
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T12:57:30.066Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:

@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { close, create, get, update, getHistoryPath, init, listAllComplete, mutateItem, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, rethrowImportPolicy, runImport, validateGithubImportPlan, type GhIssue } from "../index.ts";
 import { withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
 import { seedExistingItem } from "./helpers/import-mirror.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { packedFixtureEnvironment } from "./helpers/packed-fixture.ts";
-import { withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
+import { captureStderr, withEnv, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
 
 const repo = "fixture/project";
 const packageRoot = join(import.meta.dirname, "..");
@@ -563,7 +563,6 @@ test("plain live refusals preserve provider links, cancellation diagnostics and 
     { source: linked, operation: "import", error: /Fixture live refusal/ },
     { source: canceled, operation: "import", error: /Could not cancel GitHub issue/ },
     { source: issue(1, "open"), operation: "import", error: { code: "fixture_live_refused" } },
-    { source: issue(4, "closed"), operation: "import", error: /Imported 0 issue/ },
   ];
   for (const { source, operation, error } of cases) {
     await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
@@ -577,6 +576,102 @@ test("plain live refusals preserve provider links, cancellation diagnostics and 
         resolveToken: () => undefined, fetchIssues: async () => [source],
       }), error);
     });
+  }
+});
+
+test("plain live finalizer refusal stops a batch before the second issue", async t => {
+  const { pmRoot } = await tracker(t);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-closed-finalizer", run: context => {
+        if (context.operation === "import" && context.after?.metadata.status === "closed") {
+          return { allow: false, code: "fixture_closed_finalizer_refused", message: "Fixture finalizer denied closure.", remediation: "Use a permitted closure." };
+        }
+      } }] });
+    await assert.rejects(runImport(repo, pmRoot, parseImportOptions({}), {
+      resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed"), issue(2, "open")],
+    }), { code: "fixture_closed_finalizer_refused" });
+  });
+  const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  assert.deepEqual(items.map(item => [item.title, item.status]), [["Issue 1", "open"]]);
+});
+
+test("policy-free dependency guard refusal fails preview and apply, including unchanged atomic mirrors", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const issues = [{ ...issue(1, "open"), body: "Blocked by #2" }, issue(2, "open")];
+  const dependencies = { resolveToken: () => undefined, fetchIssues: async () => issues };
+  await runImport(repo, pmRoot, parseImportOptions({ atomic: true }), dependencies);
+  const before = durableSnapshot(pmRoot);
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-edge-denial", run: context => {
+        if (!context.after?.metadata.dependencies?.some(edge => edge.kind === "blocked_by")) return;
+        // A thrown host error may have an arbitrary reason. Only the guard
+        // dispatch can establish where this refusal came from.
+        if (context.dry_run) throw new PmCliError("Fixture edge preview refusal.", 1, { code: "fixture_edge_refused" });
+        return { allow: false, code: "fixture_edge_refused", remediation: "Use a permitted edge." };
+      } }] });
+    for (const [atomic, gate, dryRun] of [
+      [true, true, true], [true, true, false], [true, false, false],
+      [false, true, true], [false, true, false], [false, false, false],
+    ]) {
+      await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ atomic, gate, dryRun, linkDeps: true }), dependencies),
+        { code: "fixture_edge_refused" });
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+    }
+  });
+});
+
+test("gated dependency validation reports an unavailable staged edge snapshot", async t => {
+  const issueWithEdge = { ...issue(1, "open"), body: "Blocked by #2" };
+  for (const [atomic, changed] of [[false, true], [true, true], [true, false]]) {
+    const { pmRoot } = await tracker(t, ["close"]);
+    const issues = [issueWithEdge];
+    const fetch = { resolveToken: () => undefined, fetchIssues: async () => issues };
+    if (!changed) await runImport(repo, pmRoot, parseImportOptions({ atomic }), fetch);
+    const opts = parseImportOptions({ atomic, gate: true, dryRun: true, linkDeps: true });
+    const before = durableSnapshot(pmRoot);
+    let reads = 0;
+    const { result, stderr } = await captureStderr(() => runImport(repo, pmRoot, opts, {
+      ...fetch, listItemMetadata: root => {
+        if (reads++ === 0) return listAllItemMetadata(root);
+        throw new Error("Fixture staged edge snapshot unavailable");
+      },
+    }));
+    assert.equal(reads, 2);
+    assert.equal(Reflect.get(result, "dependencyValidation"), "unavailable");
+    assert.deepEqual(Reflect.get(result, "dependencyLinkFailures"), ["dependency linking skipped: Fixture staged edge snapshot unavailable"]);
+    assert.match(stderr.join("\n"), /dependency validation unavailable/);
+    assert.doesNotMatch(stderr.join("\n"), /plan verified/);
+
+    const verified = await captureStderr(() => runImport(repo, pmRoot, opts, fetch));
+    assert.match(verified.stderr.join("\n"), /plan verified/);
+    assert.equal(Reflect.get(verified.result, "dependencyValidation"), undefined);
+    assert.equal(Reflect.get(verified.result, "unresolvedDependencyRefs"), 1);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  }
+});
+
+test("ungated atomic dry run succeeds while an existing mirror has a live item lease", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const source = issue(1, "open");
+  const opts = parseImportOptions({ atomic: true });
+  await runImport(repo, pmRoot, opts, { resolveToken: () => undefined, fetchIssues: async () => [source] });
+  const { items: [mirror] } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  const { locks } = await readSettings(pmRoot);
+  const lease = await acquireLockLease(pmRoot, mirror!.id, locks.ttl_seconds, "fixture-writer");
+  try {
+    const before = durableSnapshot(pmRoot);
+    const preview = await withEnv({ PM_LOCK_WAIT_MS: "0" }, () => runImport(repo, pmRoot, { ...opts, dryRun: true }, {
+      resolveToken: () => undefined, fetchIssues: async () => [{ ...source, title: "Revised source" }],
+    }));
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+    await lease.fence(async () => {});
+  } finally {
+    await lease.release();
   }
 });
 
@@ -929,9 +1024,9 @@ test("round two: previews refuse denied annotations while policy-free applies re
           attempts.push(context.dry_run);
           return { allow: false, code: "fixture_annotation_refused", remediation: "Retry the annotation when the guard permits it." };
         } }] });
-      await assert.rejects(run(true), /1 planned write\(s\) failed/);
+      await assert.rejects(run(true), { code: "fixture_annotation_refused" });
       assert.deepEqual(snapshot(pmRoot), before);
-      await assert.rejects(run(false), /1 planned write\(s\) failed/);
+      await assert.rejects(run(false), { code: "fixture_annotation_refused" });
       const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
       assert.equal(items.length, 1);
       assert.equal(items[0]!.status, "closed");
