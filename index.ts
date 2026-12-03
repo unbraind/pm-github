@@ -3971,10 +3971,12 @@ export async function runImport(
   const exportBindings = new Map<number, PmItem>();
   const itemsById = new Map(existingItems.flatMap(item => item.id ? [[item.id, item] as const] : []));
   for (const binding of readExportBindings(pmRoot, repo)) {
+    const key = `${binding.repo}#${binding.number}`;
+    if (!importTargets.has(key)) continue;
     const bound = itemsById.get(binding.id);
     if (!bound) continue;
     if (exportBindings.has(binding.number)) {
-      throw new GithubImportOwnershipError(bound.id!, `${repo.toLowerCase()}#${binding.number}`, [`${repo.toLowerCase()}#${binding.number} claimed by ${exportBindings.get(binding.number)!.id}`]);
+      throw new GithubImportOwnershipError(bound.id!, key, [`${key} claimed by ${exportBindings.get(binding.number)!.id}`]);
     }
     exportBindings.set(binding.number, bound);
   }
@@ -4921,18 +4923,20 @@ export async function applyExportPlan(
     throw new CommandError("Export entry belongs to a different repository.", EXIT_CODE.USAGE);
   }
   try {
-    for (const entry of plan) {
+    for (const draft of plan) {
       let root = context?.options.pmRoot ?? pmRoot;
       if (context && !root) {
         const corpus = context.options.corpus ?? context.items;
-        const item = context.items.find(item => item.id === entry.id);
+        const item = context.items.find(item => item.id === draft.id);
         const ownership = buildGithubOwnershipIndex(corpus, [repo]);
         const keys = item ? githubOwnedIdentityKeys(item, ownership) : [];
         const number = keys.filter(key => key.startsWith(`${repo.toLowerCase()}#`)).map(key => Number(key.split("#")[1]))[0];
-        if (number !== entry.number) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", `${repo.toLowerCase()}#${entry.number ?? "new"}`, item ? githubOwnershipClaims(item).claims : ["missing tracker item"]);
+        if (number !== draft.number) throw new GithubImportOwnershipError(draft.id ?? "<unknown>", `${repo.toLowerCase()}#${draft.number ?? "new"}`, item ? githubOwnershipClaims(item).claims : ["missing tracker item"]);
       }
-      if (!root && Object.hasOwn(entry, "target_repo") && entry.id) root = sdkResolvePmRoot(process.cwd(), process.env.PM_PATH);
-      await beforeWrite?.(entry);
+      if (!root && Object.hasOwn(draft, "target_repo") && draft.id) root = sdkResolvePmRoot(process.cwd(), process.env.PM_PATH);
+      await beforeWrite?.(draft);
+      // Validate and dispatch the same operation across the reservation wait.
+      const entry = { ...draft };
       const p = entry.payload;
       try {
         const url = `${githubApiBase()}/repos/${repo}/issues`;

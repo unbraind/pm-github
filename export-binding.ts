@@ -1,4 +1,5 @@
 /** Durable, repository-scoped issue identities for outbound REST export. */
+import { createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { unlink } from "node:fs/promises";
@@ -43,17 +44,18 @@ export function readExportBinding(root: string, repo: string, id: string): Expor
 
 /** Scan one repository's confirmed bindings once per import snapshot; a pending reservation never links. */
 export function readExportBindings(root: string, repo: string): Array<ExportBinding & { number: number }> {
+  const directory = join(root, "github-exports");
   let files: string[];
-  try { files = readdirSync(join(root, "github-exports")); }
+  try { files = readdirSync(directory); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(directory, { throwIfNoEntry: false }) === undefined) return [];
     throw new Error("Could not read the GitHub export bindings for " + repo + ".");
   }
   const lc = repo.toLowerCase();
   const result: Array<ExportBinding & { number: number }> = [];
   for (const file of files.sort()) {
     if (!file.endsWith(".json")) continue;
-    const record = join(root, "github-exports", file);
+    const record = join(directory, file);
     let bytes: string;
     try { bytes = readFileSync(record, "utf8"); }
     catch (error) {
@@ -112,8 +114,17 @@ export async function createExportIssue(root: string, repo: string, id: string, 
   catch (error) {
     // A definitive client refusal is safe to retry after its cause is corrected.
     if (isGithubHttpRefusal(error) && /^github_api_http_4\d\d$/.test(String(error.code)) && error.code !== "github_api_http_408") {
-      await unlink(file);
-      await syncGithubStatePath(dirname(file), true);
+      let cleanup = "remove";
+      try {
+        await unlink(file);
+        cleanup = "flush removal of";
+        await syncGithubStatePath(dirname(file), true);
+      } catch (cleanupError) {
+        const code = (cleanupError as NodeJS.ErrnoException).code;
+        throw createPmCliExpectedError(`${error.message} Could not ${cleanup} the GitHub export reservation${code ? ` (${code})` : ""}.`, {
+          exitCode: error.exitCode, context: error.context, cause: error,
+        });
+      }
       throw error;
     }
     return { id, outcome: "ambiguous" };

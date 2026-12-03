@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#304","github_author:unbraind"
 created_at: "2026-11-28T05:30:54Z"
-updated_at: "2026-12-03T01:51:02.135Z"
+updated_at: "2026-12-03T05:52:19.429Z"
 author: pm-github
-comments[31]{created_at,author,text}:
+comments[40]{created_at,author,text}:
   "2026-11-29T15:27:07.562Z",codex-agent,"Reproduced on d3ef365. Two plans for one unlinked native item each reported created=1, with two issue POSTs and no returned number. Both registered entry points share the REST apply loop. The separate Projects attachment path is already tracked by #303."
   "2026-11-29T15:33:47.635Z",codex-agent,"Design: reserve a repository/item binding before POST and replace it atomically with the returned issue number. The export planner and apply-time ownership check consult the same binding. Preserve ambiguous attempts across restarts, report the confirmed number on local persistence failure, and permit a new attempt after a definitive refusal. An export-specific record preserves existing issue-form guarantees and supports exporting a native item to multiple repositories."
   "2026-11-29T15:39:40.031Z",codex-agent,"Behavioral revert proofs in disposable source copies: replacing exclusive publication let the competing sender create while the first was in flight. Suppressing the confirmed number changed already_bound to ambiguous on the second native plan. Clearing the pending record after a dropped response produced 2 POSTs instead of 1. Restoring generic retries yielded 5 POSTs on 503 and 6 with redirects. Omitting the public creates rows failed all four packed assertions (npm/Bun, JSON/TOON). Each mutation was isolated and restored. The fixed linked regression passed."
@@ -40,15 +40,25 @@ comments[31]{created_at,author,text}:
   "2026-12-03T01:24:14.657Z",codex-sol,"The four linked neighboring test files passed 131/131. The final status and routing rerun passed 6/6, including a failed fresh read and a local status change between reads. Reverting the leased GET failed both final state-comparison cases. The focused changed-path run passed 17/17 and exercised every branch in the binding scan and leased binding check. Project-only strict health and validate passed. The tracker item is open and unclaimed. Exact PR checks will be monitored after push."
   "2026-12-03T01:50:09.344Z",codex-sol,"Exact head 4960272 failed Node 22 in the durable recovery case for pre-journal ownership lease contention (2433 passed, 1 failed). The competing-binding check took the lease outside the native guard before it could classify the contention as a retained-plan outcome. The local Node 22 revert proof reproduced the exact changed title where the original saved title was expected. The binding check now runs inside the existing native guard under the same lease. CI https://github.com/unbraind/pm-github/actions/runs/47011481133/job/143930177308."
   "2026-12-03T01:51:02.132Z",codex-sol,"Node 22 local verification passed the pinned durable recovery test 21/21, including the saved-plan case that failed on 4960272. Seven selected export and import binding cases also passed on Node 22, including late competing bindings in both plain and atomic apply. Typecheck, build, lint, docstrings and the regenerated ownership inventory check passed."
+  "2026-12-03T05:40:54.331Z",codex-sol,"Verified the existing PR head and the seven unresolved CodeRabbit findings. This round covers binding directory absence, definitive-refusal cleanup, selected import ownership, checked REST dispatch, receipt exit status, and both test harness findings. The named export creation test file covers these changes."
+  "2026-12-03T05:45:48.579Z",codex-sol,"PRRT_kwDOTbN4pM6-8dd8 revert proof: removing the directory lstat guard let the dangling-symlink import proceed instead of rejecting. The test also accepts genuine absence and imports onto the original owner after the target is restored."
+  "2026-12-03T05:45:53.619Z",codex-sol,"PRRT_kwDOTbN4pM6-8dd- revert proof: restoring bare unlink and directory sync masked HTTP 422 with EISDIR for failed removal and with the injected directory flush error for failed durability. Both focused Node regressions exited 1."
+  "2026-12-03T05:45:57.424Z",codex-sol,"PRRT_kwDOTbN4pM6-8deD revert proof: removing the selected-key guard made --issue 92 fail with the existing issue 91 ownership conflict. The fixed case imports 92 and still refuses 91 before writing."
+  "2026-12-03T05:46:02.398Z",codex-sol,"PRRT_kwDOTbN4pM6-8deJ revert proof: dispatching the mutable draft again sent PATCH to issue 92 after the filesystem publication checkpoint. The fixed Node test confirms one POST and the returned issue 93 binding."
+  "2026-12-03T05:46:08.927Z",codex-sol,"PRRT_kwDOTbN4pM6-8deP revert proof: restoring the old unconditional no-writes wording failed the README assertion. The runtime control confirms empty and all-already-bound plans succeed with zero writes."
+  "2026-12-03T05:46:14.401Z",codex-sol,"PRRT_kwDOTbN4pM6-8deY negative control: changing only the generic total-failure mapping to USAGE produced exit code 2 and failed the HTTP 422 test, which requires exit code 1 and the no-confirmed-writes diagnostic."
+  "2026-12-03T05:46:19.866Z",codex-sol,"PRRT_kwDOTbN4pM6-8dec revert proof: removing the pre-pack build from a disposable checkout without dist made the focused Bun test fail because the packed entrypoint was absent."
+  "2026-12-03T05:52:15.639Z",codex-sol,"All seven isolated revert or negative controls failed as expected. Final named tests: npm run build && node --test --test-concurrency=1 test/export-creation.test.ts passed 41/41 via the pinned pm linked-test runner. bun test --timeout 600000 test/export-creation.test.ts started without dist and passed 39 with two Node-only filesystem fault injections skipped. The packed case builds when needed and runs all four npm/Bun and JSON/TOON combinations without nested node:test calls. Mock and replay runs disabled telemetry and Sentry."
 files[4]{path,scope}:
   export-binding.ts,project
   index.ts,project
   test/export-creation.test.ts,project
   test/review-import-identity.test.ts,project
-tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[4]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   npm run build && node --test --test-concurrency=1 test/export-creation.test.ts,project,900,codex-sol,"2026-11-30T19:15:35.378Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=2 test/handler-failures.test.ts test/round-seventeen.test.ts test/review-import-identity.test.ts test/identity-inventory.test.ts,project,900,codex-sol,"2026-12-03T01:21:24.742Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=1 test/durable-recovery.test.ts,project,900,codex-sol,"2026-12-03T01:50:16.063Z",local_mutation,fix/fence-repeated-rest-issue-creation
+  bun test --timeout 600000 test/export-creation.test.ts,project,900,codex-sol,"2026-12-03T05:43:38.664Z",local_mutation,fix/fence-repeated-rest-issue-creation
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

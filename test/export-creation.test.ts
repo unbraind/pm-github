@@ -1,14 +1,14 @@
 /** Exercise native REST export with real trackers and a synthetic repository. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { acquireLockLease, init, create, createPmCliExpectedError, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, init, create, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { applyExportPlan, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
+import extension, { applyExportPlan, applyOutcomeError, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
 import { createExportIssue, exportBindingFile, readExportBinding, readExportBindings } from "../export-binding.ts";
 import { githubHttpRefusal } from "../github-http-error.ts";
 import { captureStderr, jsonResponse, withMockGithub, withEnv } from "./helpers/mock-github-server.ts";
@@ -139,6 +139,29 @@ function remoteIssue(number: number): GhIssue {
     created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/${number}` };
 }
 
+test("a dangling binding directory refuses an import before it can duplicate a native item", async () => tracker(async (root, id) => {
+  assert.deepEqual(readExportBindings(root, repo), []);
+  await createExportIssue(root, repo, id, async () => ({ number: 84 }));
+  const directory = join(root, "github-exports");
+  const missingTarget = join(root, "restored-exports");
+  const backup = join(root, "backup-exports");
+  renameSync(directory, backup);
+  symlinkSync(missingTarget, directory, "dir");
+  const before = await itemBytes(root, id);
+  const importing = () => runImport(repo, root, parseImportOptions({ atomic: true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [remoteIssue(84)], fetchIssueComments: async () => [],
+  });
+  await assert.rejects(importing, /Could not read the GitHub export bindings for/);
+  assert.deepEqual(await itemBytes(root, id), before);
+  assert.deepEqual((await listAllComplete({}, { pmRoot: root })).items.map(item => item.id), [id]);
+
+  renameSync(backup, missingTarget);
+  const restored = await importing();
+  assert.ok("imported" in restored);
+  assert.equal(restored.imported, 0);
+  assert.equal(restored.updated, 1);
+}));
+
 for (const atomic of [false, true]) test(`an export confirmed after the import scan fences the stale create (atomic=${atomic})`, async () => tracker(async (root, id) => {
   const started = signal(), finish = signal();
   const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
@@ -183,7 +206,7 @@ test("the documented pending recovery links the verified URL before import", asy
   assert.equal(corpus.items[0]!.github_url, issue.html_url);
 }));
 
-test("two items bound to one issue number refuse the import before any write", async () => tracker(async (root, id) => {
+test("duplicate bindings refuse the selected issue and allow an unrelated issue", async () => tracker(async (root, id) => {
   const second = await create({ title: "Second item", type: "Task" }, { pmRoot: root, noExtensions: true });
   await createExportIssue(root, repo, id, async () => ({ number: 91 }));
   await createExportIssue(root, repo, second.item.id, async () => ({ number: 91 }));
@@ -199,6 +222,15 @@ test("two items bound to one issue number refuse the import before any write", a
   const corpus = decodeCompletePmItems(await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true }));
   assert.equal(corpus.length, 2);
   assert.ok(corpus.every(item => item.github_url === undefined));
+
+  await withMockGithub((_req, res) => jsonResponse(res, 200, remoteIssue(92)), async server => {
+    const unrelated = await runImport(repo, root, parseImportOptions({ issue: "92", atomic: true }),
+      { resolveToken: () => undefined, fetchIssueTimeline: async () => [], fetchIssueComments: async () => [] });
+    assert.ok("imported" in unrelated);
+    assert.equal(unrelated.imported, 1);
+    assert.deepEqual(server.requests.map(req => req.url), [`/repos/${repo}/issues/92`]);
+  });
+  assert.deepEqual(await Promise.all([id, second.item.id].map(itemId => itemBytes(root, itemId))), before);
 }));
 
 for (const stage of ["planning", "apply"] as const) for (const atomic of [false, true]) {
@@ -227,13 +259,28 @@ test("a definitive export refusal follows the documented generic failure path", 
   await withMockGithub((_req, res) => jsonResponse(res, 422, {}), async server => {
     const h = await harness;
     await assert.rejects(() => h.runExporter({ exporter: "github", pmRoot: root, global: { json: true }, options: { repo, ids: id, apply: true } }),
-      (error: Error & { code?: string }) => {
-        assert.notEqual(error.code, "github_export_ambiguous");
-        assert.doesNotMatch(error.message, /github_export_ambiguous/);
+      (error: Error & { exitCode?: number }) => {
+        assert.equal(error.exitCode, EXIT_CODE.GENERIC_FAILURE);
+        assert.match(error.message, /no issue writes were confirmed/);
         return true;
       });
     assert.deepEqual(server.requests.map(req => req.method), ["POST"]);
   });
+}));
+
+test("an empty export and an all-already-bound replay both succeed without writes", async () => tracker(async (root, id) => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  assert.match(readme, /An empty plan and an all-`already_bound` replay both exit successfully/);
+  const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  await createExportIssue(root, repo, id, async () => ({ number: 17 }));
+  const rejectSend = async () => assert.fail("Unexpected export request");
+  const empty = await applyExportPlan([], repo, undefined, rejectSend);
+  const replay = await applyExportPlan(plan, repo, undefined, rejectSend);
+  assert.deepEqual(replay.creates?.map(row => row.outcome), ["already_bound"]);
+  for (const [entries, result] of [[[], empty], [plan, replay]] as const) {
+    assert.deepEqual([result.created, result.updated, result.failed], [0, 0, 0]);
+    assert.equal(applyOutcomeError([...entries], result, repo), undefined);
+  }
 }));
 
 test("the ownership inventory routes status PATCH and tracked export separately", () => {
@@ -525,6 +572,60 @@ test("exclusive reservation is visible before the first transport completes", as
   assert.equal(readExportBinding(root, repo, id)?.number, 31);
 }));
 
+// Node can rebind the filesystem's named ESM imports at the exact publication boundary.
+const builtinRebindTest = process.versions.bun ? test.skip : test;
+builtinRebindTest("editing a create plan during reservation cannot dispatch a PATCH", async () => tracker(async (root, id) => {
+  const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+  const file = exportBindingFile(root, repo, id);
+  const link = fs.promises.link;
+  const requests: string[] = [];
+  fs.promises.link = async (source, target) => {
+    await link(source, target);
+    if (target === file) Object.assign(plan[0]!, { action: "update", number: 92 });
+  };
+  syncBuiltinESMExports();
+  try {
+    const result = await applyExportPlan(plan, repo, undefined, async (method, url) => {
+      requests.push(`${method} ${new URL(url).pathname}`);
+      return { number: 93 };
+    });
+    assert.equal(plan[0]!.action, "update");
+    assert.deepEqual(requests, [`POST /repos/${repo}/issues`]);
+    assert.equal(result.created, 1);
+    assert.equal(readExportBinding(root, repo, id)?.number, 93);
+  } finally { Object.assign(fs.promises, { link }); syncBuiltinESMExports(); }
+}));
+
+test("an HTTP refusal survives failure to remove its reservation", async () => tracker(async (root, id) => {
+  const refusal = githubHttpRefusal(422, "POST", "/issues", "fixture");
+  const file = exportBindingFile(root, repo, id);
+  await assert.rejects(() => createExportIssue(root, repo, id, async () => {
+    rmSync(file);
+    mkdirSync(file);
+    throw refusal;
+  }), { code: refusal.code, exitCode: refusal.exitCode, cause: refusal,
+    message: /HTTP 422.*Could not remove the GitHub export reservation/ });
+}));
+
+builtinRebindTest("an HTTP refusal survives failure to flush reservation removal",
+  { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
+    const refusal = githubHttpRefusal(422, "POST", "/issues", "fixture");
+    const directory = join(root, "github-exports");
+    const open = fs.promises.open;
+    try {
+      await assert.rejects(() => createExportIssue(root, repo, id, async () => {
+        fs.promises.open = async (target, flags, mode) => {
+          if (target === directory) throw new Error("Directory flush failed");
+          return open(target, flags, mode);
+        };
+        syncBuiltinESMExports();
+        throw refusal;
+      }), { code: refusal.code, exitCode: refusal.exitCode, cause: refusal,
+        message: /HTTP 422.*Could not flush removal of the GitHub export reservation/ });
+      assert.equal(readExportBinding(root, repo, id), undefined);
+    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+  }));
+
 test("only a definitive refusal releases a create reservation", async () => tracker(async (root, id) => {
   const file = exportBindingFile(root, repo, id);
   await assert.rejects(() => createExportIssue(root, repo, id, async () => new Response('{"number":1}', { status: 404 })), { code: "github_api_http_404" });
@@ -598,11 +699,15 @@ test("confirmed remote identity survives a failed local confirmation in the rece
   assert.equal(sends, 0);
 }));
 
-test("packed npm and Bun consumers report confirmed and ambiguous delivery in JSON and TOON", { timeout: 600_000 }, async t => {
+test("packed npm and Bun consumers report confirmed and ambiguous delivery in JSON and TOON", { timeout: 600_000 }, async () => {
   const pkg = join(import.meta.dirname, ".."), cli = join(pkg, "node_modules/@unbrained/pm-cli/dist/cli.js");
   await withPackedFixture(mkdtempSync(join(tmpdir(), "pm-export-package-")), async ({ root, env }) => {
     const pmRoot = join(root, ".agents/pm");
     const environment = { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" };
+    if (!existsSync(join(pkg, "dist/index.js"))) {
+      const build = await boundedCli("npm", ["run", "build"], pkg, environment);
+      assert.equal(build.code, 0, build.stderr || build.stdout);
+    }
     await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { cwd: root, pmRoot, noExtensions: true });
     writeFileSync(join(root, "package.json"), "{}");
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
@@ -620,24 +725,25 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
       if (JSON.parse(body).title === "Dropped") res.destroy();
       else jsonResponse(res, 201, { number: ++number });
     }, async server => {
-      for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) await t.test(`${runner} ${format}`, async () => {
+      for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) {
+        const label = `${runner} ${format}`;
         const prefix = runner === "npm" ? ["exec", "--offline", "--", "pm"] : ["--bun", cli];
         const ids = await Promise.all(["Confirmed", "Dropped"].map(async title => (await create({ type: "Task", title }, { pmRoot, noExtensions: true })).item.id));
         const run = (selected: string[]) => boundedCli(runner, [...prefix, "--path", pmRoot, "--output-format", format, "github", "export", "--repo", repo, "--ids", selected.join(","), "--apply"], root, { ...environment, PM_GITHUB_API_BASE: server.baseUrl });
         const start = server.requests.length;
         const mixed = await run(ids);
-        assert.equal(mixed.code, 0, mixed.stderr);
+        assert.equal(mixed.code, 0, `${label}: ${mixed.stderr}`);
         const report: ExportApplyResult = format === "json" ? JSON.parse(mixed.stdout) : decode(mixed.stdout) as unknown as ExportApplyResult;
         assert.deepEqual([report.created, report.failed], [1, 1]);
         assert.ok(Array.isArray(report.creates), "receipt must expose create outcomes");
         assert.equal(report.creates!.find(row => row.id === ids[0])?.url, `https://github.com/${repo}/issues/${number}`);
         assert.equal(report.creates!.find(row => row.id === ids[1])?.outcome, "ambiguous");
         const replay = await run([ids[1]!]);
-        assert.equal(replay.code, 1);
+        assert.equal(replay.code, 1, `${label}: ${replay.stderr}`);
         assert.match(replay.stderr, /github_export_ambiguous/);
         assert.match(replay.stderr, new RegExp(ids[1]!));
         const changed = await run([ids[0]!]);
-        assert.equal(changed.code, 0, changed.stderr);
+        assert.equal(changed.code, 0, `${label}: ${changed.stderr}`);
         assert.deepEqual(server.requests.slice(start).map(req => req.method), ["POST", "POST", "PATCH"]);
         assert.equal(server.requests.at(-1)!.url, `/repos/${repo}/issues/${number - 1}`);
         const pair = await Promise.all(["First candidate", "Second candidate"].map(async title => (await create({ type: "Task", title }, { pmRoot, noExtensions: true })).item));
@@ -651,7 +757,7 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
         }, async refusal => {
           const aborted = await boundedCli(runner, [...prefix, "--path", pmRoot, "--output-format", format, "github", "export",
             "--repo", repo, "--ids", pair.map(item => item.id).join(","), "--apply"], root, { ...environment, PM_GITHUB_API_BASE: refusal.baseUrl });
-          assert.equal(aborted.code, 2, aborted.stderr);
+          assert.equal(aborted.code, 2, `${label}: ${aborted.stderr}`);
           const expected = { repo, creates: [
             { id: createdId, outcome: "created", number: confirmed, url: `https://github.com/${repo}/issues/${confirmed}` },
           ] };
@@ -669,7 +775,7 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
           }
           assert.equal(refusal.requests.length, 1);
         });
-      });
+      }
     });
   });
 });
