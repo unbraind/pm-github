@@ -376,7 +376,7 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   let unchanged = 0;
   let missing = 0;
   let filtered = 0;
-  const context = { statuses: workspace.statuses, items, snapshotWorkspace: { ...workspace, pmRoot },
+  const context = { statuses: workspace.statuses, items, snapshotWorkspace: opts.dryRun ? undefined : { ...workspace, pmRoot },
     releases: readImportReleases(pmRoot), timeline: fetchImportTimeline };
   for (let offset = 0; offset < targets.length; offset += 100) {
     const batch = await fetchRefreshBatch(repo, targets.slice(offset, offset + 100), token);

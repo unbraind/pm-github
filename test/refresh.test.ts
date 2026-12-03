@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, cpSync, copy
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
-import { WorkspaceTransactionInterruptedError, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem, runWithActiveExtensions, setActiveExtensionHooks, type PmCliError } from "@unbrained/pm-cli/sdk";
+import { WorkspaceTransactionInterruptedError, acquireLockLease, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem, runWithActiveExtensions, setActiveExtensionHooks, type PmCliError } from "@unbrained/pm-cli/sdk";
 import extension, {
   buildAtomicImportMutations, deriveAtomicItemId, importGithubAtomic, listUnfinishedGithubImports,
   parseImportOptions, prepareGithubImport, readGithubImportPlan, resumeGithubImport,
@@ -202,6 +202,28 @@ test("review: refresh citation refusals distinguish staged and durable audit eff
       await assert.rejects(runRefresh("fixture/repo", pmRoot, {}), { code: "fixture_citation_refused" });
     });
     assert.equal((await get(mirror.id, {}, { pmRoot })).item.dependencies?.some(edge => edge.kind === "related") ?? false, false);
+  });
+}));
+
+test("refresh previews an unchanged item while a writer holds its live lease", async () => tracker(async (_directory, pmRoot) => {
+  const { item } = await createImportMirror({ title: "Mirror", tags: "gh:fixture/repo#1" }, { pmRoot });
+  await withMockGithub(transport({ i1: node() }), async () => {
+    await runRefresh("fixture/repo", pmRoot, { atomic: true });
+    const { locks } = await readSettings(pmRoot);
+    const lease = await acquireLockLease(pmRoot, item.id, locks.ttl_seconds, "fixture-writer");
+    try {
+      const before = snapshot(pmRoot);
+      for (const atomic of [false, true]) {
+        const preview = await withEnv({ PM_LOCK_WAIT_MS: "0" }, () => runRefresh("fixture/repo", pmRoot, { atomic, "dry-run": true }));
+        assert.equal(preview.unchanged, 1);
+        assert.equal(preview.updated, 0);
+        assert.deepEqual(preview.plan, [{ id: item.id, number: 1, changes: [] }]);
+      }
+      assert.deepEqual(snapshot(pmRoot), before);
+      await lease.fence(async () => {});
+    } finally {
+      await lease.release();
+    }
   });
 }));
 
