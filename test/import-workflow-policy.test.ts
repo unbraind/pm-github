@@ -49,8 +49,17 @@ function durableSnapshot(root: string) {
   return snapshot(root).filter(([file]) => !file!.startsWith("runtime/") && !file!.startsWith("search/"));
 }
 
+/** Record another writer's closure evidence through the native locked mutation. */
+async function recordClosure(pmRoot: string, id: string, closedAt: string, resolution: string) {
+  const fields = { github_closed_at: closedAt, closed_at: closedAt, completed_at: closedAt, resolution };
+  await mutateItem({ pmRoot, id, settings: await readSettings(pmRoot), author: "fixture", op: "import", mutate: document => {
+    Object.assign(document.metadata, fields);
+    return { changedFields: Object.keys(fields) };
+  } });
+}
+
 test("round three: atomic closure evidence is fenced against a newer closure and an ABA change", async t => {
-  for (const aba of [false, true]) {
+  for (const change of ["new-date", "same-date", "aba"]) {
     const { pmRoot } = await tracker(t, ["close"]);
     const first = issue(1, "closed");
     const next = { ...first, closed_at: "2026-03-01T10:00:00Z", updated_at: "2026-03-01T10:00:00Z" };
@@ -61,15 +70,12 @@ test("round three: atomic closure evidence is fenced against a newer closure and
     const { item } = await get(row!.id, { full: true }, { pmRoot });
     const plan = (await prepareGithubImport(next, repo, options, undefined, item, undefined,
       { items: [item], releases: [], timeline: async () => [] }))!;
-    const currentClosure = aba ? first.closed_at : next.closed_at;
-    const currentResolution = aba ? "Original evidence" : "Evidence for the newer closure";
+    const newEvidence = "Evidence for the newer closure";
+    const currentClosure = change === "new-date" ? next.closed_at : first.closed_at!;
+    const currentResolution = change === "aba" ? "Original evidence" : newEvidence;
     await assert.rejects(importGithubAtomic(pmRoot, repo, [plan], { onPlanStaged: async () => {
-      for (const [closedAt, resolution] of [[next.closed_at, "Evidence for the newer closure"], ...(aba ? [[currentClosure, currentResolution]] : [])]) {
-        await mutateItem({ pmRoot, id: row!.id, settings: await readSettings(pmRoot), author: "fixture", op: "import", mutate: document => {
-          Object.assign(document.metadata, { github_closed_at: closedAt, closed_at: closedAt, completed_at: closedAt, resolution });
-          return { changedFields: ["github_closed_at", "closed_at", "completed_at", "resolution"] };
-        } });
-      }
+      if (change === "aba") await recordClosure(pmRoot, row!.id, next.closed_at, newEvidence);
+      await recordClosure(pmRoot, row!.id, currentClosure, currentResolution);
     } }), /closure evidence changed/i);
     const { item: current } = await get(row!.id, {}, { pmRoot });
     assert.equal(current.github_closed_at, currentClosure);
@@ -77,8 +83,65 @@ test("round three: atomic closure evidence is fenced against a newer closure and
   }
 });
 
+test("atomic closure planning refuses a match removed before the locked snapshot", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const first = issue(1, "closed");
+  const options = parseImportOptions({ atomic: true });
+  const dependencies = { resolveToken: () => undefined, fetchIssues: async () => [first] };
+  await runImport(repo, pmRoot, options, dependencies);
+  const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  rmSync(join(pmRoot, "issues", `${items[0]!.id}.toon`));
+  await assert.rejects(runImport(repo, pmRoot, options, { ...dependencies, readItems: () => items }),
+    { code: "github_import_closure_changed" });
+});
+
+test("atomic closure planning rejects ABA during source rendering after the match read", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const options = parseImportOptions({ atomic: true });
+  const first = issue(1, "closed");
+  await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [first] });
+  const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+  await recordClosure(pmRoot, row!.id, first.closed_at!, "Evidence for the first closure");
+  const later = { ...first, closed_at: "2026-03-01T10:00:00Z", updated_at: "2026-03-01T10:00:00Z" };
+  const run = (fetchIssueTimeline?: () => Promise<[]>) => runImport(repo, pmRoot, options, {
+    resolveToken: () => undefined, fetchIssues: async () => [later], fetchIssueTimeline,
+  });
+  await assert.rejects(run(async () => {
+    await recordClosure(pmRoot, row!.id, later.closed_at, "Intervening evidence");
+    await recordClosure(pmRoot, row!.id, first.closed_at!, "Evidence for the first closure");
+    return [];
+  }), { code: "github_import_closure_changed" });
+  const current = (await get(row!.id, {}, { pmRoot })).item;
+  assert.equal(current.github_closed_at, first.closed_at);
+  assert.equal(current.resolution, "Evidence for the first closure");
+  await run();
+  const replanned = (await get(row!.id, {}, { pmRoot })).item;
+  assert.equal(replanned.github_closed_at, later.closed_at);
+  assert.equal(replanned.resolution, undefined);
+});
+
+test("atomic full import of an undated closure preserves a date written after planning", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const first = issue(1, "closed");
+  const options = parseImportOptions({ atomic: true });
+  await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [first] });
+  const [row] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+  const undated = { ...first, title: "Undated source closure", closed_at: null };
+  const entry = (await prepareGithubImport(undated, repo, options, undefined, row, undefined,
+    { items: [row!], releases: [], timeline: async () => [] }))!;
+  const newer = "2026-03-01T10:00:00Z";
+  const refusal = await importGithubAtomic(pmRoot, repo, [entry], {
+    onPlanStaged: () => recordClosure(pmRoot, row!.id, newer, "New closure evidence"),
+  }).catch((error: unknown) => error);
+  const current = (await get(row!.id, {}, { pmRoot })).item;
+  assert.equal(current.github_closed_at, newer);
+  assert.equal(current.resolution, "New closure evidence");
+  assert.ok(refusal instanceof PmCliError);
+  assert.equal(refusal.code, "github_import_closure_changed");
+});
+
 test("round three: closure fences replay their own recorded steps and admit older plans", async t => {
-  for (const legacy of [false, true]) {
+  for (const format of ["current", "resolution", "unversioned"]) {
     const { pmRoot } = await tracker(t, ["close"]);
     const options = parseImportOptions({ atomic: true });
     await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] });
@@ -93,11 +156,15 @@ test("round three: closure fences replay their own recorded steps and admit olde
         throw new WorkspaceTransactionInterruptedError("Fixture interrupted before finalization");
     } }), /durable journal is resumable/);
     const [record] = await listRetainedGithubImportPlans(pmRoot);
-    assert.ok(record?.resolutionHeads?.[row!.id]);
-    for (const resolutionHeads of [{}, { [row!.id]: "invalid" }])
-      assert.throws(() => validateGithubImportPlan({ ...record, resolutionHeads }), /invalid closure evidence history heads/);
-    if (legacy) {
-      const { resolutionHeads: _omitted, ...older } = record;
+    assert.ok(record?.closureHeads?.[row!.id]);
+    for (const closureHeads of [{}, { [row!.id]: "invalid" }])
+      assert.throws(() => validateGithubImportPlan({ ...record, closureHeads }), /invalid closure evidence history heads/);
+    validateGithubImportPlan({ ...record, closureHeads: {},
+      mutations: [{ op: "finalize", id: row!.id, set: { github_updated_at: next.updated_at } }] });
+    validateGithubImportPlan({ ...record, mutations: [{ op: "finalize", id: row!.id, unset: ["assignee", "resolution"] }] });
+    if (format !== "current") {
+      const { closureHeads, ...older } = record;
+      if (format === "resolution") older.resolutionHeads = closureHeads;
       writeFileSync(join(pmRoot, "transactions/pm-github", `${record.transactionId}.json`), JSON.stringify(older));
     }
     const again = await importGithubAtomic(pmRoot, repo, [entry]);
@@ -542,7 +609,13 @@ for (const atomic of [false, true]) {
       await assert.rejects(run(true), /Guard refused the closure/);
       assert.deepEqual(durableSnapshot(pmRoot), before);
       await assert.rejects(run(false), error => {
-        if (!atomic) assert.deepEqual(durableSnapshot(pmRoot), before, "plain preflight leaves no item, history, or transaction plan");
+        if (!atomic) {
+          assert.deepEqual(durableSnapshot(pmRoot), before, "plain preflight leaves no item, history, or transaction plan");
+          assert.ok(error instanceof PmCliError);
+          assert.equal(error.code, "fixture_closure_refused");
+          assert.equal(error.context.reason, "project:fixture-refuse-finalization");
+          assert.deepEqual(error.context.nextSteps, ["Use a permitted transition."]);
+        }
         assert.match(String(error), /Guard refused the closure/);
         return true;
       });
@@ -570,7 +643,10 @@ for (const atomic of [false, true]) {
         } }] });
       await assert.rejects(run(true), /Source tracker forbids this create/);
       assert.deepEqual(snapshot(pmRoot), before);
-      await assert.rejects(run(false), /Source tracker forbids this create/);
+      if (atomic) await assert.rejects(run(false), /Source tracker forbids this create/);
+      else await assert.rejects(run(false), { code: "fixture_scoped_create_refused", context: {
+        code: "fixture_scoped_create_refused", reason: "project:fixture-scoped-create", nextSteps: ["Use a permitted issue."],
+      } });
       assert.equal((await listAllComplete({}, { pmRoot, noExtensions: true })).items.length, 0);
       assert.deepEqual(observed, [true, !atomic]);
     });
