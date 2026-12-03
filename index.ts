@@ -3889,14 +3889,42 @@ function githubImportBodyReplacements(mutations: readonly GithubImportMutation[]
     row.op === "update" && typeof row.options?.body === "string" ? [[row.id, row.options.body] as const] : []));
 }
 
+/** Recover pending body rows from native history when SDK preview omits step execution. */
+async function legacyGithubImportPendingBodies(
+  workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  record: GithubImportPlanRecord,
+): Promise<GithubImportMutation[]> {
+  const { pmRoot, settings } = workspace;
+  const pending: GithubImportMutation[] = [];
+  for (const [index, row] of record.mutations.entries()) {
+    if (row.op !== "update") continue;
+    const id = sdkNormalizeItemId(row.id, settings.id_prefix);
+    const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+    const prefix = `bulk-item-transaction ${record.transactionId} ${index + 1}`;
+    const latest = new Map<string, string>();
+    for (const { message } of history.entries) {
+      const step = /^(bulk-item-transaction \S+ \d+)-update-\S+-([0-9a-f]{12}) (apply|compensate)$/.exec(String(message));
+      if (step?.[1] === prefix) latest.set(step[2]!, step[3]!);
+    }
+    // The marker can precede the journal checkpoint when a process dies mid-step.
+    if (![...latest.values()].includes("apply")) pending.push(row);
+  }
+  return pending;
+}
+
 /** Use the SDK preview to exclude updates the recovery journal would adopt or skip. */
 async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImportPlanRecord): Promise<void> {
   const report = runCommandTrackerGate({ pmRoot });
   if (report.verdict === "pass") return;
   const mutations = githubImportSdkMutations(record);
   const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github" });
-  const pending = preview.records.flatMap(row => row.execution === "applied" ? [record.mutations[row.index]!] : []);
-  await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(pending));
+  const workspace = await readGithubWorkspace(pmRoot);
+  const records: readonly { index: number; execution: "applied" | "adopted" }[] | undefined =
+    "records" in preview ? preview.records as readonly { index: number; execution: "applied" | "adopted" }[] : undefined;
+  const pending = records !== undefined
+    ? records.flatMap(row => row.execution === "applied" ? [record.mutations[row.index]!] : [])
+    : preview.state === "replayed_committed_plan" ? [] : await legacyGithubImportPendingBodies(workspace, record);
+  await assertGithubImportGitGate(workspace, githubImportBodyReplacements(pending));
 }
 
 /** Scan the Git input with the old body masked only on the working side of an exact replacement. */

@@ -51,7 +51,8 @@ const harnessPromise: Promise<ExtensionTestHarness> =
   createExtensionTestHarness(extension, { capabilities: [...MANIFEST_CAPABILITIES] });
 
 // Match npm and CI even when this file is invoked directly beside a newer global host.
-const PM_BIN = path.resolve(import.meta.dirname, "../node_modules/.bin", process.platform === "win32" ? "pm.cmd" : "pm");
+const sdkPackage = fileURLToPath(import.meta.resolve("@unbrained/pm-cli/package.json"));
+const PM_BIN = path.resolve(path.dirname(sdkPackage), "../../.bin", process.platform === "win32" ? "pm.cmd" : "pm");
 // Real scratch trackers must not inherit unrelated globally installed extensions.
 const fixtureGlobalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pm-github-gate-global-"));
 test.after(() => fs.rmSync(fixtureGlobalRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -389,9 +390,10 @@ test("gated import replaces the old body of an untracked Markdown mirror", async
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
-for (const mode of ["prepared", "prepared with public body", "step_applied"] as const) {
+for (const mode of ["prepared", "prepared with public body", "step_applied", "committed"] as const) {
   test(`gated stale-body recovery checks pending body updates (${mode})`, async () => {
-    const interruption = mode === "step_applied" ? mode : "prepared";
+    const interruption = mode === "prepared with public body" ? "prepared" : mode;
+    const linkDeps = interruption === "committed";
     const { root, base, git } = initSyncRepo();
     const pmRoot = path.join(root, ".agents/pm");
     const stale = "/" + "tmp/recovery-old-body";
@@ -405,21 +407,21 @@ for (const mode of ["prepared", "prepared with public body", "step_applied"] as 
       assert.equal(git(["add", ".agents/pm"]).status, 0);
       assert.equal(git(["commit", "-m", "Original mirror"]).status, 0);
       if (mode === "prepared") fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(originalBody, stale));
-      const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] };
-      const options = parseImportOptions({ gate: true, atomic: true });
+      const source = { resolveToken: () => undefined, fetchIssues: async () => [incoming, issue(45, "New mirror", "Public body")], fetchIssueTimeline: async () => [] };
+      const options = parseImportOptions({ gate: true, atomic: true, "link-deps": linkDeps });
       await assert.rejects(() => runImport("acme/widgets", root, options, { ...source,
-        commitAtomic: (tracker, repo, entries) => importGithubAtomic(tracker, repo, entries, { gate: true, requireGitGate: true,
+        commitAtomic: (tracker, repo, entries) => importGithubAtomic(tracker, repo, entries, { gate: true, requireGitGate: true, linkDeps,
           onTransition: ({ transition, stepId }) => {
             if (transition === interruption && (!stepId || /^\d+-update-/.test(stepId))) {
               throw new WorkspaceTransactionInterruptedError("fixture stops at the selected transition");
             }
           },
         }),
-      }), /was interrupted/);
+      }), interruption === "committed" ? /has a committed journal/ : /was interrupted/);
       const plans = path.join(pmRoot, "transactions", "pm-github");
       const saved = fs.readdirSync(plans);
       assert.equal(saved.length, 1);
-      if (interruption === "step_applied") {
+      if (interruption === "step_applied" || interruption === "committed") {
         const updated = fs.readFileSync(file, "utf8");
         assert.ok(updated.includes(incoming.body!));
         const retained = updated.replace(incoming.body!, stale);

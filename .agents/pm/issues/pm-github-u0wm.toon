@@ -7,9 +7,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-github#253"
 created_at: "2026-11-30T23:56:12.598Z"
-updated_at: "2026-12-03T07:02:06.614Z"
+updated_at: "2026-12-03T09:24:06.246Z"
 author: codex-agent
-comments[41]{created_at,author,text}:
+comments[44]{created_at,author,text}:
   "2026-11-30T23:56:42.508Z",codex-agent,"The gated tracker import refused a host path in the public report. Using the generated linked item for privacy-safe reproduction, recovery payload tests and target attribution."
   "2026-11-30T23:59:10.932Z",codex-agent,"Baseline regression on main: a real committed mirror with a synthetic host path in body and expected_result refused a clean atomic gated preview. Both findings named github-recovery-plan. Full mirrors will retain only replay facts in their staged match, and diagnostics will use the target mapping. Locally owned expected_result is outside the importer write set."
   "2026-12-01T00:07:14.602Z",codex-agent,"Behavioral revert proofs in a disposable copy: restoring the full match failed both committed-stale-body and released-plan replay tests (2/2). Restoring the synthetic recovery item failed the reordered-batch and dependency-source attribution tests (2/2). Restoring the synthetic create destination failed the host-path field/redaction test (1/1). Removing findings from a fresh replay refusal failed the forged-receipt test (1/1)."
@@ -51,13 +51,24 @@ comments[41]{created_at,author,text}:
   "2026-12-03T06:34:38.965Z",codex-sol,"Behavioral revert proofs in a disposable copy. PRRT_kwDOTbN4pM6--aBK: restoring the live-diff scan at both apply gates failed 4 of 4 cases. Plain, atomic and untracked legacy mirror cases refused the overwritten body. The unsafe replacement case reported the overwritten body as a second finding. PRRT_kwDOTbN4pM6--aBH: restoring the uncaught preflight metadata read failed 2 of 2 apply cases with the injected snapshot error before content committed."
   "2026-12-03T06:39:07.926Z",codex-sol,"Restored final patch passed 14 focused import-gate cases through the pinned linked-test runner in a disposable tracker and 28 dependency cases by file. Final disposable reverts reproduced 4 privacy failures and 2 snapshot failures. Staged and retained fields, unrelated items, and the incoming body remain gated. Help and README now describe checks around the import write phase. Build, test typecheck, lint, docstrings, duplication, production audit and pack dry-run passed. Watch the single pushed head on PR 325 for CI."
   "2026-12-03T07:02:06.605Z",codex-sol,"The single pushed head failed the Node 22 job in six cases: one existing dependency-edge stderr assertion and five generated ownership inventory assertions. Restored the existing edge-failure message, kept the snapshot advisory with its cause, and regenerated the inventory anchors. Greptile thread PRRT_kwDOTbN4pM6_ApOj reproduced on that head after interrupting the native SDK before the replacement. Recovery now projects only updates that the SDK preview actually applies. Reverting to the live-only replay scan failed the prepared case. Masking every saved body update failed the already-applied case because it bypassed the pre-write refusal. The final linked Node 22 batch passed 17 of 17 and focused Node 26 passed 6 of 6. These follow-up fixes are local under the one-push limit."
-files[5]{path,scope}:
-  index.ts,project
-  test/identity-inventory.test.ts,project
-  test/import-gate.test.ts,project
-  test/refresh.test.ts,project
-  test/review-round3-identity.test.ts,project
-tests[17]:
+  "2026-12-03T09:15:22.298Z",codex-sol,"The Node 22 and 26 jobs at 15b6b81 fail the packed 2026.10.23 consumer typecheck. The published floor validates saved transactions but omits staged execution records. Preserve the existing floor and use the durable update receipts on hosts that lack records. Exercise pending, staged and adopted body replay at both SDK versions."
+  "2026-12-03T09:23:37.640Z",codex-sol,"The replay gate uses staged execution on current SDKs and native apply or compensation markers on older SDKs. The packed consumer now repeats four replay cases against the actual 2026.10.23 installation. Its source coverage includes the legacy branch. In the exact-floor disposable tracker, reverting to 15b6b81 failed three cases because records was absent. Removing only the applied-marker exclusion failed the interrupted-after-apply case at the pre-write refusal assertion."
+  "2026-12-03T09:24:06.228Z",codex-sol,"The pinned linked test passed 10 of 10 across the packed minimum consumer, the replay cases and the ownership inventory. The packed consumer also passed all four nested replay cases using the published 2026.10.23 SDK. Build, test-source typecheck, docstrings, lint, duplication and production audit passed. Leaving the item open and unclaimed. The exact pushed checks are available at https://github.com/unbraind/pm-github/pull/325/checks."
+files[6]:
+  - path: index.ts
+    scope: project
+  - path: test/identity-inventory.test.ts
+    scope: project
+  - path: test/import-gate.test.ts
+    scope: project
+  - path: test/minimum-sdk-consumer.test.ts
+    scope: project
+    note: Published SDK replay and coverage witness
+  - path: test/refresh.test.ts
+    scope: project
+  - path: test/review-round3-identity.test.ts
+    scope: project
+tests[18]:
   - command: "node --test --test-concurrency=2 --test-name-pattern=\"replaces a committed stale|attributes each saved|preflight scans unrecognized|packed npm and Bun consumers|released full-match snapshot|gated host path refusals|recovery preflight refuses\" test/import-gate.test.ts test/review-round3-identity.test.ts"
     scope: project
     timeout_seconds: 900
@@ -193,8 +204,18 @@ tests[17]:
       created_at: "2026-12-03T06:59:31.155Z"
       source_kind: local_mutation
       source_ref: fix/import-preflight-stale-mirror
-docs[2]{path,scope}:
-  docs/identity-ownership-inventory.md,project
-  README.md,project
+  - command: "node --test --test-concurrency=2 \"--test-name-pattern=packed package type-checks|gated stale-body recovery|ownership inventory|inventory CLI|inventory refuses\" test/minimum-sdk-consumer.test.ts test/import-gate.test.ts test/identity-inventory.test.ts"
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T09:22:21.226Z"
+      source_kind: local_mutation
+      source_ref: fix/import-preflight-stale-mirror
+docs[2]:
+  - path: docs/identity-ownership-inventory.md
+    scope: project
+    note: Regenerated syntax anchors for the replay preflight
+  - path: README.md
+    scope: project
 github_url: "https://github.com/unbraind/pm-github/issues/253"
 body: ""
