@@ -1,6 +1,7 @@
 /** Assign Node 26 coverage files to the lightest shard in descending duration order. */
 import { globSync, readFileSync } from "node:fs";
 
+/** Recorded duration in milliseconds, indexed by repository-relative test file. */
 export type Durations = Readonly<Record<string, number>>;
 
 /** Pack each distinct file once. New files use the upper median known duration. */
