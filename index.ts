@@ -310,6 +310,8 @@ export interface ImportRunDependencies {
   ) => Promise<GhComment[]>;
   readItems?: (pmRoot: string) => PmItem[];
   commitAtomic?: typeof importGithubAtomic;
+  /** Test seam for a local annotation edit after the apply plan is computed. */
+  afterAnnotationPlan?: () => Promise<void>;
   // --link-deps second-pass hooks (all optional; defaults wire the real SDK /
   // `pm` CLI). Injecting all three keeps the pass fully hermetic for tests.
   /** Snapshot workspace item metadata for the ordering-cycle advisory. Defaults to the SDK `listAllItemMetadata`. */
@@ -1942,6 +1944,7 @@ async function commitGithubImportTransactionUnchecked(config: {
   opts: AtomicImportOptions;
   staged?: boolean;
   pendingAnnotations: PendingGithubAnnotations;
+  privacyRoot: string;
   dependencyReads?: Pick<ImportRunDependencies, "listItemMetadata">;
   commit: CommitItemMutations;
   moves: GithubImportMoveProof;
@@ -1987,11 +1990,9 @@ async function commitGithubImportTransactionUnchecked(config: {
     let addedComments = 0;
     annotating = true;
     for (const entry of entries) {
-      const comments = config.pendingAnnotations.get(entry.issueNumber);
-      if (!comments) continue;
       const id = itemIds.get(entry.issueNumber)!;
-      const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
-      const synced = await syncGithubCommentsToAnnotations(id, comments, pmRoot, entry.issueNumber, owner, config.staged);
+      const owner = githubImportOwnershipTarget(config.repo, entry, id);
+      const synced = await syncGithubImportEntryAnnotations(pmRoot, entry, owner, config.pendingAnnotations, config.privacyRoot, config.staged);
       commentFailures += synced.failed;
       addedComments += synced.added;
     }
@@ -2420,7 +2421,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
     ...replayFileMoveSideData(plan, itemIds, pendingAnnotations), dependencySnapshotWarning: opts.dependencySnapshotWarning,
   }, privacyRoot);
   return { plan, config: { pmRoot, repo, entries: snapshots, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads,
-    transactionId, itemIds, opts, commit, moves, pendingAnnotations } };
+    transactionId, itemIds, opts, commit, moves, pendingAnnotations, privacyRoot } };
 }
 
 /** Read native codes and the known code-less forms from supported SDK versions. */
@@ -2698,7 +2699,7 @@ export async function resumeGithubImport(
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
     resolutionHeads: record.resolutionHeads, closureHeads: record.closureHeads,
     transactionId: record.transactionId, itemIds, opts: { ...opts, updateOnly: record.updateOnly !== false, linkDeps: record.linkDeps, dependencyIssues: record.dependencyIssues },
-    staged: stagedSourceRoot !== undefined, commit, moves, pendingAnnotations,
+    staged: stagedSourceRoot !== undefined, commit, moves, pendingAnnotations, privacyRoot: stagedSourceRoot ?? pmRoot,
   });
   await removeGithubImportPlan(pmRoot, record.transactionId);
   failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
@@ -4549,8 +4550,21 @@ function replayFileMoveSideData(plan: GithubImportPlanRecord, itemIds: ReadonlyM
     : undefined };
 }
 
-/** Only these source comments can add a native annotation in the current run. */
+/** Source comments whose markers were missing when the import was planned. */
 type PendingGithubAnnotations = ReadonlyMap<number, readonly GhComment[]>;
+
+/** Authorize the exact set handed to the native writer, which deduplicates again under its lock. */
+async function syncGithubImportEntryAnnotations(root: string, entry: PreparedGithubImport, owner: GithubOwnedTarget,
+  pending: PendingGithubAnnotations, privacyRoot: string, staged = false) {
+  const itemIds = new Map([[entry.issueNumber, owner.id]]);
+  const writes = staged ? pending : await planPendingGithubAnnotations(root, [entry], itemIds);
+  const comments = writes.get(entry.issueNumber);
+  if (!comments) return { added: 0, failed: 0 };
+  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(root), [],
+    { repo: owner.repo, itemIds, pendingAnnotations: new Map([[entry.issueNumber, comments]]) }, privacyRoot);
+  return syncGithubCommentsToAnnotations(owner.id, comments, root, entry.issueNumber,
+    guardGithubImportFileMove(root, owner, moves), staged);
+}
 
 /** Read each annotation target before staging; the write still deduplicates under its lock. */
 async function planPendingGithubAnnotations(pmRoot: string, entries: readonly PreparedGithubImport[],
@@ -5102,12 +5116,9 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   }
 
   const pendingAnnotations = await planPendingGithubAnnotations(pmRoot, gatePlan!, itemIds);
-  /** Apply the same planned annotations in the staged and source trackers. */
-  const syncEntryComments = (root: string, entry: PreparedGithubImport, id: string, staged = false) => {
-    const owner = githubImportTarget(repo, entry, id);
-    return syncGithubCommentsToAnnotations(id, pendingAnnotations.get(entry.issueNumber)!, root, entry.issueNumber,
-      !staged && commandMoves ? guardGithubImportFileMove(root, owner, commandMoves) : owner, staged);
-  };
+  if (!opts.dryRun) await dependencies.afterAnnotationPlan?.();
+  const syncEntryComments = (root: string, entry: PreparedGithubImport, id: string, staged = false) =>
+    syncGithubImportEntryAnnotations(root, entry, githubImportTarget(repo, entry, id), pendingAnnotations, sourceRoot, staged);
   /** Count native comment mutations separately from item content updates. */
   const mirrorAnnotations = async (entry: PreparedGithubImport, id: string) => {
     const receipt = await syncEntryComments(pmRoot, entry, id);
@@ -5243,8 +5254,8 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     addedComments = "addedComments" in result ? result.addedComments ?? 0 : 0;
     const synchronized = new Set("annotationIssueNumbers" in result ? result.annotationIssueNumbers : []);
     for (const entry of prepared) {
-      const comments = pendingAnnotations.get(entry.issueNumber);
-      if (!comments || synchronized.has(entry.issueNumber)) continue;
+      const comments = entry.syncAnnotations ? entry.comments : [];
+      if (!comments.length || synchronized.has(entry.issueNumber)) continue;
       const itemId = result.itemIds.get(entry.issueNumber);
       if (itemId) {
         await mirrorAnnotations(entry, itemId);
@@ -5387,7 +5398,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     };
   }
 
-  for (const [number, id] of finalizedItemIds) if (pendingAnnotations.has(number)) {
+  for (const [number, id] of finalizedItemIds) {
     await mirrorAnnotations(gatePlanByNumber!.get(number)!, id);
   }
   console.error(`Imported ${imported} new, updated ${updated} existing, adopted ${adopted}, skipped ${skipped}.`);

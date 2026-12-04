@@ -17,6 +17,7 @@ import { runRefresh, selectRefreshTargets, refreshChanges } from "../refresh.ts"
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { withEnv, withMockGithub, jsonResponse, type MockGithubHandler } from "./helpers/mock-github-server.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
+import { assertPolicyRefusalAudit } from "./helpers/policy-refusal-audit.ts";
 
 const packageRoot = join(import.meta.dirname, "..");
 const cli = join(packageRoot, "node_modules/.bin/pm");
@@ -188,7 +189,7 @@ test("review: refresh citation refusals distinguish staged and durable audit eff
       const audit = error.context.side_effects?.[0];
       assert.equal(audit?.op, "policy_refused");
       assert.ok(audit.record_hash);
-      assert.match(readFileSync(join(pmRoot, audit.path), "utf8"), new RegExp(audit.record_hash));
+      assertPolicyRefusalAudit(join(pmRoot, audit.path), audit.record_hash, "update", "refresh-citation", mirror.id);
       return true;
     });
     rmSync(path);
