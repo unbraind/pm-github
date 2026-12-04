@@ -6,23 +6,26 @@ status: open
 priority: 1
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#337","gh:unbraind/pm-github#342"
 created_at: "2026-12-04T15:29:15.349Z"
-updated_at: "2026-12-04T15:35:58.340Z"
+updated_at: "2026-12-04T15:47:17.674Z"
 author: codex-sol
-comments[4]{created_at,author,text}:
+comments[5]{created_at,author,text}:
   "2026-12-04T15:29:19.044Z",codex-sol,"Both follow-ups came from PR #326. Fix live marker revalidation first, preserving the planned subset for staged checks and the native annotation lock for deduplication. Then verify the registered policy tests without a prior build and match the refresh refusal receipt to the parsed history entry."
   "2026-12-04T15:32:15.461Z",codex-sol,"Node 26 and the linked pm test passed all six marker regressions. With the planning-time selection restored and the deletion seam still active, all six failed assertions. Plain repeats, atomic repeats, and an atomic transaction each restore the missing marker or report one refused write. Each case checks that a second stored marker remains unique."
   "2026-12-04T15:35:16.507Z",codex-sol,"On a clean checkout with no dist directory, the old fixture failed both JSON and TOON cases with ENOENT. Each case now compiles into its own disposable extension fixture. Refresh reuses the parsed history check and verifies the current mirror update, policy and exact record hash. A truncated hash failed the new check and passed the old whole-file regexp in the same fixture."
   "2026-12-04T15:35:56.830Z",codex-sol,"Node 26 ran all 148 workflow-policy tests through pm test with no repository dist before or after. The existing #291 commands require no build prefix. The Node 22 linked selection passed 14 cases covering annotation ownership, lock contention, refusal counts, deduplication and refresh audit attribution. Typecheck, build, test typecheck, docstrings, lint and duplication passed."
+  "2026-12-04T15:47:16.834Z",codex-sol,"Node 26 coverage shard 3 on c60730a failed four ownership inventory assertions because the importer edit shifted generated line anchors. Regenerated the inventory, verified its CLI check and passed all five linked inventory tests."
 files[4]{path,scope}:
   index.ts,project
   test/helpers/policy-refusal-audit.ts,project
   test/import-workflow-policy.test.ts,project
   test/refresh.test.ts,project
-tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[4]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-concurrency=1 --test-name-pattern=\"live annotation recheck\" test/import-workflow-policy.test.ts",project,180,codex-sol,"2026-12-04T15:31:56.094Z",local_mutation,fix/annotation-marker-recheck-337
   node --test --test-concurrency=1 test/import-workflow-policy.test.ts,project,900,codex-sol,"2026-12-04T15:32:56.618Z",local_mutation,fix/annotation-marker-recheck-337
   "node --test --test-concurrency=1 --test-name-pattern=\"comment-sync lock is contended|per-comment add fails|planned comments|still import with a warning|synchronize existing annotations|atomic annotations recheck ownership|live annotation recheck|refresh citation refusals\" test/coverage-remainder.test.ts test/round-twelve.test.ts test/import-workflow-policy.test.ts test/refresh.test.ts",project,300,codex-sol,"2026-12-04T15:33:59.608Z",local_mutation,fix/annotation-marker-recheck-337
-docs[2]{path,scope,note}:
+  node --test --test-concurrency=1 test/identity-inventory.test.ts,project,180,codex-sol,"2026-12-04T15:47:09.129Z",local_mutation,fix/annotation-marker-recheck-337
+docs[3]{path,scope,note}:
   .agents/pm/issues/pm-github-github-ee4d59c27b67-291.toon,project,Original registered policy test commands
+  docs/identity-ownership-inventory.md,project,Generated source anchors revalidated after the importer edit
   README.md,project,Native comment annotation and gated import behavior
 body: ""
