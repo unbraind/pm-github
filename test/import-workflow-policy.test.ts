@@ -1299,7 +1299,9 @@ for (const format of ["json", "toon"]) {
     const { directory, pmRoot } = await tracker(t, undefined, true);
     const installed = join(pmRoot, "extensions/pm-github");
     mkdirSync(installed, { recursive: true });
-    execFileSync(process.execPath, [join(packageRoot, "node_modules/typescript/bin/tsc"), "--outDir", join(installed, "dist")],
+    // Keep the disposable CLI bundle out of the source coverage report.
+    execFileSync(process.execPath, [join(packageRoot, "node_modules/typescript/bin/tsc"),
+      "--outDir", join(installed, "dist"), "--sourceMap", "false"],
       { cwd: packageRoot });
     for (const name of ["manifest.json", "package.json"]) cpSync(join(packageRoot, name), join(installed, name));
     symlinkSync(join(packageRoot, "node_modules"), join(installed, "node_modules"), "dir");
