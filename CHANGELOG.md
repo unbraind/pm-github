@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Harden the sharded Node 26 gate ([pm-github-node26-shard-gate](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-node26-shard-gate.toon))
 - Recheck live GitHub comment markers after import planning ([pm-github-annotation-marker-recheck](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-marker-recheck.toon))
 - Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
 
