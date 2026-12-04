@@ -14,7 +14,7 @@ import {
   CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, classifyImportError, throwImportError,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
   resolveGitHubToken, resumeGithubImport, assertGithubImportReplayPreflight, validateGithubImportFidelity, validateGithubImportPlan,
-  type GhIssue, type GithubImportPlanRecord, type PmItem, type PreparedGithubImport,
+  type DepLinkResult, type GhIssue, type GithubImportPlanRecord, type PmItem, type PreparedGithubImport,
 } from "./index.ts";
 import { fetchImportTimeline, type LegacyGithubIdentityConflict, githubLifecycleFields, normalizeImportValue, readImportReleases } from "./import-fidelity.ts";
 
@@ -318,6 +318,8 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   let targets = initialTargets.filter(target => !deferredIds.has(target.id));
   let resumed = 0;
   const recoveredLinks: LocalIssueReference[] = [];
+  const dependencyLinkFailures: string[] = [];
+  const dependencyPolicyRefusals: NonNullable<DepLinkResult["policyRefusals"]> = [];
   if (recovery.size) {
     if (opts.dryRun) {
       throw new CommandError(`Refresh cannot preview while GitHub transaction ${[...recovery.keys()].join(", ")} is unfinished for selected linked items. Re-run without --dry-run to complete it.`);
@@ -357,6 +359,8 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
     for (const record of records) {
       const result = await resumeGithubImport(pmRoot, record);
       recoveredLinks.push(...result.referenceLinks ?? []);
+      dependencyLinkFailures.push(...result.depLink?.failures ?? []);
+      dependencyPolicyRefusals.push(...result.depLink?.policyRefusals ?? []);
       resumed++;
     }
     // The replay finalized the interrupted targets; re-read so this run
@@ -411,5 +415,8 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   if (!opts.dryRun) links = await apply(pmRoot);
   else if (prepared.length || referencePlan.length) await withIsolatedGithubTracker(pmRoot, apply);
   return { ...localIssueReferenceReceipt([...recoveredLinks, ...links]), ...(deferredImports.length ? { deferred_imports: deferredImports } : {}), ...identityConflictFields, repo, dryRun: opts.dryRun, atomic: opts.atomic, selected: targets.length, filtered,
-    unchanged, updated: prepared.length, missing, created: 0, resumed, plan };
+    unchanged, updated: prepared.length, missing, created: 0, resumed, plan,
+    ...(dependencyLinkFailures.length ? { dependencyLinkFailures } : {}),
+    ...(dependencyPolicyRefusals.length ? { dependencyPolicyRefusals } : {}),
+  };
 }

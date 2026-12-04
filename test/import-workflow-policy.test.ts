@@ -6,8 +6,8 @@ import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
 import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
-import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type GhIssue } from "../index.ts";
-import { withIsolatedGithubTracker } from "../refresh.ts";
+import { importGithubAtomic, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, decideEdgeError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type DepLinkResult, type GhIssue } from "../index.ts";
+import { rememberGithubMutationGuardRefusal, withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
 import { seedExistingItem } from "./helpers/import-mirror.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
@@ -47,6 +47,21 @@ function snapshot(root: string) {
 /** Source authority excludes the SDK's derived read caches. */
 function durableSnapshot(root: string) {
   return snapshot(root).filter(([file]) => !file!.startsWith("runtime/") && !file!.startsWith("search/"));
+}
+
+/** Match the receipt to the newly appended refusal for this attempted mutation. */
+function assertPolicyRefusalAudit(file: string, hash: string, operation: string, policyId: string, itemId?: string) {
+  const entries = readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line) as {
+    record_hash: string; op: string;
+    context?: { operation: string; item_id: string; workflow_policies: { policy_id: string }[] };
+  });
+  const entry = entries.find(record => record.record_hash === hash);
+  assert.ok(entry, "receipt must identify a history record by its exact hash");
+  assert.equal(entry.op, "policy_refused");
+  assert.equal(entry.context?.operation, operation);
+  assert.equal(entry.context?.workflow_policies[0]?.policy_id, policyId);
+  if (itemId) assert.equal(entry.context?.item_id, itemId);
+  assert.equal(entry, entries.at(-1), "receipt must identify the newly appended refusal");
 }
 
 /** Record another writer's closure evidence through the native locked mutation. */
@@ -231,57 +246,83 @@ test("round three: a failed policy audit aborts ordinary preflight before any ad
   assert.deepEqual(durableSnapshot(pmRoot), before);
 });
 
-test("round three: live dependency refusals retain policy evidence for both import modes", async t => {
-  for (const atomic of [true, false]) {
+test("plain and atomic imports apply unrelated mirror changes despite a refused edge", async t => {
+  for (const atomic of [false, true]) {
     const { directory, pmRoot } = await tracker(t, ["close"]);
-    const issues = [{ ...issue(1, "open"), body: "Blocked by #2" }, issue(2, "open")];
-    const run = (opts = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic, ...opts }), {
+    const issues = [{ ...issue(1, "closed"), body: "Blocked by #2" }, issue(2, "open"), issue(3, "open")];
+    const run = (opts = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic, state: "all", ...opts }), {
       resolveToken: () => undefined, fetchIssues: async () => issues,
     });
     await run();
-    const policyFile = join(pmRoot, "schema/policies.json");
-    const policy = JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
-      id: "required-edge-field", subject: { operations: ["update"] }, effect: "refuse",
+    issues[2] = { ...issues[2]!, title: "Unrelated mirror update", updated_at: "2026-03-01T10:00:00Z" };
+    const digest = Reflect.get(await run({ gate: true, dryRun: true, linkDeps: true }), "source_snapshot");
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+      id: "required-edge-field", subject: { operations: ["update"], statuses: ["closed"] }, effect: "refuse",
       rule: { kind: "require_fields", fields: ["resolution"] },
-    }] });
-    writeFileSync(policyFile, policy);
+    }] }));
     const before = durableSnapshot(pmRoot);
-    await assert.rejects(run({ gate: true, dryRun: true, linkDeps: true }), { code: "workflow_policy_refused" });
-    assert.deepEqual(durableSnapshot(pmRoot), before);
-    // Let policy change during a live plain import. A policy already present
-    // would correctly refuse in the no-write preflight tested above.
-    const apply = async () => {
-      if (atomic) return run({ linkDeps: true });
-      rmSync(policyFile);
-      issues[1] = { ...issues[1]!, updated_at: "2026-03-01T10:00:00Z" };
-      return runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
-        setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
-          beforeMutation: [{ layer: "project", name: "fixture-new-policy", run: context => {
-            if (context.operation === "import") writeFileSync(policyFile, policy);
-          } }] });
-        return run({ linkDeps: true });
+    for (const opts of [{ gate: true, dryRun: true }, { "expect-source": digest, dryRun: true }, { "expect-source": digest }]) {
+      await assert.rejects(run({ ...opts, linkDeps: true }), (error: PmCliError) => {
+        assert.equal(error.code, "workflow_policy_refused");
+        assert.equal(error.context.side_effects, undefined);
+        return true;
       });
-    };
-    const result = await apply() as { dependencyLinkFailures?: string[]; dependencyPolicyRefusals?: {
-      issue: number; code: string; policy_violation_count: number;
-      policy_violations: { policy_id: string }[]; side_effects: { path: string; record_hash?: string }[];
-    }[] };
-    assert.equal(result.dependencyLinkFailures?.length, 1);
-    assert.equal("unchanged" in result, false);
-    const [refusal] = result.dependencyPolicyRefusals ?? [];
-    assert.ok(refusal);
-    assert.deepEqual([refusal.issue, refusal.code, refusal.policy_violation_count, refusal.policy_violations[0]?.policy_id],
-      [1, "workflow_policy_refused", 1, "required-edge-field"]);
-    const [audit] = refusal.side_effects;
-    assert.ok(audit?.record_hash);
-    assert.equal(audit.path, "history/_workspace.jsonl");
-    assert.match(readFileSync(join(pmRoot, audit.path), "utf8"), new RegExp(audit.record_hash));
-    if (atomic) {
-      renameSync(join(pmRoot, audit.path), join(directory, "workspace-history.jsonl"));
-      mkdirSync(join(pmRoot, audit.path));
-      await assert.rejects(run({ linkDeps: true }), { code: "workflow_policy_audit_failed" });
+      assert.deepEqual(durableSnapshot(pmRoot), before);
     }
+    const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+    const dependent = items.find(row => row.github_number === 1)!;
+    const unrelated = items.find(row => row.github_number === 3)!;
+    const auditFile = join(pmRoot, "history/_workspace.jsonl");
+    const countHistory = () => readFileSync(auditFile, "utf8").trim().split("\n").length;
+    const initialCount = countHistory();
+    const hashes = new Set<string>();
+    for (const updated of [1, 0]) {
+      const result = await run({ linkDeps: true }) as {
+        updated: number;
+        dependencyLinkFailures?: string[];
+        dependencyPolicyRefusals?: DepLinkResult["policyRefusals"];
+      };
+      assert.equal(result.updated, updated);
+      assert.equal((await get(unrelated.id, {}, { pmRoot })).item.title, issues[2].title);
+      assert.equal((await get(dependent.id, {}, { pmRoot })).item.dependencies?.some(edge => edge.kind === "blocked_by") ?? false, false);
+      assert.equal(result.dependencyLinkFailures?.length, 1);
+      assert.equal(result.dependencyPolicyRefusals?.length, 1);
+      assert.equal("unchanged" in result, false);
+      const [refusal] = result.dependencyPolicyRefusals!;
+      assert.ok(refusal);
+      assert.deepEqual([refusal.issue, refusal.source_item, refusal.code, refusal.policy_violation_count, refusal.policy_violations?.[0]?.policy_id],
+        [1, dependent.id, "workflow_policy_refused", 1, "required-edge-field"]);
+      const [audit] = refusal.side_effects ?? [];
+      assert.ok(audit?.record_hash);
+      assert.equal(audit.path, "history/_workspace.jsonl");
+      assertPolicyRefusalAudit(auditFile, audit.record_hash, "update", "required-edge-field", dependent.id);
+      hashes.add(audit.record_hash);
+    }
+    assert.equal(hashes.size, 2);
+    assert.equal(countHistory(), initialCount + 2, "only the live edge attempts append source audits");
+    renameSync(auditFile, join(directory, "workspace-history.jsonl"));
+    mkdirSync(auditFile);
+    await assert.rejects(run({ linkDeps: true }), { code: "workflow_policy_audit_failed" });
   }
+});
+
+test("audit receipt validation rejects the hash of an earlier refusal for the same mutation", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const { item } = await create({ title: "Needs closure evidence", type: "Issue" }, { pmRoot });
+  const hashes: string[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(close(item.id, "Attempt closure", {}, { pmRoot }), (error: PmCliError) => {
+      assert.equal(error.code, "workflow_policy_refused");
+      const hash = error.context.side_effects?.[0]?.record_hash;
+      assert.ok(hash);
+      hashes.push(hash);
+      return true;
+    });
+  }
+  const file = join(pmRoot, "history/_workspace.jsonl");
+  assertPolicyRefusalAudit(file, hashes[1]!, "close", "closed-evidence", item.id);
+  assert.throws(() => assertPolicyRefusalAudit(file, hashes[0]!, "close", "closed-evidence", item.id), /newly appended refusal/);
 });
 
 test("round three: gated all-skipped selections report an empty plan and source digest", async t => {
@@ -1011,7 +1052,7 @@ test("review: live atomic refusal reports its immutable audit hash", async t => 
     const audit = error.context.side_effects?.find(effect => effect.op === "policy_refused");
     assert.ok(audit?.record_hash);
     assert.equal(audit.path, "history/_workspace.jsonl");
-    assert.match(readFileSync(join(pmRoot, audit.path), "utf8"), new RegExp(audit.record_hash));
+    assertPolicyRefusalAudit(join(pmRoot, audit.path), audit.record_hash, "import", "closed-evidence");
     assert.match(error.message, /audit.*history\/_workspace/i);
     assert.equal(error.context.policy_violation_count, 1);
     return true;
@@ -1199,6 +1240,34 @@ for (const format of ["json", "toon"]) {
   });
 }
 
+const edgePolicy = new PmCliError("Workflow policy refused the edge", 1, { code: "workflow_policy_refused" });
+const retryableEdge = new PmCliError("Writer holds the lease", 1, { code: "lock_conflict" });
+const edgeGuard = new PmCliError("Project guard refused the edge", 1, { code: "lock_conflict" });
+rememberGithubMutationGuardRefusal(edgeGuard);
+const edgeAudit = new PmCliError("Audit unavailable", 1, { code: "workflow_policy_audit_failed" });
+const unknownEdge = new Error("Unclassified edge failure");
+
+for (const [mode, gated, sourceBound] of [["plain", false, false], ["gated", true, false], ["source-bound", false, true]] as const) {
+  for (const [kind, error, live, strict] of [
+    ["guard refusal even with a recoverable code", edgeGuard, "fatal-propagate"],
+    ["workflow policy refusal", edgePolicy, "recoverable-skip", "fatal-propagate"],
+    ["recoverable edge code", retryableEdge, "recoverable-skip"],
+    ["unknown error", unknownEdge, "unknown"],
+    ["failed mandatory audit", edgeAudit, "fatal-propagate"],
+    ["recoverable aggregate", new AggregateError([retryableEdge, edgePolicy]), "recoverable-skip", "fatal-propagate"],
+    ["aggregate with a guard refusal", new AggregateError([retryableEdge, edgeGuard]), "fatal-propagate"],
+    ["aggregate with an unknown member", new AggregateError([retryableEdge, unknownEdge]), "unknown"],
+    ["aggregate with a failed audit", new AggregateError([edgePolicy, edgeAudit]), "fatal-propagate"],
+  ] as const) {
+    for (const phase of ["staged", "live"] as const) {
+      test(`edge verdict for ${mode} ${phase}: ${kind}`, () => {
+        const expected = phase === "staged" && (gated || sourceBound) ? strict ?? live : live;
+        assert.equal(decideEdgeError(error, { gated, sourceBound, phase }), expected);
+      });
+    }
+  }
+}
+
 test("import error classification uses the most severe member and a per-operation allowlist", async t => {
   const recover = ["lock_conflict", "workflow_policy_audit_failed", "github_import_preflight_failed", "fixture_guard_denied"];
   const retry = new PmCliError("Writer holds the lease", 1, { code: "lock_conflict" });
@@ -1376,7 +1445,7 @@ test("ungated atomic annotation repeats propagate policy audit failures and allo
     assert.equal(error.code, "workflow_policy_refused");
     const audit = error.context.side_effects?.[0];
     assert.ok(audit?.record_hash);
-    assert.match(readFileSync(auditFile, "utf8"), new RegExp(audit.record_hash));
+    assertPolicyRefusalAudit(auditFile, audit.record_hash, "comment_add", "annotation-author", row!.id);
     return true;
   });
   renameSync(auditFile, `${auditFile}.saved`);
@@ -1498,6 +1567,32 @@ for (const [failure, code, message] of [
       closeStalledResponse?.();
     }
   });
+});
+
+test("policy-free gated atomic applies announce mutation guards before the live edge pass", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2" }, issue(2, "open")];
+  const { stderr } = await captureStderr(() => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+      beforeMutation: [{ layer: "project", name: "fixture-atomic-edge-guard", run: context => {
+        if (context.operation !== "update" || !context.after?.metadata.dependencies?.some(edge => edge.kind === "blocked_by")) return;
+        assert.equal(context.dry_run, false);
+        return { allow: false, code: "fixture_atomic_edge_denied", remediation: "Use a permitted edge." };
+      } }] });
+    await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true, linkDeps: true }),
+      { resolveToken: () => undefined, fetchIssues: async () => upstream }), { code: "fixture_atomic_edge_denied" });
+  }));
+  assert.match(stderr.join("\n"), /pm github gate: mutation guards run on apply/);
+  assert.doesNotMatch(stderr.join("\n"), /plan verified/);
+});
+
+test("README scopes retryable edge failures to recoverable codes", () => {
+  const readme = readFileSync(join(packageRoot, "README.md"), "utf8");
+  const section = readme.slice(readme.indexOf("**Guarantees**"), readme.indexOf("The import result gains"));
+  assert.match(section, /Live edge failures with recoverable codes.*reported in `dependencyLinkFailures`/);
+  assert.match(section, /project guard refusals stop the command with their original code/);
+  assert.match(section, /`workflow_policy_refused`.*`dependencyPolicyRefusals`/);
 });
 
 test("policy-free gated plain imports evaluate dependency guards after pending annotations", async t => {

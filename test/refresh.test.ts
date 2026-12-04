@@ -274,6 +274,47 @@ for (const atomic of [false, true]) test(`refresh links citations only from full
   });
 }));
 
+test("refresh replay reports the live audit for a skipped dependency policy refusal", async () => tracker(async (_directory, pmRoot) => {
+  const repo = "fixture/repo";
+  const dependent = (await createImportMirror({ title: "Existing mirror", tags: `gh:${repo}#1` }, { pmRoot })).item;
+  const target = (await createImportMirror({ title: "Target mirror", tags: `gh:${repo}#2` }, { pmRoot })).item;
+  const upstream = { ...node(1, "CLOSED", "COMPLETED"), body: "Blocked by #2" };
+  const source: GhIssue = { number: 1, title: upstream.title, body: upstream.body, state: "closed", state_reason: "completed",
+    labels: upstream.labels.nodes, assignee: null, milestone: null, user: upstream.author, html_url: upstream.url,
+    created_at: upstream.createdAt, updated_at: upstream.updatedAt, closed_at: upstream.closedAt };
+  const { items } = await listAllComplete({ includeBody: true }, { pmRoot });
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({}), undefined, items.find(item => item.id === dependent.id), undefined,
+    { items, releases: [], timeline: async () => [] }))!;
+  await assert.rejects(importGithubAtomic(pmRoot, repo, [entry], {
+    updateOnly: true, linkDeps: true,
+    onTransition: context => {
+      if (context.transition === "committing") throw new WorkspaceTransactionInterruptedError("Interrupt before the dependency pass");
+    },
+  }), /journal is resumable/);
+  const policy = { id: "required-edge-field", subject: { operations: ["update"], statuses: ["closed"] }, effect: "refuse",
+    rule: { kind: "require_fields", fields: ["resolution"] } };
+  writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: [policy] }));
+  await withMockGithub(transport({ i1: upstream, i2: node(2) }), async () => {
+    const result = await runRefresh(repo, pmRoot, { atomic: true });
+    assert.equal(result.resumed, 1);
+    assert.equal(result.dependencyLinkFailures?.length, 1);
+    assert.equal(result.dependencyPolicyRefusals?.length, 1);
+    const [refusal] = result.dependencyPolicyRefusals!;
+    assert.ok(refusal);
+    assert.deepEqual([refusal.code, refusal.source_item, refusal.target_item], ["workflow_policy_refused", dependent.id, target.id]);
+    const [audit] = refusal.side_effects ?? [];
+    assert.ok(audit?.record_hash);
+    assert.equal(audit.path, "history/_workspace.jsonl");
+    const refusalEvents = readFileSync(join(pmRoot, audit.path), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { op: string; record_hash: string; context?: { item_id: string } })
+      .filter(record => record.op === "policy_refused");
+    assert.equal(refusalEvents.length, 1);
+    assert.equal(refusalEvents[0]?.record_hash, audit.record_hash);
+    assert.equal(refusalEvents[0]?.context?.item_id, dependent.id);
+    assert.equal((await get(dependent.id, {}, { pmRoot })).item.dependencies?.some(edge => edge.id === target.id) ?? false, false);
+  });
+}));
+
 test("atomic refresh reports the citations replayed from its retained plan", async () => tracker(async (_directory, pmRoot) => {
   const mirror = (await createImportMirror({ title: "Mirror", tags: "gh:fixture/repo#1" }, { pmRoot })).item;
   const upstream = node();
