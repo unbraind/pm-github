@@ -1,10 +1,11 @@
 /** Assign Node 26 coverage files to the lightest shard in descending duration order. */
-import { globSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 
 export type Durations = Readonly<Record<string, number>>;
 
 /** Pack each distinct file once. New files use the upper median known duration. */
 export function packShards(files: readonly string[], durations: Durations, count: number): string[][] {
+  if (!Number.isSafeInteger(count) || count < 1) throw new RangeError("Shard count must be a positive safe integer");
   const unique = [...new Set(files)].sort();
   const measured = unique.flatMap(file => durations[file] ?? []).sort((a, b) => a - b);
   const fallback = measured[Math.floor(measured.length / 2)] ?? 1000;
@@ -22,8 +23,10 @@ export function packShards(files: readonly string[], durations: Durations, count
 }
 
 if (import.meta.main) {
-  const { default: pkg } = await import("../../package.json", { with: { type: "json" } });
-  const { default: durations } = await import("./node26-test-durations.json", { with: { type: "json" } });
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+    coverageGate: { tests: string[] };
+  };
+  const durations = JSON.parse(readFileSync(new URL("./node26-test-durations.json", import.meta.url), "utf8")) as Durations;
   const index = Number(process.argv[2]);
   const count = Number(process.argv[3]);
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {

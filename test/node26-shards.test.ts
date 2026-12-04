@@ -1,28 +1,29 @@
 /** Check deterministic CI file assignment and regeneration from Node timing receipts. */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { packShards } from "../.github/scripts/node26-shards.ts";
-import durations from "../.github/scripts/node26-test-durations.json" with { type: "json" };
-import pkg from "../package.json" with { type: "json" };
+import { packShards, type Durations } from "../.github/scripts/node26-shards.ts";
 import { nodeToolingExecutable } from "../scripts/main-invocation.ts";
 
 const scripts = fileURLToPath(new URL("../.github/scripts/", import.meta.url));
 const root = fileURLToPath(new URL("../", import.meta.url));
 const node = nodeToolingExecutable(process.versions);
+const durations = JSON.parse(readFileSync(join(scripts, "node26-test-durations.json"), "utf8")) as Durations;
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { coverageGate: { tests: string[] } };
 
 test("longest-first packing balances weights and breaks ties deterministically", () => {
   const files = ["c", "a", "new", "d", "b", "a"];
-  const known = { a: 10, b: 4, c: 4, d: 1 };
-  const expected = [["a"], ["b", "new"], ["c", "d"]];
-  // The missing file gets the current upper median (4).
+  const known = { a: 10, b: 5, c: 3, d: 1 };
+  const expected = [["a"], ["b", "c"], ["new", "d"]];
+  // The missing file gets the current upper median (5).
   assert.deepEqual(packShards(files, known, 3), expected);
   assert.deepEqual(packShards([...files].reverse(), known, 3), expected);
   assert.deepEqual(packShards(["c", "b", "a"], {}, 2), [["a", "c"], ["b"]]);
+  assert.throws(() => packShards([], {}, 0), /Shard count must be a positive safe integer/);
 });
 
 test("all configured files have measured weights or enter the real shards through the fallback", () => {

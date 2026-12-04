@@ -158,16 +158,21 @@ test("every Node 26 setup uses the exact scope output", () => {
   const root = mkdtempSync(join(tmpdir(), "pm-ci-node-version-"));
   try {
     const output = join(root, "output");
-    const run = (versions: string[]) => spawnSync("bash", ["-eo", "pipefail", "-c",
-      'curl() { printf "%s" "$RELEASE_INDEX"; }\n' + resolver], {
-      env: { ...process.env, GITHUB_OUTPUT: output, RELEASE_INDEX: JSON.stringify(versions.map(version => ({ version }))) },
+    const run = (versions: string[], curlStatus = 0) => spawnSync("bash", ["-eo", "pipefail", "-c",
+      'curl() { printf "%s" "$RELEASE_INDEX"; return "$CURL_STATUS"; }\n' + resolver], {
+      env: { ...process.env, GITHUB_OUTPUT: output, CURL_STATUS: String(curlStatus), RELEASE_INDEX: JSON.stringify(versions.map(version => ({ version }))) },
       encoding: "utf8",
     });
     const exact = run(["v27.0.0", "v26.14.0-rc.1", "v26.13.2", "v26.13.1"]);
     assert.equal(exact.status, 0, exact.stderr);
     assert.equal(readFileSync(output, "utf8"), "version=26.13.2\n");
-    assert.equal(run(["v26.14.0-rc.1", "v24.20.0"]).status, 1);
-    assert.equal(readFileSync(output, "utf8"), "version=26.13.2\n");
+    for (const [versions, status] of [[["v26.14.0-rc.1", "v24.20.0"], 0], [[], 28]] as const) {
+      writeFileSync(output, "");
+      const fallback = run([...versions], status);
+      assert.equal(fallback.status, 0, fallback.stderr);
+      assert.match(fallback.stdout, /Using pinned Node 26\./);
+      assert.match(readFileSync(output, "utf8"), /^version=26\.[0-9]+\.[0-9]+\n$/);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -192,13 +197,19 @@ test("the release job fails before checkout when shard receipts are unavailable"
     const run = (outcome: string) => spawnSync("bash", ["-eo", "pipefail", "-c", requireReceipts.run!], {
       env: { ...process.env, RUNNER_TEMP: root, DOWNLOAD_OUTCOME: outcome }, encoding: "utf8",
     });
-    for (const shard of [1, 2, 3]) {
+    const receipts = [1, 2, 3].map(shard => {
+      const dir = join(root, "node26-coverage", `node26-coverage-${shard}`);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "coverage.tar.gz");
+      writeFileSync(file, "fixture");
+      return file;
+    });
+    for (const file of receipts) {
+      rmSync(file);
       const missing = run("success");
       assert.equal(missing.status, 1);
       assert.match(missing.stdout, /missing, expired.*rerun all jobs/i);
-      const dir = join(root, "node26-coverage", `node26-coverage-${shard}`);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "coverage.tar.gz"), "fixture");
+      writeFileSync(file, "fixture");
     }
     const expired = run("failure");
     assert.equal(expired.status, 1);

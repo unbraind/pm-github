@@ -226,6 +226,7 @@ The cheap tier excludes only inert tracker record formats; executable tracker ch
 ## Node 26 shard timings and retries
 
 The scope job resolves one stable Node 26 patch from the Node.js release index.
+If the lookup fails, it emits a warning and uses its pinned fallback patch.
 All three coverage shards and the required `test (26)` job use that exact patch.
 Successful prerequisites retain their outputs when GitHub retries an individual
 job, so `test (26)` reuses the shard runtime. The coverage artifacts are kept for
@@ -244,7 +245,9 @@ The initial table sums attributed spec-reporter case durations per file from
 (head `8c94e3563f`). Those samples omit worker startup and are estimates of
 file runtime. Current shard runs emit `NODE26_TEST_FILE` lines with the test
 runner's measured file durations. To refresh the table, use all three successful
-shard logs from the same CI run and attempt:
+shard logs from the same CI run and attempt. The
+[per-job logs endpoint](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run)
+returns plain text.
 
 ```bash
 set -euo pipefail

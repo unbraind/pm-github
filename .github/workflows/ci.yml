@@ -55,9 +55,12 @@ jobs:
         id: node26
         shell: bash
         run: |
-          version=$(curl --fail --silent --show-error --retry 3 --connect-timeout 10 --max-time 30 \
-            https://nodejs.org/dist/index.json |
-            jq -er '[.[].version | select(test("^v26\\.[0-9]+\\.[0-9]+$"))][0] | ltrimstr("v")')
+          if ! version=$(curl --fail --silent --show-error --retry 2 --retry-max-time 15 \
+            --connect-timeout 5 --max-time 10 https://nodejs.org/dist/index.json |
+            jq -er '[.[].version | select(test("^v26\\.[0-9]+\\.[0-9]+$"))][0] | ltrimstr("v")'); then
+            version=26.14.0
+            echo "::warning::Node.js release index is unavailable or has no stable Node 26 release. Using pinned Node $version."
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   test:
