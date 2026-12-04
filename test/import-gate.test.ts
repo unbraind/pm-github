@@ -1,4 +1,5 @@
 import { workflowCorpus } from "./support/corpus.ts";
+import { workflowChangelogProbe } from "./helpers/workflow-changelog-probe.ts";
 import { testTime } from "./support/time.ts";
 // Gated import pipeline: plan completeness + provenance idempotency verified
 // BEFORE any mutation, the fail-closed tracker privacy gate AFTER it, and the
@@ -1450,7 +1451,7 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
-  const env = { ...process.env, PATH: tools + path.delimiter + bin + path.delimiter + process.env.PATH,
+  const env = { ...process.env, ...workflowChangelogProbe(tools, bin + path.delimiter + process.env.PATH),
     GH_TOKEN: "synthetic-test-token", GITHUB_TOKEN: "synthetic-test-token", PM_AUTHOR: "codex-sol",
     PM_GLOBAL_PATH: fixtureGlobalRoot, PM_TELEMETRY_INLINE_FLUSH: "1", PM_PATH: path.join(root, ".agents", "pm"), REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
     NPM_PROJECT_PATH: root, GITHUB_WORKSPACE: root,
@@ -1513,6 +1514,9 @@ test("gated sync publishes pending tracker changes and stays mergeable after a s
     const bin = path.join(root, "node_modules/.bin/pm-changelog");
     if (installedBin) fs.symlinkSync(installedBin, bin);
     else fs.writeFileSync(bin, "#!/usr/bin/env bash\nexec node fixture-changelog.cjs \"$@\"\n", { mode: 0o755 });
+    const pkg = path.join(root, "node_modules/pm-changelog");
+    fs.mkdirSync(pkg);
+    fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ version: "2026.12.4" }));
     const baseline = await executeWorkflow("npm run changelog:full", root, env);
     assert.equal(baseline.code, 0, baseline.stdout + baseline.stderr);
     const baselinePath = path.join(root, "CHANGELOG.md");
@@ -2294,7 +2298,8 @@ for (const directory of [".", "tests/oracle"]) {
       fs.mkdirSync(scope, { recursive: true });
       fs.symlinkSync(path.join(repoRoot, "node_modules/@unbrained/pm-cli"), path.join(scope, "pm-cli"));
       const post = await executeWorkflow(workflowShell(["Resolve sync commit scope", "Run caller post-import script"]), root,
-        { ...env, RUNNER_TEMP: base, PM_PATH: path.join(root, ".agents/pm") });
+        { ...env, ...workflowChangelogProbe(path.join(base, "tools"), env.PATH),
+          RUNNER_TEMP: base, PM_PATH: path.join(root, ".agents/pm") });
       assert.equal(post.code, 0, post.stdout + post.stderr);
       assert.equal(fs.readFileSync(env.NPM_RECEIPT!, "utf8"), project);
       if (directory === ".") {
