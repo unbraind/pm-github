@@ -2490,12 +2490,13 @@ export function throwImportError(error: unknown, options: { preview?: boolean; d
     throw createPmCliExpectedError(message, { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code }, cause: error });
   }
   const { code, exitCode, context } = refusal;
+  const policyCode = isGithubMutationGuardRefusal(refusal) ? undefined : code;
   let message = refusal.message;
   let evidence = context;
-  if (code === "workflow_policy_audit_failed" && preview) {
+  if (policyCode === "workflow_policy_audit_failed" && preview) {
     message = "Workflow policy refusal could not be recorded during staged validation.";
     evidence = { code };
-  } else if (code === "workflow_policy_refused") {
+  } else if (policyCode === "workflow_policy_refused") {
     const violations = (context.policy_violations ?? []).map(({ policy_id, rule, missing_fields }) => ({ policy_id, rule, missing_fields }));
     const count = context.policy_violation_count ?? violations.length;
     const detail = violations.map(row => `${row.policy_id} (${row.rule})`).join(", ");
@@ -3964,7 +3965,8 @@ export async function linkImportedDependencies(
   for (const edge of edges) {
     let res;
     try {
-      res = await applyEdge(edge, pmRoot);
+      // Direct callers need the same guard attribution as the import command.
+      res = await withGithubMutationGuards(pmRoot, async () => applyEdge(edge, pmRoot));
     } catch (error: unknown) {
       if (decideEdgeError(error, context) !== "recoverable-skip") throwImportError(error, { preview: staged });
       if (isPmCliExpectedError(error) && error.code === "workflow_policy_refused") {

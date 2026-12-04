@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
 import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readHistorySnapshot, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
-import { importGithubAtomic, journalStepItemIds, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, decideEdgeError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type DepLinkResult, type GhIssue } from "../index.ts";
+import { importGithubAtomic, journalStepItemIds, linkImportedDependencies, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, decideEdgeError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type DepLinkResult, type GhIssue } from "../index.ts";
 import { rememberGithubMutationGuardRefusal, withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
 import { seedExistingItem } from "./helpers/import-mirror.ts";
@@ -1342,6 +1342,30 @@ for (const [mode, gated, sourceBound] of [["plain", false, false], ["gated", tru
     }
   }
 }
+
+test("direct dependency linking stops on native guard denials with retryable codes", async t => {
+  const { pmRoot } = await tracker(t);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2" }, issue(2, "open"),
+    { ...issue(3, "open"), body: "Blocked by #2" }];
+  await runImport(repo, pmRoot, parseImportOptions({ atomic: true }),
+    { resolveToken: () => undefined, fetchIssues: async () => upstream });
+  const before = durableSnapshot(pmRoot);
+  for (const code of ["lock_conflict", "ownership_conflict", "workflow_policy_refused"]) {
+    const attemptedIssues: unknown[] = [];
+    await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+      setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onIndex: [], onWrite: [],
+        beforeMutation: [{ layer: "project", name: "fixture-direct-edge-guard", run: context => {
+          const number = context.before?.metadata.github_number;
+          attemptedIssues.push(number);
+          if (number === 1) return { allow: false, code, message: "Fixture guard refused this edge", remediation: "Use a permitted edge." };
+        } }] });
+      await assert.rejects(linkImportedDependencies(repo, upstream, pmRoot), { code, message: /Fixture guard refused this edge/ });
+    });
+    assert.deepEqual(attemptedIssues, [1]);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  }
+});
 
 test("import error classification uses the most severe member and a per-operation allowlist", async t => {
   const recover = ["lock_conflict", "workflow_policy_audit_failed", "github_import_preflight_failed", "fixture_guard_denied"];
