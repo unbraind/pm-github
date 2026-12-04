@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-04T01:24:58.911Z"
+updated_at: "2026-12-04T01:43:06.557Z"
 author: pm-github
-comments[104]{created_at,author,text}:
+comments[105]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -113,6 +113,7 @@ comments[104]{created_at,author,text}:
   "2026-12-04T01:17:03.555Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gp revert proof: restoring the prior README failed the documentation receipt assertion. The flag table and workflow guide now name mutationValidation: unavailable for a matched item that needs an update and has no restorable history. The guide names mutationValidationWarning and states that workflow policy was skipped."
   "2026-12-04T01:18:46.296Z",codex-sol,"All 16 focused linked tests passed on Node 26.13.0 with telemetry disabled. Build, test typecheck, lint and the ownership inventory check passed. The previous branch history was retained, including the approved existing merge commit. Exact-head CI is tracked on PR #326."
   "2026-12-04T01:24:58.907Z",codex-sol,"Extended the existing mixed atomic fixture with a third unchanged mirror that has no pending annotation. Its original recovery plan includes only issues 1 and 2. Node 26 coverage exercised the previously untested exclusion branch, all three mixed cases passed, and the isolated ordering revert still failed all three. The 16 linked tests passed again. The earlier named-file run passed 380 tests. Fresh-checkout strict health passed with an isolated global tracker."
+  "2026-12-04T01:43:06.557Z",codex-sol,"Exact-head CI at 6b62603 had one failing test in Node 26 shard 3: the Round12 ownership fixture used a proxy array length read to trigger its peer relink after item commit. Up-front planning moves that array read earlier. The fixture now performs a real peer relink in the read hook after the comment-sync lock is acquired, before the native comment append. The gated import reports one failed write, preserves the peer owner and appends no comment. Removing only the annotation ownership guard in a disposable copy makes the relink case fail with a missing rejection. The whole Round12 file passed 43 tests on Node 26, both ownership cases passed on Node 22, and the pinned runner passed all five focused ownership and ordering cases. The earlier test (26) failure was the shard prerequisite."
 files[17]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project
@@ -131,7 +132,7 @@ files[17]{path,scope}:
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[11]:
+tests[12]:
   - command: node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts
     scope: project
     provenance:
@@ -217,6 +218,14 @@ tests[11]:
     provenance:
       author: codex-sol
       created_at: "2026-12-04T01:07:11.946Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: "node --test --test-concurrency=1 --test-name-pattern=\"Round12 atomic annotations recheck ownership|mixed gated atomic import orders\" test/round-twelve.test.ts test/import-workflow-policy.test.ts"
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-04T01:42:22.302Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:
