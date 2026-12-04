@@ -1944,6 +1944,7 @@ async function commitGithubImportTransactionUnchecked(config: {
   opts: AtomicImportOptions;
   staged?: boolean;
   pendingAnnotations: PendingGithubAnnotations;
+  privacyRoot: string;
   dependencyReads?: Pick<ImportRunDependencies, "listItemMetadata">;
   commit: CommitItemMutations;
   moves: GithubImportMoveProof;
@@ -1989,11 +1990,9 @@ async function commitGithubImportTransactionUnchecked(config: {
     let addedComments = 0;
     annotating = true;
     for (const entry of entries) {
-      const comments = commentsForAnnotationSync(entry, config.pendingAnnotations, config.staged);
-      if (!comments.length) continue;
       const id = itemIds.get(entry.issueNumber)!;
-      const owner = guardGithubImportFileMove(pmRoot, githubImportOwnershipTarget(config.repo, entry, id), config.moves);
-      const synced = await syncGithubCommentsToAnnotations(id, comments, pmRoot, entry.issueNumber, owner, config.staged);
+      const owner = githubImportOwnershipTarget(config.repo, entry, id);
+      const synced = await syncGithubImportEntryAnnotations(pmRoot, entry, owner, config.pendingAnnotations, config.privacyRoot, config.staged);
       commentFailures += synced.failed;
       addedComments += synced.added;
     }
@@ -2422,7 +2421,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
     ...replayFileMoveSideData(plan, itemIds, pendingAnnotations), dependencySnapshotWarning: opts.dependencySnapshotWarning,
   }, privacyRoot);
   return { plan, config: { pmRoot, repo, entries: snapshots, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads,
-    transactionId, itemIds, opts, commit, moves, pendingAnnotations } };
+    transactionId, itemIds, opts, commit, moves, pendingAnnotations, privacyRoot } };
 }
 
 /** Read native codes and the known code-less forms from supported SDK versions. */
@@ -2700,7 +2699,7 @@ export async function resumeGithubImport(
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
     resolutionHeads: record.resolutionHeads, closureHeads: record.closureHeads,
     transactionId: record.transactionId, itemIds, opts: { ...opts, updateOnly: record.updateOnly !== false, linkDeps: record.linkDeps, dependencyIssues: record.dependencyIssues },
-    staged: stagedSourceRoot !== undefined, commit, moves, pendingAnnotations,
+    staged: stagedSourceRoot !== undefined, commit, moves, pendingAnnotations, privacyRoot: stagedSourceRoot ?? pmRoot,
   });
   await removeGithubImportPlan(pmRoot, record.transactionId);
   failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
@@ -4554,10 +4553,17 @@ function replayFileMoveSideData(plan: GithubImportPlanRecord, itemIds: ReadonlyM
 /** Source comments whose markers were missing when the import was planned. */
 type PendingGithubAnnotations = ReadonlyMap<number, readonly GhComment[]>;
 
-/** Stage planned writes and recheck all fetched markers in the live annotation store. */
-function commentsForAnnotationSync(entry: PreparedGithubImport, pending: PendingGithubAnnotations, staged = false): readonly GhComment[] {
-  if (staged) return pending.get(entry.issueNumber) ?? [];
-  return entry.syncAnnotations ? entry.comments : [];
+/** Authorize the exact set handed to the native writer, which deduplicates again under its lock. */
+async function syncGithubImportEntryAnnotations(root: string, entry: PreparedGithubImport, owner: GithubOwnedTarget,
+  pending: PendingGithubAnnotations, privacyRoot: string, staged = false) {
+  const itemIds = new Map([[entry.issueNumber, owner.id]]);
+  const writes = staged ? pending : await planPendingGithubAnnotations(root, [entry], itemIds);
+  const comments = writes.get(entry.issueNumber);
+  if (!comments) return { added: 0, failed: 0 };
+  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(root), [],
+    { repo: owner.repo, itemIds, pendingAnnotations: new Map([[entry.issueNumber, comments]]) }, privacyRoot);
+  return syncGithubCommentsToAnnotations(owner.id, comments, root, entry.issueNumber,
+    guardGithubImportFileMove(root, owner, moves), staged);
 }
 
 /** Read each annotation target before staging; the write still deduplicates under its lock. */
@@ -5111,12 +5117,8 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
 
   const pendingAnnotations = await planPendingGithubAnnotations(pmRoot, gatePlan!, itemIds);
   if (!opts.dryRun) await dependencies.afterAnnotationPlan?.();
-  /** Route native comment writes through the planned owner and file-move proof. */
-  const syncEntryComments = (root: string, entry: PreparedGithubImport, id: string, staged = false) => {
-    const owner = githubImportTarget(repo, entry, id);
-    return syncGithubCommentsToAnnotations(id, commentsForAnnotationSync(entry, pendingAnnotations, staged), root, entry.issueNumber,
-      !staged && commandMoves ? guardGithubImportFileMove(root, owner, commandMoves) : owner, staged);
-  };
+  const syncEntryComments = (root: string, entry: PreparedGithubImport, id: string, staged = false) =>
+    syncGithubImportEntryAnnotations(root, entry, githubImportTarget(repo, entry, id), pendingAnnotations, sourceRoot, staged);
   /** Count native comment mutations separately from item content updates. */
   const mirrorAnnotations = async (entry: PreparedGithubImport, id: string) => {
     const receipt = await syncEntryComments(pmRoot, entry, id);
@@ -5252,7 +5254,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     addedComments = "addedComments" in result ? result.addedComments ?? 0 : 0;
     const synchronized = new Set("annotationIssueNumbers" in result ? result.annotationIssueNumbers : []);
     for (const entry of prepared) {
-      const comments = commentsForAnnotationSync(entry, pendingAnnotations);
+      const comments = entry.syncAnnotations ? entry.comments : [];
       if (!comments.length || synchronized.has(entry.issueNumber)) continue;
       const itemId = result.itemIds.get(entry.issueNumber);
       if (itemId) {
