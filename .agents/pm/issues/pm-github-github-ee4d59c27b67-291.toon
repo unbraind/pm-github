@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-04T06:14:31.615Z"
+updated_at: "2026-12-04T06:36:30.748Z"
 author: pm-github
-comments[113]{created_at,author,text}:
+comments[115]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -122,6 +122,8 @@ comments[113]{created_at,author,text}:
   "2026-12-04T05:51:15.296Z",codex-sol,"Validation uses the pinned pm CLI 2026.11.22. Node 26.13.0 passed 59 focused tests after restoration. Type checking, test compilation, lint, docstrings, duplicate detection and production audit passed. The full four named files are linked and running through pm test. Only branch-reachable history will be included in the isolated privacy recheck."
   "2026-12-04T06:13:43.762Z",codex-sol,Exact head 909be2b passed 298/298 tests in the four named files on Node 26.13.0 with the CI quick profile through pinned pm. The earlier unprofiled run timed out at 900 seconds. CI coverage shard 3 found a missing identity inventory group for stageDependencyLinks and stale anchors. Regenerating the inventory and verifying its named test before a follow-up push.
   "2026-12-04T06:14:27.141Z",codex-sol,"CI inventory revert proof: coverage shard 3 on 909be2b failed all five ownership inventory tests with the missing stageDependencyLinks group. The regenerated inventory classifies the shared staged linker and refreshes the anchors. The pinned PM linked identity-inventory test then passed 5/5 on Node 26.13.0, and the inventory CLI check passed. The importer code is identical to the head that passed 298/298 named quick-profile tests."
+  "2026-12-04T06:35:12.623Z",codex-sol,Exact-head test (22) on 0e099bd failed its single minimum SDK consumer case. Declaration checking reported that ImportPolicySideEffect was missing from the packed declarations used by the public import and refresh receipts. The build strips the declaration because it is marked internal. Preserving that type and rerunning the linked packed consumer against npm SDK 2026.10.23.
+  "2026-12-04T06:36:27.203Z",codex-sol,"Packed declaration revert evidence: test (22) on 0e099bd reported TS2304 and TS2694 for ImportPolicySideEffect with stripInternal enabled and the receipt type marked internal. Preserving the public receipt type in dist/index.d.ts repaired both import and refresh declaration references. The pinned PM linked minimum-SDK consumer passed 1/1 on Node 22.23.4 against the packed extension and published SDK 2026.10.23. The ownership inventory check also passed. Import execution is unchanged."
 files[17]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project

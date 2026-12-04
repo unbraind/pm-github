@@ -2425,7 +2425,7 @@ function primaryImportRefusal(error: unknown): unknown {
     members.find(isPmCliExpectedError) ?? members[0];
 }
 
-/** Durable workspace history effects supported by the current SDK. @internal */
+/** Durable workspace history effects reported in workflow policy receipts. */
 export interface ImportPolicySideEffect {
   path: string;
   op: string;
