@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
+
+### Dependencies
+
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml
+
 ## 2026.12.4 - 2026-12-04
 
 ### Dependencies

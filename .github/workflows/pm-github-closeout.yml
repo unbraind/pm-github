@@ -22,7 +22,7 @@ on:
         required: false
         default: "."
       post-closeout-script:
-        description: "Caller npm post-script. Omit for automatic policy (no changelog hook on pm-changelog 2026.11.28+ unless generating artifacts). Empty disables the hook. A named script still runs."
+        description: "Caller npm post-script. Omit for automatic policy (no changelog hook on pm-changelog 2026.12.4+ unless generating artifacts). Empty disables the hook. A named script still runs."
         type: string
         required: false
         default: "@auto"
@@ -384,28 +384,21 @@ jobs:
       # extensions, locks, checkpoints and extension setup files), declared
       # artifacts and, for legacy callers, CHANGELOG.md.
       - name: Resolve sync commit scope
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           PM_SYNC_TRACKER="$(cd "${NPM_PROJECT_PATH}" && node --input-type=module -e 'import { resolvePmRoot } from "@unbrained/pm-cli/sdk"; import { relative } from "node:path"; const p = relative(process.env.GITHUB_WORKSPACE, resolvePmRoot(process.env.GITHUB_WORKSPACE)); if (!p || p === ".." || p.startsWith("../") || /[\r\n]/.test(p)) throw new Error("Sync tracker must be inside the repository"); process.stdout.write(p);')"
           export PM_SYNC_TRACKER
           printf 'PM_SYNC_TRACKER=%s\n' "${PM_SYNC_TRACKER}" >> "${GITHUB_ENV}"
-          # Probe the caller's installed CLI once, before applying tracker writes.
-          # Record only the verdict; help output is never published or sourced.
-          node --input-type=module -e '
-            import { execFileSync } from "node:child_process";
-            import { join } from "node:path";
-            const cwd = process.env.NPM_PROJECT_PATH;
-            let supportsPending = false;
-            try {
-              const help = execFileSync(join(cwd, "node_modules/.bin/pm-changelog"), ["--help"], {
-                cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-                timeout: 10000, maxBuffer: 65536, killSignal: "SIGKILL",
-              });
-              supportsPending = /^[ \t]+--check-pending(?:[ \t]|$)/m.test(help);
-            } catch { /* Missing or unusable caller CLI retains legacy policy. */ }
-            console.log("legacy_changelog=" + !supportsPending);
-          ' > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          # Load the shared probe from the reusable workflow commit.
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the changelog probe commit."; exit 1; }
+          changelog_probe="${RUNNER_TEMP}/pm-github-changelog-capability.mjs"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            --output "${changelog_probe}" \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs"
+          node "${changelog_probe}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           cat >> "${RUNNER_TEMP}/pm-github-sync-scope.sh" <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
@@ -738,7 +731,7 @@ jobs:
             local script="$1" have_candidate="$2" changed
             check_pending_changelog_clean || return 1
             if [[ "${legacy_changelog}" == true ]]; then
-              echo "::notice::Keeping legacy changelog behavior. Install pm-changelog 2026.11.28 or newer for tracker-only changelog publication."
+              echo "::notice::Keeping legacy changelog behavior. Install pm-changelog 2026.12.4 or newer for tracker-only changelog publication."
             fi
             if [[ "${script}" == @auto ]]; then
               if [[ "${legacy_changelog}" == false && -z "${generated_paths[0]:-}" ]]; then

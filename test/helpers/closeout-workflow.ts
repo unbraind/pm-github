@@ -7,6 +7,7 @@ import type { ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { runWithReproducibleProcessEnvironment, create, get, update } from "@unbrained/pm-cli/sdk";
+import { workflowChangelogProbe } from "./workflow-changelog-probe.ts";
 import { jsonResponse, startMockGithub } from "./mock-github-server.ts";
 
 export const repoRoot = resolve(import.meta.dirname, "../..");
@@ -247,7 +248,7 @@ case "$1 $2" in
   *) exit 96 ;;
 esac
 `, { mode: 0o755 });
-  Object.assign(env, { PATH: tools + ":" + project + "/node_modules/.bin:" + process.env.PATH,
+  Object.assign(env, workflowChangelogProbe(tools, project + "/node_modules/.bin:" + process.env.PATH), {
     REAL_PM: cli, REAL_NPM: command(root, "bash", ["-c", "command -v npm"]), ARCHIVE: archive,
     PM_PATH: pmRoot, GH_TOKEN: "synthetic-token", GITHUB_TOKEN: "synthetic-token", REPOSITORY: "acme/widgets",
     CALLING_REPOSITORY: "acme/widgets", GITHUB_REPOSITORY: "acme/widgets", RUN_REF: "refs/heads/trunk",

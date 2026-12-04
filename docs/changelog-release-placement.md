@@ -6,9 +6,10 @@ wording follow-up [pm-github-n0mm](https://github.com/unbraind/pm-github/blob/ma
 
 ## Tracker-only workflow publication
 
-Sync and closeout probe the caller's installed pm-changelog for
-`--check-pending`, available from 2026.11.28. With that capability, omit the
-post-script input to skip the default changelog regeneration. The caller's
+Sync and closeout require the caller's installed pm-changelog to support
+`--check-pending` and be at least 2026.12.4, the first release that preserves
+published release blocks. With both capabilities, omit the post-script input
+to skip the default changelog regeneration. The caller's
 `changelog:check` still runs on the proposed tracker changes. Legacy callers
 retain the generation and commit behavior documented below. An explicitly
 named script still runs, including its npm lifecycle hooks, and declared
