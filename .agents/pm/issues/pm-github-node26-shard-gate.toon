@@ -1,0 +1,30 @@
+id: pm-github-node26-shard-gate
+title: Harden the sharded Node 26 gate
+description: "Resolve the shared exact Node 26 version, preserve shard receipts through retries, protect the required-job guard and balance shards with per-file CI durations."
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#336"
+created_at: "2026-12-04T17:00:06.015Z"
+updated_at: "2026-12-04T17:07:28.135Z"
+author: codex-sol-336
+acceptance_criteria: Every Node 26 gate job uses the scope patch. Missing shard receipts fail early with rerun instructions. Guard and deterministic packing regressions fail on revert. CI records three shard timings.
+comments[4]{created_at,author,text}:
+  "2026-12-04T17:00:23.894Z",codex-sol-336,"Issue timing baseline (shards 1–3): 5m30s, 14m28s, 7m29s. Use an exact runtime output, retain artifacts through the 30-day GitHub retry window, and seed a deterministic longest-first split from successful CI file timings."
+  "2026-12-04T17:06:05.960Z",codex-sol-336,"Seeded the millisecond table from per-case timing receipts in CI run 47118888262. Greedy packing uses the active coverage glob, with a median fallback for unmeasured files. Shards now report direct per-file durations for future refreshes. The release step checks all download paths before checkout and asks for a full rerun if they are unavailable."
+  "2026-12-04T17:07:22.605Z",codex-sol-336,Targeted command node --test test/ci-tiers.test.ts test/node26-shards.test.ts passed 11/11 on Node 22.18.0 and through pm test --run --progress on 26.13.0. No other test files were run locally.
+  "2026-12-04T17:07:24.690Z",codex-sol-336,"Isolated revert proofs (each exited 1 in its focused assertion): restore major-only 26 in the coverage setup; lower retention-days to 1; let the receipt guard exit before rejecting a missing receipt; remove the release job !cancelled() guard; restore Node test-shard routing; and sort weights shortest-first. All production files were restored and both targeted test files passed afterward."
+files[8]{path,scope}:
+  .github/scripts/node26-shards.ts,project
+  .github/scripts/node26-test-durations.json,project
+  .github/scripts/node26-timing-reporter.ts,project
+  .github/scripts/refresh-node26-durations.ts,project
+  .github/workflows/ci.yml,project
+  CHANGELOG.md,project
+  test/ci-tiers.test.ts,project
+  test/node26-shards.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/ci-tiers.test.ts test/node26-shards.test.ts,project,codex-sol-336,"2026-12-04T17:06:04.094Z",local_mutation,fix/node26-sharded-gate-336
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
+body: ""

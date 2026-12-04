@@ -1,0 +1,35 @@
+/** Assign Node 26 coverage files to the lightest shard in descending duration order. */
+import { globSync } from "node:fs";
+
+export type Durations = Readonly<Record<string, number>>;
+
+/** Pack each distinct file once. New files use the upper median known duration. */
+export function packShards(files: readonly string[], durations: Durations, count: number): string[][] {
+  const unique = [...new Set(files)].sort();
+  const measured = unique.flatMap(file => durations[file] ?? []).sort((a, b) => a - b);
+  const fallback = measured[Math.floor(measured.length / 2)] ?? 1000;
+  const ranked = unique.map(file => ({ file, ms: durations[file] ?? fallback }));
+  // The stable sort breaks equal-duration ties by filename.
+  ranked.sort((a, b) => b.ms - a.ms);
+  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0 }));
+  for (const { file, ms } of ranked) {
+    // Strict comparison keeps the lower shard number on ties.
+    const lightest = shards.reduce((best, shard) => shard.ms < best.ms ? shard : best);
+    lightest.files.push(file);
+    lightest.ms += ms;
+  }
+  return shards.map(shard => shard.files);
+}
+
+if (import.meta.main) {
+  const { default: pkg } = await import("../../package.json", { with: { type: "json" } });
+  const { default: durations } = await import("./node26-test-durations.json", { with: { type: "json" } });
+  const index = Number(process.argv[2]);
+  const count = Number(process.argv[3]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
+    throw new Error("Usage: node .github/scripts/node26-shards.ts <shard> <shard-count>");
+  }
+  const files = packShards(globSync(pkg.coverageGate.tests), durations, count)[index - 1]!;
+  if (files.length === 0) throw new Error(`Node 26 coverage shard ${index} has no test files`);
+  process.stdout.write(files.join("\0") + "\0");
+}
