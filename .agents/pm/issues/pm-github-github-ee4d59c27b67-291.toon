@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-04T01:18:46.297Z"
+updated_at: "2026-12-04T01:24:58.911Z"
 author: pm-github
-comments[103]{created_at,author,text}:
+comments[104]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -112,6 +112,7 @@ comments[103]{created_at,author,text}:
   "2026-12-04T01:17:00.843Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gi revert proof: bypassing the empty-plan return for plain gates made fixture_skipped_edge_refusal abort preview. The fixed plain and atomic previews both return an empty plan, source digest and skipped count with zero edge attempts. Apply refuses the all-skipped batch."
   "2026-12-04T01:17:03.555Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gp revert proof: restoring the prior README failed the documentation receipt assertion. The flag table and workflow guide now name mutationValidation: unavailable for a matched item that needs an update and has no restorable history. The guide names mutationValidationWarning and states that workflow policy was skipped."
   "2026-12-04T01:18:46.296Z",codex-sol,"All 16 focused linked tests passed on Node 26.13.0 with telemetry disabled. Build, test typecheck, lint and the ownership inventory check passed. The previous branch history was retained, including the approved existing merge commit. Exact-head CI is tracked on PR #326."
+  "2026-12-04T01:24:58.907Z",codex-sol,"Extended the existing mixed atomic fixture with a third unchanged mirror that has no pending annotation. Its original recovery plan includes only issues 1 and 2. Node 26 coverage exercised the previously untested exclusion branch, all three mixed cases passed, and the isolated ordering revert still failed all three. The 16 linked tests passed again. The earlier named-file run passed 380 tests. Fresh-checkout strict health passed with an isolated global tracker."
 files[17]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project

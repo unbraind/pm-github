@@ -1587,10 +1587,10 @@ test("policy-free gated plain imports evaluate citation guards after pending dep
 for (const phase of ["preview", "apply", "replay"]) test(`mixed gated atomic import orders unchanged annotations before dependencies in ${phase}`, async t => {
   const { pmRoot } = await tracker(t, undefined, true);
   rmSync(join(pmRoot, "schema/policies.json"));
-  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2", comments: 1 }, issue(2, "open")];
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2", comments: 1 }, issue(2, "open"), issue(3, "open")];
   const initial = { resolveToken: () => undefined, fetchIssues: async () => upstream };
   await runImport(repo, pmRoot, parseImportOptions({ atomic: true }), initial);
-  const updated = [upstream[0]!, { ...upstream[1]!, title: "Updated second issue" }];
+  const updated = [upstream[0]!, { ...upstream[1]!, title: "Updated second issue" }, upstream[2]!];
   const fetch = { ...initial, fetchIssues: async () => updated, fetchIssueComments: async (source: GhIssue) => source.number === 1
     ? [{ id: 93, body: "Evidence on the unchanged mirror", created_at: source.updated_at, user: null }] : [] };
   const options = { atomic: true, gate: true, linkDeps: true, "comments-mode": "annotations" };
@@ -1624,6 +1624,7 @@ for (const phase of ["preview", "apply", "replay"]) test(`mixed gated atomic imp
       }), /interrupted|committed journal/);
       const [retained] = await listRetainedGithubImportPlans(pmRoot);
       assert.ok(retained?.entries.some(entry => entry.issueNumber === 1 && entry.comments[0]?.id === 93));
+      assert.deepEqual(retained.entries.map(entry => entry.issueNumber), [1, 2], "The third mirror has no pending writes.");
       for (const invalid of [
         { annotationOnly: false }, { match: undefined }, { syncAnnotations: false },
         { comments: [] }, { comments: "invalid" }, { localReferences: [] }, { referenceOnly: true },
