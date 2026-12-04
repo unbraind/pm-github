@@ -6,13 +6,15 @@ status: open
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#339"
 created_at: "2026-12-04T07:33:17.172Z"
-updated_at: "2026-12-04T07:48:26.149Z"
+updated_at: "2026-12-04T07:58:39.692Z"
 author: codex-sol
-comments[4]{created_at,author,text}:
+comments[6]{created_at,author,text}:
   "2026-12-04T07:33:30.158Z",codex-sol,Issue 339 and rollout issue 300 confirm pending support predates preservation. Share the capability decision across sync and closeout and replay a closure within a published release against both caller policies. Keep explicit hook and generated artifact behavior intact.
   "2026-12-04T07:38:56.659Z",codex-sol,Both workflow scopes load one probe from the immutable reusable workflow commit. The npm launcher and installed package metadata jointly determine eligibility. The real caller regressions install the two exact published versions into disposable callers and exercise the post-hook and read-only policy in both workflow scopes.
   "2026-12-04T07:43:43.228Z",codex-sol,"Revert proof against origin/main 1728178 with the new tests retained: node --test --test-name-pattern='workflow changelog capability|late closure within a published release' test/changelog-placement.test.ts exited 1 with all 10 new cases failing. All eight table cases reached their policy assertions. The 2026.11.27 replay failed the caller read-only check after the old flag-only decision skipped regeneration. The 2026.12.4 replay passed the read-only check and failed its missing-manifest control because the old decision still selected tracker-only. Both real-version replays passed with the fix."
   "2026-12-04T07:48:23.455Z",codex-sol,"Both linked commands passed via pm test --run --progress: 19 changelog placement cases and four named publication replays. Build, test build, typecheck, docstring, lint and duplication gates passed. The pre-existing shared object store has seven identity findings on four commits outside origin/main. The candidate privacy gate will run in an isolated clone."
+  "2026-12-04T07:57:53.093Z",codex-sol,"Exact-head CI shard 3 on d57a815 reported four failures in test/identity-inventory.test.ts. The reusable workflow edits moved the generated ownership anchor line numbers. Regenerate the inventory, verify its named tests, and push the repair before the next CI check."
+  "2026-12-04T07:58:36.783Z",codex-sol,The inventory check reproduced the stale generated reference. Regeneration changed one owned workflow anchor from line 755 to 748 with identical classification. The inventory check and all five tests in test/identity-inventory.test.ts passed through the linked command.
 files[8]{path,scope}:
   .github/scripts/changelog-capability.mjs,project
   .github/workflows/pm-github-closeout.yml,project
@@ -22,13 +24,15 @@ files[8]{path,scope}:
   test/helpers/closeout-workflow.ts,project
   test/helpers/workflow-changelog-probe.ts,project
   test/import-gate.test.ts,project
-tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   env PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 PM_TEST_DEPTH=quick node --test test/changelog-placement.test.ts,project,420,codex-sol,"2026-12-04T07:38:54.234Z",local_mutation,fix/changelog-preservation-capability-339
   env PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 PM_TEST_DEPTH=quick node --test --test-concurrency=2 --test-name-pattern='gated sync publishes pending tracker changes|closeout pending policy publishes|closeout publishes dependent holds|a plan with at least one close action' test/import-gate.test.ts test/closeout-workflow.test.ts test/closeout-body-budget.test.ts test/closeout-publication-text.test.ts,project,600,codex-sol,"2026-12-04T07:47:07.928Z",local_mutation,fix/changelog-preservation-capability-339
-docs[5]{path,scope}:
+  env PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test test/identity-inventory.test.ts,project,120,codex-sol,"2026-12-04T07:58:06.502Z",local_mutation,fix/changelog-preservation-capability-339
+docs[6]{path,scope}:
   CHANGELOG.md,project
   docs/changelog-release-placement.md,project
   docs/closeout-workflow-caller.yml,project
+  docs/identity-ownership-inventory.md,project
   docs/sync-workflow-caller.yml,project
   README.md,project
 body: ""
