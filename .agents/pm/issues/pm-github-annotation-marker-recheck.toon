@@ -1,0 +1,23 @@
+id: pm-github-annotation-marker-recheck
+title: Recheck live GitHub comment markers after import planning
+description: Read current markers for every fetched annotation candidate in plain and atomic apply. Cover deleted markers and repair the policy regression evidence from the gated preview rollout.
+type: Issue
+status: in_progress
+priority: 1
+tags[2]: "gh:unbraind/pm-github#337","gh:unbraind/pm-github#342"
+created_at: "2026-12-04T15:29:15.349Z"
+updated_at: "2026-12-04T15:32:15.462Z"
+assignee: codex-sol
+claim_principal: codex-sol
+author: codex-sol
+comments[2]{created_at,author,text}:
+  "2026-12-04T15:29:19.044Z",codex-sol,"Both follow-ups came from PR #326. Fix live marker revalidation first, preserving the planned subset for staged checks and the native annotation lock for deduplication. Then verify the registered policy tests without a prior build and match the refresh refusal receipt to the parsed history entry."
+  "2026-12-04T15:32:15.461Z",codex-sol,"Node 26 and the linked pm test passed all six marker regressions. With the planning-time selection restored and the deletion seam still active, all six failed assertions. Plain repeats, atomic repeats, and an atomic transaction each restore the missing marker or report one refused write. Each case checks that a second stored marker remains unique."
+files[2]{path,scope}:
+  index.ts,project
+  test/import-workflow-policy.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  "node --test --test-concurrency=1 --test-name-pattern=\"live annotation recheck\" test/import-workflow-policy.test.ts",project,180,codex-sol,"2026-12-04T15:31:56.094Z",local_mutation,fix/annotation-marker-recheck-337
+docs[1]{path,scope,note}:
+  README.md,project,Native comment annotation and gated import behavior
+body: ""

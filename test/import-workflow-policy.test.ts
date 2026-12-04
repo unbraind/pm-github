@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { acquireLockLease, close, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readHistorySnapshot, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, close, comments, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readHistorySnapshot, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, journalStepItemIds, linkImportedDependencies, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, decideEdgeError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type DepLinkResult, type GhIssue } from "../index.ts";
 import { rememberGithubMutationGuardRefusal, withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
@@ -1204,6 +1204,50 @@ test("comment-only repeats validate each pending annotation before reporting an 
     assert.deepEqual(snapshot(pmRoot), before);
   }
 });
+
+for (const [mode, atomic, changeIssue] of [
+  ["plain repeat", false, false],
+  ["atomic repeat", true, false],
+  ["atomic transaction", true, true],
+] as const) {
+  for (const refused of [false, true]) {
+    test(`live annotation recheck handles a deleted marker during ${mode} (${refused ? "refusal" : "rewrite"})`, async t => {
+      const { pmRoot } = await tracker(t, ["close"]);
+      const source = issue(1, "open");
+      const other = issue(2, "open");
+      const fetched = [17, 18].map(id => ({
+        id, body: `Source comment ${id}`, user: { login: "fixture" }, created_at: source.updated_at,
+      }));
+      const options = parseImportOptions({ atomic, "comments-mode": "annotations" });
+      const dependencies = { resolveToken: () => undefined, fetchIssues: async () => [source, other],
+        fetchIssueComments: async (target: GhIssue) => target.number === source.number ? fetched : [] };
+      await runImport(repo, pmRoot, options, dependencies);
+      const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+      const id = items.find(row => row.title === source.title)!.id;
+      const marker = "<!-- pm-github:comment:17 -->";
+      if (changeIssue) {
+        other.title = "Updated mirror";
+        fetched.push({ id: 19, body: "New source comment", user: { login: "fixture" }, created_at: source.updated_at });
+      }
+      if (refused) fetched[0]!.created_at = "invalid";
+
+      const result = await runImport(repo, pmRoot, options, { ...dependencies, afterAnnotationPlan: async () => {
+        const stored = await comments(id, {}, { pmRoot });
+        const target = stored.comments.find(comment => comment.text.endsWith(marker));
+        assert.ok(target, "the marker must exist when apply planning completes");
+        const deletion = await comments(id, { delete: target.index, author: "fixture" }, { pmRoot });
+        assert.equal(deletion.mutation_receipt?.changed_count, 1);
+      } });
+      assert.ok("updated" in result);
+      assert.equal(result.updated, changeIssue ? 1 : 0);
+      assert.equal(result.addedComments ?? 0, Number(changeIssue) + Number(!refused));
+      assert.equal(result.commentWriteFailures, refused ? 1 : undefined);
+      const stored = await comments(id, {}, { pmRoot });
+      assert.equal(stored.comments.filter(comment => comment.text.endsWith(marker)).length, refused ? 0 : 1);
+      assert.equal(stored.comments.filter(comment => comment.text.endsWith("<!-- pm-github:comment:18 -->")).length, 1);
+    });
+  }
+}
 
 test("round two: previews refuse denied annotations while policy-free applies retain the finalized mirror for retry", async t => {
   for (const atomic of [true, false]) {
