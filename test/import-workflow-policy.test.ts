@@ -13,6 +13,7 @@ import { GithubImportOwnershipError } from "../import-ownership.ts";
 import { seedExistingItem } from "./helpers/import-mirror.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { packedFixtureEnvironment } from "./helpers/packed-fixture.ts";
+import { assertPolicyRefusalAudit } from "./helpers/policy-refusal-audit.ts";
 import { captureStderr, withEnv, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
 
 const repo = "fixture/project";
@@ -71,21 +72,6 @@ test("durable snapshots exclude derived caches on both path syntaxes", () => {
     for (const folder of ["issues", "history", "search-index"]) assert.equal(derivedCachePath(`${folder}${separator}item`), false);
   }
 });
-
-/** Match the receipt to the newly appended refusal for this attempted mutation. */
-function assertPolicyRefusalAudit(file: string, hash: string, operation: string, policyId: string, itemId?: string) {
-  const entries = readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line) as {
-    record_hash: string; op: string;
-    context?: { operation: string; item_id: string; workflow_policies: { policy_id: string }[] };
-  });
-  const entry = entries.find(record => record.record_hash === hash);
-  assert.ok(entry, "receipt must identify a history record by its exact hash");
-  assert.equal(entry.op, "policy_refused");
-  assert.equal(entry.context?.operation, operation);
-  assert.equal(entry.context?.workflow_policies[0]?.policy_id, policyId);
-  if (itemId) assert.equal(entry.context?.item_id, itemId);
-  assert.equal(entry, entries.at(-1), "receipt must identify the newly appended refusal");
-}
 
 /** Record another writer's closure evidence through the native locked mutation. */
 async function recordClosure(pmRoot: string, id: string, closedAt: string, resolution: string) {
@@ -1313,7 +1299,9 @@ for (const format of ["json", "toon"]) {
     const { directory, pmRoot } = await tracker(t, undefined, true);
     const installed = join(pmRoot, "extensions/pm-github");
     mkdirSync(installed, { recursive: true });
-    for (const name of ["dist", "manifest.json", "package.json"]) cpSync(join(packageRoot, name), join(installed, name), { recursive: true });
+    execFileSync(process.execPath, [join(packageRoot, "node_modules/typescript/bin/tsc"), "--outDir", join(installed, "dist")],
+      { cwd: packageRoot });
+    for (const name of ["manifest.json", "package.json"]) cpSync(join(packageRoot, name), join(installed, name));
     symlinkSync(join(packageRoot, "node_modules"), join(installed, "node_modules"), "dir");
     const file = join(pmRoot, "schema/policies.json");
     const registry = JSON.parse(readFileSync(file, "utf8"));
