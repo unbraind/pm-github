@@ -1485,9 +1485,14 @@ for (const scenario of ["printed recovery", "different live version", "foreign w
   test(`github_import_plan_drift: ${scenario} on a compensated create`, async t => {
     const { directory, pmRoot } = await tracker(t, ["close"]);
     const options = parseImportOptions({ atomic: true });
-    const sources = [issue(1, "closed"), issue(2, "closed"), issue(3, "open")];
+    const existing = issue(4, "open");
+    await runImport(repo, pmRoot, options, { resolveToken: () => undefined, fetchIssues: async () => [existing] });
+    const [match] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
+    assert.ok(match);
+    const sources = [issue(1, "closed"), issue(2, "closed"), issue(3, "open"), { ...existing, title: "Updated existing mirror" }];
     const entries = await Promise.all(sources.map(async source => (await prepareGithubImport(source, repo, options,
-      undefined, undefined, undefined, { items: [], releases: [], timeline: async () => [] }))!));
+      undefined, source.number === existing.number ? match : undefined, undefined,
+      { items: [match], releases: [], timeline: async () => [] }))!));
     let created = 0;
     await assert.rejects(importGithubAtomic(pmRoot, repo, entries, { onTransition: async context => {
       if (context.transition === "step_recorded" && context.stepId?.includes("-create-")) {
@@ -1516,7 +1521,9 @@ for (const scenario of ["printed recovery", "different live version", "foreign w
       });
       return true;
     });
+    assert.equal(record.itemIds?.find(([number]) => number === existing.number)?.[1], match.id);
     assert.deepEqual(commands.map(([, id]) => id), record.itemIds!.slice(0, 2).map(([, id]) => id));
+    assert.equal((await get(match.id, {}, { pmRoot })).item.title, existing.title);
     if (scenario === "different live version") {
       const [, id] = commands[0]!;
       const { entries: history } = await readHistorySnapshot(getHistoryPath(pmRoot, id!), id!);

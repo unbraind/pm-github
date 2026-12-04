@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-04T09:27:13.343Z"
+updated_at: "2026-12-04T09:50:06.601Z"
 author: pm-github
-comments[120]{created_at,author,text}:
+comments[121]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -129,6 +129,7 @@ comments[120]{created_at,author,text}:
   "2026-12-04T09:13:03.422Z",codex-sol,"Precision checks proved in a disposable copy: the slash-only cache filter failed the Windows path case (lfRm); an overwritten Linear description failed the refusal read-back (lfRr); the global timer override aborted the successful source-bound control (lfR1); moving the warning after the guard inverted the trace (lfR7); removing a refused replay plan failed the retention assertion (lfSA); a temporary assignee replacement failed the every-revision assertion even though the final item contained none (lfSE)."
   "2026-12-04T09:15:31.548Z",codex-sol,"Additional recovery proof: a real pm restore to a different pre-finalization live version is refused with github_import_closure_changed. Removing only the restored-content hash comparison made that test fail with Missing expected rejection. The same-hash restore after a foreign edit and a foreign tombstone without a safe restore command are covered too. Four named Node test files passed on the first round, five targeted Bun checks passed, and the linked Node 26 run covers the final tests. Strict tracker health reports existing host-version skew between the pinned CLI and installed extension host."
   "2026-12-04T09:27:10.958Z",codex-sol,"PRRT_kwDOTbN4pM6_ns9O: direct dependency linking now uses the established mutation guard bridge at the edge write. Guard-authored refusals retain their original message even when their code matches native workflow policy. The generated real-tracker cases cover lock_conflict, ownership_conflict, and workflow_policy_refused, propagate the denial, and prove that the later edge is never attempted. Reverting the bridge failed with Missing expected rejection. Reverting only diagnostic preservation replaced the workflow-policy guard message and failed the message assertion. The named Node 26 selection passed 23 tests."
+  "2026-12-04T09:50:03.859Z",codex-sol,"Exact-head test (26) at ee8d366 collected 2609 tests, then failed at 99.98% branches. The sole uncovered location was the matched-item arm of the recovery command builder. The interrupted recovery table now includes an existing managed mirror and asserts that only the compensated new IDs are printed, while the existing mirror is unchanged during recovery setup. Four focused Node 26 cases passed. Focused V8 evidence reports three executions of the formerly uncovered arm and zero when the fixture is reverted. Coverage thresholds are intact."
 files[17]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project
@@ -147,7 +148,7 @@ files[17]{path,scope}:
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[15]:
+tests[16]:
   - command: node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts
     scope: project
     provenance:
@@ -265,6 +266,14 @@ tests[15]:
     provenance:
       author: codex-sol
       created_at: "2026-12-04T09:24:11.870Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: node --test --test-concurrency=1 --test-name-pattern=github_import_plan_drift test/import-workflow-policy.test.ts
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-04T09:49:06.115Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:
