@@ -575,12 +575,14 @@ test("provider-linked legacy plans use the retained body when separate sourceBod
 }));
 
 
-test("dependency mutation policy failures retain native endpoints and report the SDK refusal", async () => tracker(async root => {
+test("dependency mutation guard refusals propagate and retain native endpoints", async () => tracker(async root => {
   const first = await native(root, { github_url: url }), second = await native(root, { github_url: "https://github.com/o/r/issues/8" }), before = [first, second].map(item => bytes(root, item));
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [{ layer: "project", name: "dependency-policy", run: () => ({ allow: false, code: "fixture_dependency_denied", remediation: "Keep this native edge unchanged" }) }] });
-    const result = await linkImportedDependencies(repo, [{ ...source(), body: "Blocked by #8" }, { ...source(8), body: null }], root);
-    assert.equal(result.linked, 0); assert.equal(result.failures.length, 1); assert.match(result.failures[0]!, /fixture_dependency_denied|dependency-policy/);
+    await assert.rejects(linkImportedDependencies(repo, [{ ...source(), body: "Blocked by #8" }, { ...source(8), body: null }], root), {
+      code: "fixture_dependency_denied",
+      context: { code: "fixture_dependency_denied", reason: "project:dependency-policy", nextSteps: ["Keep this native edge unchanged"] },
+    });
   });
   assert.deepEqual([first, second].map(item => bytes(root, item)), before);
 }));

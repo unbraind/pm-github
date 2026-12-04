@@ -1,6 +1,7 @@
 import { createImportMirror, seedExistingItem } from "./helpers/import-mirror.ts";
 /** Round-three regressions use real SDK trackers; only GitHub transport is supplied. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { githubOwnedIdentityKeys } from "../import-ownership.ts";
 import { importIdentityKeys, legacyGithubIdentityConflict } from "../import-fidelity.ts";
 import { normalizeGithubRepository, parseGithubIssueUrl, parseGithubUrl } from "../github-url.ts";
 import { selectRefreshTargets, runRefresh } from "../refresh.ts";
+import { GATE_ALLOWLIST_FILENAME } from "../gate.ts";
 import { captureStderr, withEnv, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
 
 /** Isolate native documents, histories and journals, including in plain non-git directories. */
@@ -211,7 +213,7 @@ test("gated recovery retires a verified terminal receipt without replaying track
   const cases = [
     { ...record, entries: [{ ...record.entries[0]!, syncAnnotations: true }] },
     { ...record, linkDeps: true, dependencyIssues: [source] },
-    { ...record, finalization: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") },
+    { ...record, finalization: undefined, closureHeads: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") },
     { ...record, mutations: record.mutations.map(row => row.op === "update" ? { ...row, options: { ...row.options, title: "Different public row" } } : row) },
   ];
   for (const candidate of cases) {
@@ -270,7 +272,7 @@ for (const route of ["gated API", "gated command", "ungated API", "legacy API"] 
     let record = (await readGithubImportPlan(root, transactionId))!;
     if (legacy) {
       // Model the released plan shape before its first mutation, then commit through the real SDK.
-      record = { ...record, finalization: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") };
+      record = { ...record, finalization: undefined, closureHeads: undefined, mutations: record.mutations.filter(row => row.op !== "finalize") };
       writeFileSync(join(planDir, file!), JSON.stringify(record));
       rmSync(join(root, "transactions", "sdk", file!));
       await assert.rejects(() => resumeGithubImport(root, record, { onTransition: context => {
@@ -359,6 +361,38 @@ for (const route of ["replay", "locked write"] as const) test(`atomic format mov
     assert.equal(readFileSync(join(root, "history", `${item.id}.jsonl`), "utf8"), history);
   }
 }));
+
+test("refresh replays a pending Markdown conversion with the source allowlist", async () => tracker(async root => {
+  const repo = "fixture/issues";
+  const retained = "/" + "tmp/retained-on-refresh";
+  const { item } = await createImportMirror({ title: "Original Task", type: "Task", tags: `gh:${repo}#7`,
+    expectedResult: retained }, { pmRoot: root });
+  const entry = (await prepareGithubImport(issue(repo), repo, parseImportOptions({ type: "Task" }), undefined, item, undefined,
+    { items: [item], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { updateOnly: true, onTransition: context => {
+    if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Keep the pending refresh plan");
+  } }), /interrupted/);
+  const [pending] = await listUnfinishedGithubImports(root);
+  assert.ok(pending);
+  await storeMarkdownMirror(root, item.id);
+  const durable = () => Object.fromEntries(Object.entries(snapshot(root)).filter(([file]) => !file.startsWith("runtime/")));
+  const before = durable();
+  await withMockGithub((_request, response) => jsonResponse(response, 200, { data: { repository: { i7: null } } }), async server => {
+    await assert.rejects(() => runRefresh(repo, root, { atomic: true }), { code: "github_import_preflight_failed", message: /item relocation/ });
+    assert.equal(server.requests.length, 0);
+    assert.deepEqual(durable(), before);
+
+    const hash = createHash("sha256").update(retained).digest("hex");
+    writeFileSync(join(root, "..", GATE_ALLOWLIST_FILENAME), JSON.stringify({ [hash]: { reason: "Synthetic fixture path reviewed for retention." } }));
+    const result = await runRefresh(repo, root, { atomic: true });
+    assert.equal(result.resumed, 1);
+    const after = durable();
+    assert.ok(after[`tasks/${item.id}.toon`]);
+    assert.equal(after[`tasks/${item.id}.md`], undefined);
+    assert.equal(after[`transactions/pm-github/${pending.transactionId}.json`], undefined);
+    assert.equal((await get(item.id, {}, { pmRoot: root })).item.expected_result, retained);
+  });
+}, true));
 
 test("atomic relocation replay scans live retained fields before mutating a plain tracker", async () => tracker(async root => {
   const repo = "fixture/issues";

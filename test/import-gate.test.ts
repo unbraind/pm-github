@@ -482,7 +482,7 @@ for (const atomic of [false, true]) test(`dependency snapshot failure leaves gat
   let reads = 0;
   try {
     const dependencies = { resolveToken: () => undefined, fetchIssues: async () => issues, fetchIssueTimeline: async () => [],
-      listItemMetadata: async () => { reads++; throw new Error(failure); },
+      listItemMetadata: async () => { reads++; throw Object.assign(new Error(failure), { code: "EIO" }); },
       applyDependencyLink: () => { assert.fail("no edge write may follow failed relocation preflight"); } };
     const result = await runImport(repo, root, parseImportOptions(options), dependencies);
     assert.equal(reads, 1);

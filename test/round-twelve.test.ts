@@ -10,7 +10,7 @@ import {
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { runImport, parseImportOptions, prepareGithubImport, importGithubAtomic, deriveAtomicItemId,
-  readGithubImportPlan, listRetainedGithubImportPlans, applyPullEntry, type GhIssue, type PmItem, type GhComment } from "../index.ts";
+  readGithubImportPlan, listRetainedGithubImportPlans, applyPullEntry, importCommentSyncLockPath, type GhIssue, type PmItem } from "../index.ts";
 import { selectRefreshTargets, runRefresh } from "../refresh.ts";
 import { githubOwnershipClaims, withGithubImportOwners, withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
 import { buildProjectPullPlan, buildProjectPushPlan, indexPmByIssue, projectItemTag } from "../projects.ts";
@@ -76,24 +76,30 @@ for (const kind of ["pull", "issues"]) test(`Round12 verified legacy ID retains 
 }));
 
 for (const relink of [false, true]) test(`Round12 atomic annotations recheck ownership during comment sync (${relink})`, async () => tracker(async root => {
-  let committed = false, pending: Promise<void> | undefined;
+  let relinked = false;
   const id = deriveAtomicItemId(repo, 7, (await readSettings(root)).id_prefix, normalizeItemId);
-  const incoming = new Proxy<GhComment[]>([{ id: 1, body: "Source comment", created_at: source.updated_at, user: { login: "fixture" } }], {
-    get(target, key, receiver) {
-      if (key === "length" && committed && relink && !pending) pending = change(root, id, { github_repo: "other/project", github_number: 8, github_url: "https://github.com/other/project/issues/8" });
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined, async () => incoming, { items: [], releases: [], timeline: async () => [] }))!;
+  const lock = importCommentSyncLockPath(root, id);
+  const incoming = [{ id: 1, body: "Source comment", created_at: source.updated_at, user: { login: "fixture" } }];
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined,
+    async () => incoming, { items: [], releases: [], timeline: async () => [] }))!;
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
-    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onWrite: [], onIndex: [], onRead: [{ layer: "project", name: "await-peer-relink", run: async context => {
-      if (pending && context.path.endsWith(`${id}.toon`)) await pending;
-    } }] });
-    const action = () => importGithubAtomic(root, repo, [entry], { onTransition: context => { if (context.transition === "committed") committed = true; } });
-    if (relink) await assert.rejects(action, /current owner|ownership|committed journal/);
-    else await action();
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onWrite: [], onIndex: [],
+      onRead: [{ layer: "project", name: "relink-during-annotation", run: async context => {
+        if (!relink || relinked || !context.path.endsWith(`${id}.toon`) || !existsSync(lock)) return;
+        // The annotation lock is held, and the native annotation write has yet to lock the item.
+        relinked = true;
+        await change(root, id, { github_repo: "other/project", github_number: 8, github_url: "https://github.com/other/project/issues/8" });
+      } }] });
+    const action = () => importGithubAtomic(root, repo, [entry], { gate: true });
+    if (relink) {
+      const { stderr } = await captureStderr(() => assert.rejects(action, /1 planned write\(s\) failed/));
+      assert.match(stderr.join("\n"), /comment 1 sync failed.*(?:ownership|current owner)/i);
+    } else await action();
   });
-  if (pending) await pending;
+  assert.equal(relinked, relink);
+  const { item } = await get(id, { full: true }, { pmRoot: root });
+  if (relink) assert.equal(item.github_repo, "other/project");
+  else assert.deepEqual(githubOwnershipClaims(item).owners, [`${repo}#${source.number}`]);
   assert.equal((await comments(id, {}, { pmRoot: root })).comments.length, relink ? 0 : 1);
 }));
 

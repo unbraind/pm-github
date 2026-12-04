@@ -5,17 +5,18 @@ import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { importTagValues } from "./import-tags.ts";
 /** Refresh an explicit local GitHub mirror through the importer's existing mapping and transaction. */
-import { mkdtemp, cp, rm, chmod, readdir, lstat } from "node:fs/promises";
+import { mkdtemp, cp, rm, chmod, readdir, lstat, readFile, writeFile, copyFile, stat } from "node:fs/promises";
+import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
-import { join, basename } from "node:path";
-import { listAllComplete, certifyCompleteListResult, previewItemMutations, resolvePmRoot } from "@unbrained/pm-cli/sdk";
+import { join, relative, resolve, isAbsolute, sep, dirname } from "node:path";
+import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, type PmCliError } from "@unbrained/pm-cli/sdk";
 import {
-  CommandError, EXIT_CODE, decodeCompletePmItems, githubGraphQLResponse, githubImportSdkMutations, importGithubAtomic,
+  CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, classifyImportError, throwImportError,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
   resolveGitHubToken, resumeGithubImport, assertGithubImportReplayPreflight, validateGithubImportFidelity, validateGithubImportPlan,
-  type GhIssue, type PmItem, type PreparedGithubImport,
+  type DepLinkResult, type GhIssue, type GithubImportPlanRecord, type PmItem, type PreparedGithubImport,
 } from "./index.ts";
-import { fetchImportTimeline, type LegacyGithubIdentityConflict, importFidelityFields, normalizeImportValue, readImportReleases } from "./import-fidelity.ts";
+import { fetchImportTimeline, type LegacyGithubIdentityConflict, githubLifecycleFields, normalizeImportValue, readImportReleases } from "./import-fidelity.ts";
 
 /** An existing item and its unique linked issue number. */
 export interface RefreshTarget { id: string; number: number; item: PmItem }
@@ -125,7 +126,7 @@ async function fetchRefreshBatch(repo: string, targets: readonly RefreshTarget[]
 
 /** Compare only refresh-owned fields; use the same source lifecycle projection as import finalization. */
 export function refreshChanges(entry: PreparedGithubImport, statuses?: GithubStatusRegistry): RefreshChange[] {
-  const desired = { ...importFidelityFields(entry.fidelity!, Boolean(entry.linkOnly), entry.preserveContent ? entry.match : undefined),
+  const desired = { ...githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent),
     ...(entry.linkOnly ? {} : { ...(!entry.preserveContent ? { title: entry.title } : {}), status: entry.status }), tags: importTagValues(entry) };
   return Object.entries(desired).flatMap(([field, value]) => {
     const old = ownValue(entry.match, field) ?? null;
@@ -135,26 +136,121 @@ export function refreshChanges(entry: PreparedGithubImport, statuses?: GithubSta
   });
 }
 
+/** Tracker directories excluded from the copy unless a schema input explicitly names a file there. */
+const isolatedTrackerExclusions = new Set(["runtime", "locks", "github-webhooks", "extensions", ".git", "node_modules"]);
+
+/** Rebase schema paths and copy external schema inputs before the SDK can scaffold them. */
+async function isolateSchemaPaths(source: string, root: string): Promise<void> {
+  const file = join(root, "settings.json");
+  const raw = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (classifyImportError(error, ["ENOENT"]) !== "recoverable-skip") throwImportError(error);
+  });
+  if (!raw) return;
+  const settings = JSON.parse(raw) as { schema?: { files?: Record<string, unknown> } };
+  const files = settings.schema?.files;
+  if (!files) return;
+  const external = new Map<string, string>();
+  let changed = false;
+  for (const [section, value] of Object.entries(files)) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const configured = resolve(source, value.trim());
+    let scoped = relative(source, configured);
+    if (scoped === ".." || scoped.startsWith(`..${sep}`) || isAbsolute(scoped) || isolatedTrackerExclusions.has(scoped.split(sep)[0]!)) {
+      let copy = external.get(configured);
+      if (!copy) {
+        copy = join(dirname(root), `external-schema-${external.size}.json`);
+        const info = await stat(configured).catch((error: NodeJS.ErrnoException) => {
+          if (classifyImportError(error, ["ENOENT"]) !== "recoverable-skip") throwImportError(error);
+        });
+        if (info && !info.isFile()) throw new CommandError("Offline tracker operations require ordinary schema files.");
+        if (info) await copyFile(configured, copy);
+        external.set(configured, copy);
+      }
+      scoped = copy;
+    }
+    if (scoped !== value) {
+      files[section] = scoped;
+      changed = true;
+    }
+  }
+  if (changed) await writeFile(file, JSON.stringify(settings));
+}
+
+/** Retain the origin of guard errors without changing the extension's diagnostic. */
+const githubMutationGuardRefusals = new WeakSet<object>();
+
+/** Keep guard attribution when the caller adds context to its diagnostic. @internal */
+export function rememberGithubMutationGuardRefusal(error: object): void {
+  githubMutationGuardRefusals.add(error);
+}
+
+/** Identify a guard denial even when an extension chooses its own refusal code. @internal */
+export function isGithubMutationGuardRefusal(error: unknown): error is PmCliError {
+  return githubMutationGuardRefusals.has(error as object);
+}
+
+/** Track the origin of native guard errors in both live writes and disposable previews. @internal */
+export function withGithubMutationGuards<T>(pmRoot: string, run: () => Promise<T>, stagedRoot?: string): Promise<T> {
+  const registrations = getActiveExtensionRegistrations();
+  // Bind delegates before opening an extension-free scope.
+  const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
+  /** Keep live SDK hook diagnostics in the caller's output channel. */
+  const warn = async (result: Promise<string[]>) => {
+    for (const warning of await result) writeStderr(`Warning: ${warning}\n`);
+  };
+  const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
+  return runWithActiveExtensions({ path: stagedRoot ?? pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionRegistrations(registrations);
+    const name = "pm-github-guard";
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
+      onRead: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onRead(context)) }],
+      onWrite: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onWrite(context)) }],
+      onIndex: stagedRoot ? [] : [{ name, layer: "project", run: context => warn(onIndex(context)) }],
+      beforeMutation: [{ name, layer: "project",
+        run: context => {
+          // Older SDKs supply the mutation document but have no actor field.
+          const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
+          // The SDK's read-only view remains bound to the staged copy.
+          const input = { ...context, author, ...(stagedRoot ? { pm_root: pmRoot, dry_run: true } : {}) };
+          return sourceGuard(input).catch((error: Error) => {
+            rememberGithubMutationGuardRefusal(error);
+            throw error;
+          });
+        } }] });
+    return run();
+  });
+}
+
 /** Isolate SDK-derived cache writes for offline diagnostics, previews and no-op applies. @internal */
-async function readRefreshState(pmRoot: string) {
+export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: string) => Promise<T>): Promise<T> {
   pmRoot = resolvePmRoot(process.cwd(), pmRoot);
   const scratch = await mkdtemp(join(tmpdir(), "pm-github-refresh-read-"));
   try {
     if (!(await lstat(pmRoot)).isDirectory()) throw new CommandError("Offline tracker reads need an ordinary tracker directory; replace a linked root with a regular copy.");
     const root = join(scratch, "pm");
-    await cp(pmRoot, root, { recursive: true, filter: source => !["runtime", "locks", "github-webhooks", "extensions"].includes(basename(source)) });
+    await cp(pmRoot, root, { recursive: true, filter: source => !isolatedTrackerExclusions.has(relative(pmRoot, source).split(sep)[0]!) });
     // Source permissions are retained by cp; only the disposable copy may host SDK caches.
     await chmod(root, 0o700);
     for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
       if (!entry.isDirectory() && !entry.isFile()) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
       await chmod(join(entry.parentPath, entry.name), entry.isDirectory() ? 0o700 : 0o600);
     }
-    const workspace = await readGithubWorkspace(root);
-    const items = decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })));
-    return { items, workspace };
+    await isolateSchemaPaths(pmRoot, root);
+    return await withGithubMutationGuards(pmRoot, () => run(root), root).catch(error => {
+      throwImportError(error, { preview: true });
+    });
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+/** Read configured types and all items from the same disposable tracker. */
+async function readRefreshState(pmRoot: string) {
+  return withIsolatedGithubTracker(pmRoot, async root => {
+    const workspace = await readGithubWorkspace(root);
+    const items = decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })));
+    return { items, workspace };
+  });
 }
 
 /** Read a complete isolated tracker corpus without exposing the temporary workspace. @internal */
@@ -222,12 +318,14 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   let targets = initialTargets.filter(target => !deferredIds.has(target.id));
   let resumed = 0;
   const recoveredLinks: LocalIssueReference[] = [];
+  const dependencyLinkFailures: string[] = [];
+  const dependencyPolicyRefusals: NonNullable<DepLinkResult["policyRefusals"]> = [];
   if (recovery.size) {
     if (opts.dryRun) {
       throw new CommandError(`Refresh cannot preview while GitHub transaction ${[...recovery.keys()].join(", ")} is unfinished for selected linked items. Re-run without --dry-run to complete it.`);
     }
     // Validate the complete recovery set before the first transaction can write.
-    const records = [];
+    const records: GithubImportPlanRecord[] = [];
     for (const journal of recovery.values()) {
       const record = await readGithubImportPlan(pmRoot, journal.transactionId);
       if (!record || record.transactionId !== journal.transactionId) {
@@ -241,17 +339,28 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
       if (record.repo.toLowerCase() !== repo) {
         throw new CommandError(`Refresh cannot replay GitHub transaction ${journal.transactionId} for ${record.repo} while refreshing ${repo}. Re-run refresh for ${record.repo} first; nothing was refreshed.`);
       }
-      const mutations = githubImportSdkMutations(record);
-      try {
-        await previewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations });
-      } catch {
-        throw new CommandError(`Refresh cannot replay unfinished GitHub transaction ${journal.transactionId}: its persisted plan cannot resume the durable journal; nothing was refreshed.`);
-      }
       records.push(record);
+    }
+    let staging = records[0]!.transactionId;
+    try {
+      await withIsolatedGithubTracker(pmRoot, async root => {
+        for (const record of records) {
+          staging = record.transactionId;
+          await resumeGithubImport(root, record, {}, pmRoot);
+        }
+      });
+    } catch (error) {
+      const prefix = `Refresh cannot replay unfinished GitHub transaction ${staging}`;
+      if (classifyImportError(error) === "fatal-propagate") {
+        throwImportError(error, { preview: true, diagnostic: `${prefix}:`, recovery: "Nothing was refreshed." });
+      }
+      throwImportError(error, { preview: true, diagnostic: `${prefix}: its persisted plan cannot resume the durable journal; nothing was refreshed.` });
     }
     for (const record of records) {
       const result = await resumeGithubImport(pmRoot, record);
       recoveredLinks.push(...result.referenceLinks ?? []);
+      dependencyLinkFailures.push(...result.depLink?.failures ?? []);
+      dependencyPolicyRefusals.push(...result.depLink?.policyRefusals ?? []);
       resumed++;
     }
     // The replay finalized the interrupted targets; re-read so this run
@@ -267,7 +376,8 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   let unchanged = 0;
   let missing = 0;
   let filtered = 0;
-  const context = { statuses: workspace.statuses, items, releases: readImportReleases(pmRoot), timeline: fetchImportTimeline };
+  const context = { statuses: workspace.statuses, items, snapshotWorkspace: opts.dryRun ? undefined : { ...workspace, pmRoot },
+    releases: readImportReleases(pmRoot), timeline: fetchImportTimeline };
   for (let offset = 0; offset < targets.length; offset += 100) {
     const batch = await fetchRefreshBatch(repo, targets.slice(offset, offset + 100), token);
     for (const result of batch) {
@@ -290,15 +400,23 @@ export async function runRefresh(repoArg: string | undefined, pmRoot: string, op
   for (const entry of prepared) validateGithubImportFidelity(entry, repo, `Refresh issue #${entry.issueNumber}`, items);
   const referencePlan = planImportReferences(items, repo, mirrors, rendered);
   let links: readonly LocalIssueReference[] = referencePlan;
-  if (!opts.dryRun) {
+  /** Apply each mode’s original ordering, including the final citation updates. */
+  const apply = async (root: string) => {
+    const commit = (entries: readonly PreparedGithubImport[]) => opts.dryRun
+      ? previewGithubTransaction(root, repo, entries, { updateOnly: true }, pmRoot)
+      : importGithubAtomic(root, repo, entries, { updateOnly: true });
     if (opts.atomic) {
       const transaction = withImportReferences(prepared, rendered, referencePlan);
-      if (transaction.length) links = (await importGithubAtomic(pmRoot, repo, transaction, { updateOnly: true })).referenceLinks ?? [];
-    } else {
-      for (const entry of prepared) await importGithubAtomic(pmRoot, repo, [entry], { updateOnly: true });
-      links = await applyLocalIssueReferences(pmRoot, repo, mirrors, referencePlan);
+      return transaction.length ? (await commit(transaction)).referenceLinks ?? [] : [];
     }
-  }
+    for (const entry of prepared) await commit([entry]);
+    return opts.dryRun ? applyLocalIssueReferences(root, repo, mirrors, referencePlan) : applyGithubImportReferences(root, repo, mirrors, referencePlan);
+  };
+  if (!opts.dryRun) links = await apply(pmRoot);
+  else if (prepared.length || referencePlan.length) await withIsolatedGithubTracker(pmRoot, apply);
   return { ...localIssueReferenceReceipt([...recoveredLinks, ...links]), ...(deferredImports.length ? { deferred_imports: deferredImports } : {}), ...identityConflictFields, repo, dryRun: opts.dryRun, atomic: opts.atomic, selected: targets.length, filtered,
-    unchanged, updated: prepared.length, missing, created: 0, resumed, plan };
+    unchanged, updated: prepared.length, missing, created: 0, resumed, plan,
+    ...(dependencyLinkFailures.length ? { dependencyLinkFailures } : {}),
+    ...(dependencyPolicyRefusals.length ? { dependencyPolicyRefusals } : {}),
+  };
 }

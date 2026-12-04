@@ -18,6 +18,7 @@ import { init, normalizeItemId, create, mutateItem, readSettings, listAllComplet
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
+  acquireImportLock,
   deriveAtomicItemId, applyClientFilters,
   applyExportPlan,
   buildIssuesUrl,
@@ -159,11 +160,15 @@ test("atomic import falls back when settings are unreadable and reports interrup
       syncAnnotations: false,
     };
     const committed = await importGithubAtomic(root, "acme/widgets", [entry], {
-      readSettings: async () => { throw new Error("settings unreadable"); },
+      readSettings: async () => { throw Object.assign(new Error("settings unreadable"), { code: "EACCES" }); },
       normalizeItemId: (value) => value,
       commitItemMutations: async () => ({ status: "committed", recovered: false, transactionId: "tx", results: {} }),
     });
     assert.equal(committed.recovered, false);
+    const settingsFault = new Error("Unexpected settings failure");
+    await assert.rejects(importGithubAtomic(root, "acme/widgets", [entry], {
+      readSettings: async () => { throw settingsFault; },
+    }), error => error === settingsFault);
     const interrupted = new Error("stopped");
     interrupted.name = "WorkspaceTransactionInterruptedError";
     await assert.rejects(
@@ -219,9 +224,9 @@ test("export apply records a non-Error failure and an update missing its number"
   assert.match(stderr.join("\n"), /missing its GitHub issue number/);
 });
 
-test("dependency linking reports a non-Error snapshot failure and a detector failure", async () => {
+test("dependency linking reports an unavailable snapshot and a detector failure", async () => {
   const skipped = await linkImportedDependencies("acme/widgets", [issue({ body: "Blocked by #2" })], "unused", {
-    listItemMetadata: async () => { throw "metadata down"; },
+    listItemMetadata: async () => { throw Object.assign(new Error("metadata down"), { code: "EIO" }); },
   });
   assert.match(skipped.failures[0] ?? "", /metadata down/);
   const advised = await linkImportedDependencies("acme/widgets", [issue({ number: 1, body: "Blocked by #2" })], "unused", {
@@ -230,11 +235,73 @@ test("dependency linking reports a non-Error snapshot failure and a detector fai
       { id: "pm-2", github_repo: "acme/widgets", github_number: 2, tags: ["gh:acme/widgets#2"], status: "open" },
     ],
     applyDependencyLink: () => ({ ok: true, stderr: "" }),
-    collectOrderingCycleWarnings: () => { throw "detector down"; },
+    collectOrderingCycleWarnings: () => { throw Object.assign(new Error("detector down"), { code: "EIO" }); },
   });
   assert.deepEqual(advised.failures, ["ordering-cycle advisory skipped: detector down"]);
   assert.deepEqual(advised.orderingCycleWarnings, []);
   assert.equal(advised.linked, 1);
+});
+
+test("optional comment fetches skip nonfatal errors while mandatory reads propagate unexpected errors", async () => {
+  const root = gitTracker("pm-github-classifier-");
+  try {
+    const source = issue({ body: "Blocked by #2", comments: 1 });
+    const incoming = [source, issue({ number: 2, html_url: "https://github.com/acme/widgets/issues/2" })];
+    const fetch = { resolveToken: () => undefined, fetchIssues: async () => incoming };
+    const fault = new Error("Unexpected collaborator failure");
+    const fail = async () => { throw fault; };
+    const sameFault = (error: unknown) => error === fault;
+    const skipped = await captureStderr(() => runImport("acme/widgets", root, opts({ "with-comments": true, dryRun: true }), {
+      ...fetch, fetchIssueComments: fail,
+    }));
+    assert.equal(Reflect.get(skipped.result, "wouldImport"), 2);
+    assert.match(skipped.stderr.join("\n"), /failed to fetch comments.*Unexpected collaborator failure/);
+    await assert.rejects(runImport("acme/widgets", root, opts({ gate: true, "link-deps": true }), {
+      ...fetch, listItemMetadata: fail,
+    }), sameFault);
+    await assert.rejects(linkImportedDependencies("acme/widgets", incoming, root, { listItemMetadata: fail }), sameFault);
+
+    const metadata = incoming.map(({ number }) => ({ id: `pm-${number}`, github_repo: "acme/widgets", github_number: number, tags: [] }));
+    await assert.rejects(linkImportedDependencies("acme/widgets", incoming, root, {
+      listItemMetadata: async () => metadata,
+      applyDependencyLink: () => ({ ok: true, stderr: "" }),
+      collectOrderingCycleWarnings: () => { throw fault; },
+    }), sameFault);
+
+    const privacyRefusal = Object.assign(new Error("Fixture privacy refusal"), { code: "github_import_preflight_failed" });
+    await assert.rejects(runImport("acme/widgets", root, opts({ "with-comments": true }), {
+      ...fetch, fetchIssueComments: async () => { throw privacyRefusal; },
+    }), error => error === privacyRefusal);
+    await assert.rejects(runImport("acme/widgets", root, opts({}), {
+      ...fetch, fetchIssues: async () => { throw privacyRefusal; },
+    }), error => error === privacyRefusal);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("annotation reads propagate an unreadable existing item before syncing or staging", nonRootOnly, async () => {
+  const root = gitTracker("pm-github-unreadable-comments-");
+  const pmRoot = path.join(root, ".agents/pm");
+  try {
+    const id = await primeSourceTask(root);
+    const { items: [match] } = await listAllComplete({}, { pmRoot, noExtensions: true });
+    const file = path.join(pmRoot, "tasks", `${id}.toon`);
+    const permissions = fs.statSync(file).mode & 0o777;
+    const comment = { id: 71, body: "Pending comment", created_at: "2026-01-02T00:00:00Z", user: null };
+    fs.chmodSync(file, 0o000);
+    try {
+      await assert.rejects(syncGithubCommentsToAnnotations(id, [comment], pmRoot, 7), { code: "EACCES" });
+      await assert.rejects(importGithubAtomic(pmRoot, "acme/widgets", [{
+        issueNumber: 7, itemType: "Task", status: "open", title: "Widget", body: "Replacement",
+        description: "GH issue #7: https://github.com/acme/widgets/issues/7", tags: ["gh:acme/widgets#7"],
+        match, comments: [comment], syncAnnotations: true,
+      }]), (error: NodeJS.ErrnoException) => {
+        assert.equal(error.code, "EACCES");
+        assert.match(error.message, /could not read existing annotations.*during preflight/);
+        assert.equal((error.cause as NodeJS.ErrnoException).code, "EACCES");
+        return true;
+      });
+    } finally { fs.chmodSync(file, permissions); }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test("ungated import skips a blank title, reports comment-fetch failure, and previews link-deps", async () => {
@@ -245,7 +312,7 @@ test("ungated import skips a blank title, reports comment-fetch failure, and pre
       resolveToken: () => "tok",
       readItems: () => [],
       fetchIssues: async () => [issue({ title: "   ", number: 1 }), issue({ number: 2, body: "Blocked by #9" })],
-      fetchIssueComments: async () => { throw "comments down"; },
+      fetchIssueComments: async () => { throw Object.assign(new Error("comments down"), { code: "ECONNRESET" }); },
     }));
     assert.ok("dryRun" in result);
     assert.equal(result.dryRun, true);
@@ -429,7 +496,7 @@ test("a gated atomic import fails closed when committed items lack their planned
       await assert.rejects(captureStderr(() => runImport("acme/widgets", tracker, opts({ atomic: true, gate: true, "comments-mode": "annotations" }), {
         resolveToken: () => "tok", fetchIssues: async () => [issue({ comments: 1 })],
         fetchIssueComments: async () => [{ id: 41, user: { login: "octo" }, created_at: "2026-01-01T00:00:00Z", body: "note" }],
-      })), /planned write\(s\) failed/);
+      })), { code: "fixture_annotation_refused" });
     });
     assert.equal((await listAllComplete({}, { pmRoot: tracker })).items.length, 1);
     assert.deepEqual(fs.readdirSync(path.join(tracker, "transactions/pm-github")).filter(name => name.endsWith(".json")), []);
@@ -478,7 +545,7 @@ test("the same comment-sync failures without --gate still import with a warning"
   }
 });
 
-test("non-atomic import reports native update, close, reopen and create policy failures", async () => {
+test("non-atomic import reports native update, close, reopen and create guard refusals", async () => {
   const root = gitTracker("pm-github-import-fail-");
   try {
     const existing7 = await seedGithubItem(root, 7);
@@ -486,18 +553,59 @@ test("non-atomic import reports native update, close, reopen and create policy f
     await captureStderr(() => runImport("acme/widgets", root, opts({ atomic: true }), { resolveToken: () => undefined,
       fetchIssues: async () => [issue({ number: 9, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" })], fetchIssueTimeline: async () => [] }));
     const cases = [
-      { source: issue({ assignee: { login: "octo" }, milestone: { title: "Now" } }), id: existing7.id, message: /update failed/, refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.title !== after?.title },
-      { source: issue({ number: 8, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" }), id: existing8.id, message: /close reconciliation failed/, refuses: (_before: PmItem | undefined, after: PmItem | undefined) => after?.status === "closed" },
-      { source: issue({ number: 9 }), id: mirrorId(9), message: /reopen reconciliation failed/, refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.status === "closed" && after?.status === "open" },
-      { source: issue({ number: 10 }), id: mirrorId(10), message: /create failed/, refuses: (before: PmItem | undefined) => !before },
+      { source: issue({ assignee: { login: "octo" }, milestone: { title: "Now" } }), id: existing7.id, operation: "update", refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.title !== after?.title },
+      { source: issue({ number: 8, state: "closed", state_reason: "completed", closed_at: "2026-02-01T00:00:00Z" }), id: existing8.id, operation: "import", refuses: (_before: PmItem | undefined, after: PmItem | undefined) => after?.status === "closed" },
+      { source: issue({ number: 9 }), id: mirrorId(9), operation: "import", refuses: (before: PmItem | undefined, after: PmItem | undefined) => before?.status === "closed" && after?.status === "open" },
+      { source: issue({ number: 10 }), id: mirrorId(10), operation: "create", refuses: (before: PmItem | undefined) => !before },
     ];
     for (const entry of cases) await withNativeRefusal(root, (before, after) => after?.id === entry.id && entry.refuses(before, after), async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", root, opts(), {
+      await assert.rejects(runImport("acme/widgets", root, opts(), {
         resolveToken: () => "tok", fetchIssues: async () => [entry.source], fetchIssueTimeline: async () => [],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), entry.message);
+      }), { code: "fixture_refused", message: new RegExp(`denied ${entry.operation}`) });
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("comment-lock acquisition backs off and retries when it cannot stat the published lock", { timeout: 5000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-github-lock-retry-"));
+  const { statSync } = fs;
+  const { setTimeout } = globalThis;
+  const clock = Date.now;
+  t.after(() => {
+    fs.statSync = statSync;
+    globalThis.setTimeout = setTimeout;
+    Date.now = clock;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const itemId = "fixture-retry";
+  const lockPath = importCommentSyncLockPath(root, itemId);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  fs.symlinkSync(path.join(root, "missing-lock-target"), lockPath);
+  const now = clock();
+  Date.now = () => now;
+  let removed = false;
+  let waited = false;
+  globalThis.setTimeout = new Proxy(setTimeout, {
+    apply(timer, receiver, args) {
+      const delay = args[1];
+      if (removed && typeof delay === "number" && delay > 0 && delay <= 80) waited = true;
+      return Reflect.apply(timer, receiver, args);
+    },
+  });
+  fs.statSync = new Proxy(statSync, {
+    apply(stat, receiver, args) {
+      if (args[0] === lockPath && !removed) {
+        fs.unlinkSync(lockPath);
+        removed = true;
+      }
+      return Reflect.apply(stat, receiver, args);
+    },
+  });
+  const result = await acquireImportLock(root, itemId, { waitMs: 80 });
+  assert.equal(result.status, "acquired");
+  result.lock.release();
+  assert.equal(removed, true);
+  assert.equal(waited, true);
 });
 
 test("comment sync skips a contended lock and reports a per-comment write failure", nonRootOnly, async () => {
@@ -732,21 +840,19 @@ test("plain imports preserve assigned metadata and synchronize existing annotati
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test("plain create and close policy failures report incomplete imports", async () => {
+test("plain create and finalization propagate typed guard refusals", async () => {
   const root = gitTracker("pm-github-create-boundary-");
   const tracker = path.join(root, ".agents/pm");
   try {
     await withNativeRefusal(root, (_before, after) => after?.id === mirrorId(7) && after.status === "closed", async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", tracker, opts(), {
+      await assert.rejects(runImport("acme/widgets", tracker, opts(), {
         resolveToken: () => undefined, fetchIssues: async () => [issue({ state: "closed", closed_at: null })],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), /close after import failed/);
+      }), { code: "fixture_refused", message: /denied import/ });
     });
     await withNativeRefusal(root, (before, after) => !before && after?.id === mirrorId(2), async () => {
-      const { stderr } = await captureStderr(() => assert.rejects(runImport("acme/widgets", tracker, opts({ "comments-mode": "annotations" }), {
+      await assert.rejects(runImport("acme/widgets", tracker, opts({ "comments-mode": "annotations" }), {
         resolveToken: () => undefined, fetchIssues: async () => [issue({ number: 2 })], fetchIssueComments: async () => [],
-      }), /Imported 0 issue/));
-      assert.match(stderr.join("\n"), /create failed/);
+      }), { code: "fixture_refused", message: /denied create/ });
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -756,7 +862,7 @@ test("gated comment failures stop before mutation and recovered receipts permit 
   const tracker = path.join(root, ".agents/pm");
   try {
     await assert.rejects(runImport("acme/widgets", tracker, opts({ gate: true, atomic: true, "with-comments": true }), {
-      resolveToken: () => undefined, fetchIssues: async () => [issue()], fetchIssueComments: async () => { throw new Error("comments unavailable"); },
+      resolveToken: () => undefined, fetchIssues: async () => [issue()], fetchIssueComments: async () => { throw Object.assign(new Error("comments unavailable"), { code: "ECONNRESET" }); },
     }), /comments for issue #7 could not be read/);
     assert.deepEqual(fs.readdirSync(path.join(tracker, "issues")).filter(name => name.endsWith(".toon")), []);
     const recovered = await captureStderr(() => runImport("acme/widgets", tracker, opts({ atomic: true }), {

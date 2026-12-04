@@ -16,7 +16,7 @@ Full content mirroring requires durable creation provenance (`author: pm-github`
 
 A deterministic ID is a destination, never permission to overwrite its occupant, even when it also carries a matching reference tag. Every existing target must still name the incoming issue through authoritative provenance or a proven importer-created ID with a verified repository hash. An occupied ID owned by another issue or a curated/unowned item refuses with `github_import_owner_conflict`, naming the requested and current owners. Restore intended provenance only when the item belongs to this issue; otherwise use a different configured ID prefix or tracker, preserving the existing item and history. The importer does not allocate suffixes, keeping IDs and re-imports stable. The same check protects previews, plain/atomic writes, refresh, recovery, metadata, annotations and dependency updates; closeout checks every eligible item and refuses GitHub owners outside its delivery repository. Native writes recheck agreement and uniqueness against current metadata inside the item lock, including gated replay. First links using supported provider backlinks or explicit citation adoption retain their existing authorization rules, and never override an established GitHub owner.
 
-Dry runs read a real tracker and validate the same ownership destinations as apply; they never mutate item documents, history or transaction plans. All atomic imports, including ungated ones, require a passing privacy preflight before publishing a plan or starting the transaction. After an item transaction commits, native annotation failures are reported as `commentWriteFailures`, without retaining the committed plan for retry. A later normal sync repairs missing annotations. Gated callers still refuse incomplete side data before publication. Each changed or unchanged entry synchronizes annotations once. Ambiguous dependency owners remain unresolved and are reported as `ambiguous_github_dependency_owner`, rather than selecting the first claimant.
+Dry runs read a real tracker and validate the same ownership destinations as apply; they never mutate item documents, history or transaction plans. All atomic imports, including ungated ones, require a passing privacy preflight before publishing a plan or starting the transaction. After an item transaction commits, recoverable annotation failures are reported as `commentWriteFailures`. A project guard refusal fails the command with its original code. Both retire the committed recovery plan so a later normal sync can repair missing annotations. Gated callers still refuse incomplete side data before publication. Each changed or unchanged entry synchronizes annotations once. Ambiguous dependency owners remain unresolved and are reported as `ambiguous_github_dependency_owner`, rather than selecting the first claimant.
 
 Contradictory explicit identities remain readable for diagnosis, but ownership checks refuse their import or closure before writes, naming both targets and the correction. Case, trailing slashes, and equivalent issue/PR URL spellings normalize to one identity. Every supported explicit URL alias shares the parser's issue/PR kind, so refresh excludes PRs regardless of alias spelling. GitHub URLs use shared URL/path-segment parsing, including repositories named `issues` or `pull`, `www.`, trailing slashes, queries and fragments. Interrupted atomic imports require a saved passing privacy preflight and a fresh passing scan before replay; failed or missing verdicts refuse before writes. They replay their durably saved original entries, ordered mutations, targets, comments, and dependency inputs before fetching current GitHub data; a missing or invalid original plan refuses recovery. A subsequent normal sync can apply newer source data. Ownership preflight refusals remove a staged plan only when no SDK journal exists; journal-backed plans stay available for recovery. After the SDK commits, recovery checks current GitHub ownership before removing its saved plan. If a native restore leaves only the original citation, recovery reports `github_import_owner_conflict` and keeps the plan and journal for inspection. Every plan deletion flushes its directory through the shared durable-state platform policy.
 
@@ -366,8 +366,7 @@ with `github gate` requires a git repository; otherwise pass an explicit diff.
 Gated applies (`github import --gate`, including the scheduled sync workflow)
 also require a git repository so the proposed publication can be checked. They
 refuse before writing when the tracker is outside one; plain imports still work.
-`github import --gate --dry-run` scans the rendered plan in memory and also works
-in a non-git tracker without writing items or history.
+Gated preview, gated plain apply, and gated atomic apply with a workflow policy exercise the planned item mutations in a disposable tracker. The copy uses the selected schema inputs and runs active mutation guards for the source tracker with the SDK dry-run flag. Guard SDK reads see the staged mutations. Without a workflow policy, atomic apply enforces guards within the live transaction and compensates refused item writes. Preview refuses failed annotations. During apply without a workflow policy, an annotation failure can be retried after the source items have been imported. A gated apply with incomplete annotations still fails before publication. Preview refusals report the total rule count and any omitted details. Live refusals identify an audit event when the SDK appended one. Preview also works in a non-git tracker and leaves the selected tracker untouched.
 
 Import lifecycle finalization uses the pm SDK's item mutation boundary, retaining
 GitHub source dates and both import write hooks. Tracker ownership, workflow,
@@ -498,8 +497,9 @@ Closure evidence uses the importer's timeline reader; label pages are fetched in
 full. API retries and rate limits use the shared transport.
 
 Refresh reuses import's title, labels and source lifecycle mapping, including
-real closure/completion dates and reopening. Body, local item type, assignee and
-milestone are preserved. A `release` already present on the item is only replaced
+real closure/completion dates and reopening. Reopening or observing a different
+source closure instant clears the prior closure’s resolution. Refresh preserves
+the body, local item type, assignee and milestone. A `release` already present on the item is only replaced
 when GitHub supplies calendar-tag attribution for a closure; open issues and
 closures without a matching tag keep the existing release, so user- or tool-set
 attribution survives. Existing cross-provider link-only owners retain their
@@ -518,10 +518,12 @@ SDK workspace writer transaction with rollback; otherwise each changed item gets
 its own transaction. Every update transaction persists its exact plan beside the
 SDK journal before writing. If a run dies mid-transaction, the next refresh
 detects unfinished journals for the selected items, validates every saved plan
-before any replay, and refuses recovery from another repository. It replays the original
+in replay order on one disposable tracker, and refuses recovery from another
+repository. A guard refusal identifies the blocked journal and includes its
+diagnostic without disposable audit receipts. It replays the original
 plan — committing the journal without duplicating the audit comment — before
 unchanged items are skipped, and reports it in `resumed`. A preview
-(`--dry-run`) refuses while such a journal is open; a missing plan fails closed
+(`--dry-run`) validates fresh changes against configured workflow policy and active mutation guards in a disposable tracker. It refuses while such a journal is open; a missing plan fails closed
 naming the transaction id instead of silently reporting a no-op. Review the preview before publishing tracker changes and
 apply the existing privacy gate to any proposed commit.
 
@@ -572,7 +574,7 @@ pm github import owner/repo --dry-run
 | `--atomic` | boolean | Commit every create, update, close, and reopen in one workspace-writer-locked, crash-resumable transaction (requires pm CLI/SDK >=2026.7.20). Normal failure compensation restores updated/closed items and deletes newly created items; an incomplete compensation is reported explicitly for retry or repair. |
 | `--adopt-cited` | boolean | Explicitly opt in to conservative citation adoption (default: off). Set `github_url` to link an owner explicitly. Default imports report prose candidates without adopting them. |
 | `--link-deps` | boolean | After import, map dependency references in issue **bodies** (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent, best-effort, and re-runnable; see [Dependency linking](#dependency-linking---link-deps) below. |
-| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) before the write. Scan the tracker diff with [`pm github gate`](#pm-github-gate) before and after the import write phase. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
+| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) before the write. Validate the ordered mutations against workflow policy in a disposable tracker when mutation validation is available. If an atomic preview needs to update a matched item without restorable history, it returns `mutationValidation: "unavailable"`. Scan the tracker diff with [`pm github gate`](#pm-github-gate) before and after the import write phase. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
 | `--dry-run` | boolean | Preview without writing |
 | `--expect-source <sha256>` | string | Require the `source_snapshot` from a gated preview before writing items, comments, or dependency edges. |
 | `--type <type>` | string | Set the type of new items and full mirrors updated atomically (default: Issue). Per-item updates keep the existing type. |
@@ -682,9 +684,12 @@ issues will be admitted with deferrals. A gated sync lists each newly deferred
 mirror, its GitHub issue number, and its deferred fields under **Needs curation**
 in the sync PR body and job summary.
 
-The importer supplies a mapped source assignee subject to the tracker's
-ownership checks. If a strict tracker refuses that assignee, the atomic import
-fails and compensation rolls back linked updates from the same batch. This
+Updates to existing full GitHub mirrors apply explicit unassignment. An omitted
+GitHub assignee preserves the current assignment. For a new mirror under strict
+creation, both an explicit null and an omitted assignee leave the item
+unassigned and record assignee as a deferred field. If a strict tracker refuses
+a supplied assignee, the atomic import fails and compensation rolls back linked
+updates from the same batch. This
 limitation is tracked in [pm-github-s6xa](.agents/pm/issues/pm-github-s6xa.toon).
 Updates to existing items still follow the tracker's normal mutation policy.
 Other create errors also trigger compensation in an atomic import.
@@ -736,10 +741,10 @@ Both bare `#N` (resolved against the imported repo) and explicit `owner/repo#N` 
 
 - **Idempotent** — edges dedupe by id + kind, so re-running import never duplicates them.
 - **Path-agnostic** — runs identically after the normal and `--atomic` import.
-- **Safe** — references inside fenced/inline code spans are ignored; self-references and references to issues not in the workspace are skipped (the latter counted as `unresolvedDependencyRefs`); a failed individual edge never fails the import (it is reported in `dependencyLinkFailures` and the pass is re-runnable).
+- **Safe** — the importer ignores references inside fenced or inline code spans and skips self-references. It counts references to issues outside the workspace in `unresolvedDependencyRefs`. Live edge failures with recoverable codes (`github_import_owner_conflict`, `dependency_target_not_found`, `lock_conflict`, `lock_lost`, `ownership_conflict`) remain retryable and are reported in `dependencyLinkFailures`. On live apply, a configured `workflow_policy_refused` also skips the edge and adds a receipt to `dependencyPolicyRefusals` with rule details, the total violation count and the durable workspace audit hash when available. Gated and source-bound staging refuse those policy violations before applying the batch. All project guard refusals stop the command with their original code. If the SDK cannot record a mandatory policy audit, the command refuses.
 - **Cycle-aware, not cycle-blocking** — ordering cycles the mapped edges introduce are reported in `orderingCycleWarnings` (computed via the pm SDK `collectNewOrderingCycleWarnings` advisory over the workspace before/after the pass) rather than rejected, mirroring the SDK's warn-don't-reject contract for legacy graph debt.
 
-The import result gains `linkedDependencies` (edges added during this run), `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` when non-empty). A `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`.
+The import result gains `linkedDependencies` (edges added during this run), `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` or `dependencyPolicyRefusals` when nonempty). A `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`. Refresh also reports live dependency failures and policy refusal receipts when replaying a retained import plan.
 
 ## Export (pm → GitHub)
 
@@ -902,8 +907,9 @@ Unreadable input, malformed or truncated diffs, binary input, invalid UTF-8, Git
 1. **dry-run plan** — every fetched issue is prepared up front;
 2. **completeness check** — every fetched issue is accounted for exactly once (planned or explicitly skipped), nothing outside the fetch appears, counts reconcile — all before any mutation;
 3. **idempotency check** — no duplicate explicit importer identities in the existing corpus, every new entry born with its tag, no two plan entries resolving to the same item — so a second run reuses the existing item;
-4. **write** — first verify the tracker diff is readable and passes the gate, then run the ordinary import or replay. A gated write requires a Git worktree. A plan-only scan or an ungated replay also works in a plain tracker.
-5. **gate** — the proposed tracker change is scanned; a finding exits non-zero, so the caller never commits or pushes.
+4. **workflow policy** — the gated preview stages the ordered item mutations, including source finalization, pending annotations and requested dependency edges, against a disposable tracker. A policy refusal stops the preview and identifies any missing fields in JSON and TOON. If an atomic preview needs to update a matched item without restorable history, it returns the plan with `mutationValidation: "unavailable"` and the reason in `mutationValidationWarning`. Workflow-policy checks were skipped for that preview.
+5. **write** — first verify the tracker diff is readable and passes the gate, then run the ordinary import or replay. A gated write requires a Git worktree. A plan-only scan or an ungated replay also works in a plain tracker.
+6. **gate** — the proposed tracker change is scanned; a finding exits non-zero, so the caller never commits or pushes.
 
 Every field persisted in the recovery plan, including source bodies and dependency inputs, is scanned in memory before staging, so a known finding cannot be written to disk. For a full mirror, the saved match contains only its target ID and item type, normalized ownership claim when present, and native closure date when present. This lets a clean source body replace a stale mirror body. Local acceptance fields stay on the item. Findings identify the destination item and field, including during replay. A dependency source outside the transaction is identified by its GitHub issue URL. Preflight compares the full SDK destination path and scans the native fields retained whenever a write creates a new file. This covers type changes and conversion from legacy Markdown to TOON in the same folder, including writes that only add annotations or dependencies. When refresh finds pending transactions, it checks live relocation fields for every selected plan before replaying any of them. A refusal during that check preserves the items, histories, journals, and recovery plans for all selected transactions. The native write guard rechecks the verified source document before relocation. A same-file refresh scans its new writes, so an unchanged local field can be corrected separately.
 
@@ -924,7 +930,7 @@ After mutation, the importer verifies that each planned issue has exactly one co
 
 The `gate` receipt reports the verdict, scanned file count, findings, and allowlisted count. Each finding includes `match_offset` (the starting character offset of the hashed match within the scanned field value, or the serialized added line for tracker text) and `excerpt`. Host-path excerpts show only the root initial, such as `/h***/…`; other matches use `[redacted]`. Human-readable workflow diagnostics include the same evidence. Full paths and secrets never appear. Recognizable bare-root JavaScript regex literals immediately used with `.test()` or `.exec()` are distinguished from paths; quoted host paths and slash-separated host paths remain refused, including inside code and regex source. Ambiguous quote contexts remain refused. Whole JSON-serialized fields retain the same distinction after decoding; TOON wrappers are recognized only in tracker text.
 
-With `--json`, successful reports go to stdout; failures use the host CLI's JSON error envelope on stderr, with the redacted gate report serialized in `detail` (`jq ' .detail | fromjson ' gate-error.json`). Unreadable inputs produce a nonzero JSON refusal.
+With `--json`, successful reports go to stdout and failures use the host CLI’s JSON error envelope on stderr. Privacy failures serialize the redacted gate report in `detail` (`jq '.detail | fromjson' gate-error.json`). A workflow-policy refusal has code `workflow_policy_refused` and names the rule and any missing fields in `detail`. In default TOON mode the host prints that diagnostic on stderr. Both modes exit nonzero on refusal.
 
 A gated preview reports a `source_snapshot` in JSON and TOON. Pass it to
 `--expect-source` with the same import selection, type, and comment options to verify
@@ -1633,13 +1639,13 @@ Release attribution uses the actual dates of locally available calendar tags, in
 
 Before creating an item, import checks the complete tracker for authoritative ownership: `github_repo` plus `github_number`, a whole-value `github_url` (including supported aliases), a GitHub `external_ref`, a verified importer-created ID, or a compatible leading native `GitHub issue` / `GH issue #N` declaration. Generic provenance, URLs in other link fields, body URLs and `gh:` reference tags alone never select an existing owner. Linear/Jira/ADO backlinks in the incoming issue body can authorize a separate first-link match; a unique external owner then receives source metadata while retaining its curated content and provider identity. A persisted `github_link_only` marker preserves the linked-owner treatment on later syncs. Contradictory or competing claims refuse in-scope targets before writes; conflicts between unrelated, unselected items produce warnings. All import modes resolve the complete identity plan before writing.
 
-With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. A canceled item that GitHub later reports as completed uses the SDK's explicit repeat-closure transition with the source reason. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
+With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. When preparation skips every issue in a nonempty selection, gated preview returns an empty `plan`, the source digest and the skipped count. Apply refuses the all-skipped batch. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. Plain and atomic issue imports record GitHub closure, cancellation and reopening as source lifecycle changes under the SDK’s `import` operation. Rules scoped to native `close` still govern local closes. Unscoped rules and rules selecting `import` can refuse source finalization. A GitHub closure supplies its source dates and reason. Structured fields such as `resolution` require independent evidence. When GitHub supplies a different closure instant, the previous resolution expires even if the importer missed the reopen. An undated closed observation retains the last known source closure instant. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
 
 With PM CLI 2026.11.22 and newer, atomic imports and refreshes use an SDK
 `finalize` row for source lifecycle changes. The journal owns the exact source
 timestamps and GitHub metadata, so compensation restores them together with
 earlier item mutations if a later step fails. The SDK's history ownership
-check protects intervening writes by other actors.
+check protects intervening writes by other actors. A new finalize row that clears resolution checks its observed closure and history head under the item lock, so intervening edits require a fresh plan.
 
 Recovery replays the original journal and its persisted mutation rows. Plans
 created by older hosts keep their original finalization path. Hosts from
