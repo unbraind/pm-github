@@ -23,7 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { init, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { init, comments, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
@@ -655,6 +655,44 @@ for (const sideData of ["annotations", "dependencies"] as const) test(`format pr
       assert.equal(fs.existsSync(toon), false);
     }
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+for (const atomic of [true, false]) test(`live annotation relocation preflights a lost marker (atomic=${atomic})`, async t => {
+  const { root, base } = initSyncRepo();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const pmRoot = path.join(root, ".agents/pm");
+  const source = issue(44, "Current source", "Clean body");
+  const note = { id: 8, body: "Public annotation", user: { login: "octocat" }, created_at: source.created_at };
+  const options = parseImportOptions({ atomic, type: "Task", commentsMode: "annotations" });
+  const dependencies = { fetchIssues: async () => [source], resolveToken: () => undefined, fetchIssueComments: async () => [note] };
+  await runImport("acme/widgets", root, options, dependencies);
+  const id = deriveAtomicItemId("acme/widgets", 44, (await readSettings(pmRoot)).id_prefix, normalizeItemId);
+  const toon = path.join(pmRoot, "tasks", `${id}.toon`);
+  const markdown = path.join(pmRoot, "tasks", `${id}.md`);
+  const history = path.join(pmRoot, "history", `${id}.jsonl`);
+  const marker = "<!-- pm-github:comment:8 -->";
+  await mutateItem({ pmRoot, id, settings: await readSettings(pmRoot), author: "fixture", op: "update", mutate: document => {
+    document.metadata.expected_result = "/" + "tmp/retained-on-annotation-recheck";
+    return { changedFields: ["expected_result"] };
+  } });
+  await storeLegacyMarkdownTask(id, toon, markdown);
+
+  const repeated = await runImport("acme/widgets", root, options, dependencies);
+  assert.equal(Reflect.get(repeated, "commentWriteFailures"), undefined);
+  assert.equal(fs.existsSync(toon), false);
+  const before = fs.readFileSync(history, "utf8");
+  let afterDeletion = "";
+  await assert.rejects(() => runImport("acme/widgets", root, options, { ...dependencies, afterAnnotationPlan: async () => {
+    const { document } = await readLocatedItem({ id, type: "Task", itemPath: markdown, item_format: "json_markdown" });
+    const stored = await comments(id, {}, { pmRoot });
+    assert.ok(stored.comments.some(entry => entry.text.endsWith(marker)));
+    delete document.metadata.comments;
+    afterDeletion = serializeItemDocument(document, { format: "json_markdown" });
+    fs.writeFileSync(markdown, afterDeletion);
+  } }), { code: "github_import_preflight_failed", message: /item relocation/ });
+  assert.equal(fs.readFileSync(markdown, "utf8"), afterDeletion);
+  assert.equal(fs.readFileSync(history, "utf8"), before);
+  assert.equal(fs.existsSync(toon), false);
 });
 
 test("gated preview discloses the effective type and comment projection across import modes", async () => {
