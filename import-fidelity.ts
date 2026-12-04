@@ -610,22 +610,36 @@ export function normalizeImportValue(field: string, value: unknown, types = defa
   return value;
 }
 
+/** Match the SDK update path's TERMINAL_EVIDENCE_METADATA_KEYS (currently private). */
+const nativeReopenFields = {
+  closed_at: undefined,
+  completed_at: undefined,
+  close_reason: undefined,
+  resolution: undefined,
+  expected_result: undefined,
+  actual_result: undefined,
+  fixed_version: undefined,
+};
+
 /** Project the same source lifecycle in plain writes and transaction finalization. */
 export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
   current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
   const previousDate = ownValue(current, "github_closed_at");
   const previousClosure = parseSourceTimestamp(previousDate);
   const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
+  const reopening = fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses);
   // A different source closure can follow a reopen that happened between polls.
   const retireResolution = fidelity.github_state === "open"
-    ? ownValue(current, "github_state") === "closed" || githubStatusIsTerminal(current?.status, statuses)
+    ? ownValue(current, "github_state") === "closed" || reopening
     : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
   return {
     ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
     ...(fidelity.github_state === "closed" && !fidelity.github_closed_at && Number.isFinite(previousClosure)
       ? { github_closed_at: previousDate } : {}),
     ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
-    ...(!linkOnly && retireResolution ? { resolution: undefined } : {}),
+    ...(!linkOnly && retireResolution ? (
+      reopening && !preserveContent ? nativeReopenFields : { resolution: undefined }
+    ) : {}),
     ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }

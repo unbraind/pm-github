@@ -103,7 +103,9 @@ test("GH-1614 existing owner retains the literal source assignee throughout sour
     assert.ok(update >= 0 && finalize > update, "native update precedes source finalization");
     assert.ok(events[update]!.patch.some(patch => patch.path === "/metadata/assignee" && patch.value === "none"));
     assert.ok(events[finalize]!.patch.some(patch => patch.path === "/metadata/status" && patch.value === "closed"));
-    assert.ok(events.every(event => event.op !== "close" && !event.patch.some(patch => patch.op === "remove" && patch.path === "/metadata/assignee")),
+    assert.ok(events.every(event => event.op !== "close") &&
+      events.slice(update + 1).every(event => event.patch.every(patch =>
+        patch.path !== "/metadata/assignee" || (patch.op !== "remove" && patch.value === "none"))),
       "source finalization preserves literal ownership at every history revision");
   });
 });

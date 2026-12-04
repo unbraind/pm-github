@@ -2,7 +2,7 @@ import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueRefe
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
-import { canonicalGithubStatus, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
+import { canonicalGithubStatus, githubInvocationPath, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, repairScopeArgs, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { uniqueGithubLabelNames } from "./label-names.ts";
 import { githubLabelsToTags, importTagArguments, importTagOptions, importTagValues, nativeTagAdditions } from "./import-tags.ts";
@@ -82,6 +82,7 @@ import {
   previewItemMutations as sdkPreviewItemMutations,
   readSettings as sdkReadSettings,
   resolvePmRoot as sdkResolvePmRoot,
+  renderPmCommand,
   resolvePmCliVersion,
   TOOL_CREATE_OPTION_CONTRACT_SOURCE,
   toImportTags,
@@ -1813,6 +1814,7 @@ function importPlanDir(pmRoot: string): string {
 
 /** Journal fields the importer reasons about; unrelated fields stay ignored. */
 interface SdkTransactionJournal {
+  author?: unknown;
   transactionId?: unknown;
   status?: unknown;
   stepIds?: unknown;
@@ -2060,7 +2062,13 @@ async function commitGithubImportTransactionUnchecked(config: {
       throwImportError(err, { preview: config.staged });
     }
     if (mismatchedPlan) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
-    if (reservedIdentity) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate original target(s) ${mutations.filter(mutation => mutation.op === "create").map(mutation => mutation.id).join(", ")}: compensation retained their history. Inspect pm history and explicitly restore their original live versions with pm restore before retrying this same transaction. Keep its recorded plan and history; changed GitHub input was not applied.`);
+    if (reservedIdentity) {
+      const commands = await githubImportRestoreCommands(config);
+      const correction = commands.length
+        ? `Run the following commands, then retry this same transaction with its recorded plan:\n${commands.join("\n")}`
+        : "Review the retained history and reconcile the reserved identity before retrying its recorded plan.";
+      throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate an original target because its history reserves the identity. ${correction}`);
+    }
     if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
     if (err instanceof Error && err.name === "WorkspaceTransactionInterruptedError") {
       throw new CommandError(
@@ -2075,36 +2083,69 @@ async function commitGithubImportTransactionUnchecked(config: {
   }
 }
 
+type ClosureHistoryEntry = Awaited<ReturnType<typeof sdkReadHistorySnapshot>>["entries"][number];
+
 /** Hash one immutable history entry, including the empty history of a new target. */
-function hashClosureHistoryHead(head?: Awaited<ReturnType<typeof sdkReadHistorySnapshot>>["entries"][number]): string {
+function hashClosureHistoryHead(head?: ClosureHistoryEntry): string {
   return crypto.createHash("sha256").update(JSON.stringify([head])).digest("hex");
 }
 
-/** Identify the latest immutable history entry before this transaction's own writes. */
-async function closureHistoryHead(pmRoot: string, id: string, ownTransaction?: string): Promise<string> {
+/** Index the immutable step attribution and author once per SDK attempt. */
+async function readGithubImportJournalOwnership(pmRoot: string, transactionId: string) {
+  const file = path.join(sdkJournalDir(pmRoot), `${transactionId}.json`);
+  const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
+  const steps = new Map<string, string>((journal.stepIds as string[]).flatMap(step => journalStepItemIds([step]).map(id =>
+    [`bulk-item-transaction ${transactionId} ${step}`, id] as const)));
+  /** SDK 2026.11.22 writes compensation attribution in the message. */
+  return (id: string, entry: ClosureHistoryEntry, phase: "apply" | "compensate") =>
+    entry.author === journal.author && [entry.context?.item_transaction_step, entry.message?.split(" | ", 1)[0]]
+      .some(marker => typeof marker === "string" && marker.endsWith(` ${phase}`) &&
+        steps.get(marker.slice(0, -phase.length - 1)) === id);
+}
+
+type GithubImportJournalOwnership = Awaited<ReturnType<typeof readGithubImportJournalOwnership>>;
+
+/** Find the original live document and classify writes by their journal attribution. */
+async function readGithubImportHistory(pmRoot: string, id: string, journalOwns: GithubImportJournalOwnership) {
   const { entries } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
-  if (!ownTransaction) return hashClosureHistoryHead(entries.at(-1));
-  const marker = `bulk-item-transaction ${ownTransaction} `;
-  // The 2026.11.22 SDK records restores using the exact compensation message.
-  // Read the active journal only when a legacy restore could change the fence.
-  const attributedRestores = entries.some(entry => entry.op === "restore" &&
-    [entry.message, ownValue(entry.context, "item_transaction_step")].some(value => String(value).startsWith(marker)));
-  const ownRestores = new Set<string>();
-  if (attributedRestores) {
-    const file = path.join(sdkJournalDir(pmRoot), `${ownTransaction}.json`);
-    const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
-    if (journal.transactionId === ownTransaction && Array.isArray(journal.stepIds)) {
-      for (const step of journal.stepIds) {
-        if (journalStepItemIds([step])[0] === id) ownRestores.add(`${marker}${step} compensate`);
-      }
+  const first = entries[0];
+  const birth = first?.op === "create" && journalOwns(id, first, "apply") ? first : undefined;
+  /** A compensated create leaves a tombstone for the original live document. */
+  const isBirthDeletion = (entry: ClosureHistoryEntry | undefined) => birth !== undefined &&
+    entry?.op === "delete" && journalOwns(id, entry, "compensate") && entry.before_hash === birth.after_hash;
+  return { entries, birth, isBirthDeletion,
+    /** Exclude documented SDK writes from the external closure generation. */
+    owns: (entry: ClosureHistoryEntry) => journalOwns(id, entry, entry.op === "restore" || entry.op === "delete" ? "compensate" : "apply") };
+}
+
+/** Render the exact restore command for each still-compensated create in the recorded batch. */
+async function githubImportRestoreCommands(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<string[]> {
+  const prior = new Set(config.entries.map(entry => entry.match?.id));
+  const commands: string[] = [];
+  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId);
+  for (const { id } of config.mutations.filter(row => row.op === "create" && !prior.has(row.id))) {
+    const { entries, birth, isBirthDeletion } = await readGithubImportHistory(config.pmRoot, id, journalOwns);
+    if (birth && isBirthDeletion(entries.at(-1))) {
+      commands.push(renderPmCommand([...repairScopeArgs(githubInvocationPath()), "restore", id, birth.ts]));
     }
   }
-  const head = entries.reverse().find(entry => {
-    const attribution = String(entry.context?.item_transaction_step);
-    if (entry.op === "restore") return !ownRestores.has(attribution) && !ownRestores.has(entry.message ?? "");
-    return !attribution.startsWith(marker) && !(entry.op === "create" && entry.message?.startsWith(marker));
-  });
-  return hashClosureHistoryHead(head);
+  return commands;
+}
+
+/** Identify the latest external history entry before the transaction's closure write. */
+async function closureHistoryHead(pmRoot: string, id: string, journalOwns?: GithubImportJournalOwnership, plannedAbsent = false): Promise<string> {
+  if (!journalOwns) {
+    const { entries } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+    return hashClosureHistoryHead(entries.at(-1));
+  }
+  const { entries, birth, isBirthDeletion, owns } = await readGithubImportHistory(pmRoot, id, journalOwns);
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    const exactRecovery = plannedAbsent && entry.op === "restore" &&
+      isBirthDeletion(entries[index - 1]) && entry.after_hash === birth?.after_hash;
+    if (!exactRecovery && !owns(entry)) return hashClosureHistoryHead(entry);
+  }
+  return hashClosureHistoryHead();
 }
 
 /** Associate a locked read's history head with that exact item snapshot. */
@@ -2142,6 +2183,7 @@ function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImpor
   // Replay their original SDK mutations under the normal ownership guard.
   if (!heads || Object.keys(heads).length === 0) return run();
   const matches = new Map(config.entries.map(entry => [entry.match?.id, entry.match]));
+  let journalOwnership: ReturnType<typeof readGithubImportJournalOwnership> | undefined;
   const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
   const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
   const registrations = getActiveExtensionRegistrations();
@@ -2161,7 +2203,9 @@ function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImpor
           const sameClosure = ownValue(match, "github_state") === ownValue(before, "github_state") &&
             normalizeImportValue("github_closed_at", ownValue(match, "github_closed_at")) ===
             normalizeImportValue("github_closed_at", ownValue(before, "github_closed_at"));
-          if (!sameClosure || heads[id] !== await closureHistoryHead(config.pmRoot, id, config.transactionId)) {
+          if (!sameClosure) throw closureEvidenceChanged(id);
+          journalOwnership ??= readGithubImportJournalOwnership(config.pmRoot, config.transactionId);
+          if (heads[id] !== await closureHistoryHead(config.pmRoot, id, await journalOwnership, !match)) {
             throw closureEvidenceChanged(id);
           }
         }
