@@ -1425,14 +1425,18 @@ test("a gated source receipt distinguishes omitted, cleared and supplied assigne
   assert.equal((await get(row!.id, {}, { pmRoot })).item.assignee, undefined);
 });
 
-for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports handle a stalled comments page at the transport deadline`, async t => {
+for (const [failure, code, message] of [
+  ["invalid JSON", "github_comments_invalid_response", "GitHub comments response is not valid JSON."],
+  ["non-array JSON", "github_comments_invalid_response", "GitHub comments response must be an array."],
+  ["a stalled comments page at the transport deadline", "github_transport_timeout", "request timed out after 30s"],
+] as const) for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} optional comments handle ${failure}`, async t => {
   const { pmRoot } = await tracker(t, undefined, true);
   rmSync(join(pmRoot, "schema/policies.json"));
   const before = durableSnapshot(pmRoot);
   const upstream = [issue(1, "open"), { ...issue(2, "open"), comments: 2 }];
   const commentPath = `/repos/${repo}/issues/2/comments`;
   const nextPath = `${commentPath}?page=2`;
-  let stall = mode !== "source-bound";
+  let fail = mode !== "source-bound";
   let closeStalledResponse: (() => void) | undefined;
   const { setTimeout } = globalThis;
   t.after(() => { globalThis.setTimeout = setTimeout; });
@@ -1444,10 +1448,13 @@ for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports h
   });
   await withMockGithub((req, res, _body, baseUrl) => {
     if (req.url === nextPath) {
-      if (stall) {
+      if (fail && code === "github_transport_timeout") {
         closeStalledResponse = () => { req.socket.destroy(); };
         res.writeHead(200);
         res.write("[");
+      } else if (fail) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(failure === "invalid JSON" ? "[" : "{}");
       } else {
         jsonResponse(res, 200, [{ id: 2, body: "Second comment", created_at: upstream[1]!.updated_at, user: null }]);
       }
@@ -1464,7 +1471,7 @@ for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports h
       if (mode === "ungated") {
         const { result, stderr } = await captureStderr(() => run());
         assert.equal(Reflect.get(result, "imported"), 2);
-        assert.match(stderr.join("\n"), /#2: failed to fetch comments.*request timed out after 30s/);
+        assert.ok(stderr.some(line => line.includes(`#2: failed to fetch comments — ${message}`)));
         const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
         const { item } = await get(items.find(row => row.github_number === 2)!.id, { full: true }, { pmRoot });
         assert.equal(item.body, upstream[1]!.body);
@@ -1475,11 +1482,14 @@ for (const mode of ["ungated", "gated", "source-bound"]) test(`${mode} imports h
           const digest = Reflect.get(preview, "source_snapshot");
           assert.match(digest, /^[a-f0-9]{64}$/);
           options = { "expect-source": digest };
-          stall = true;
+          fail = true;
         }
-        await assert.rejects(run(options), {
-          message: /pm github gate: comments for issue #2 could not be read/,
-          cause: Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" }),
+        await assert.rejects(run(options), (error: Error) => {
+          assert.match(error.message, /pm github gate: comments for issue #2 could not be read/);
+          assert.ok(error.cause instanceof Error);
+          assert.equal(error.cause.message, message);
+          assert.equal(Reflect.get(error.cause, "code"), code);
+          return true;
         });
         assert.deepEqual(durableSnapshot(pmRoot), before);
       }
@@ -1571,4 +1581,134 @@ test("policy-free gated plain imports evaluate citation guards after pending dep
   assert.deepEqual(mirror.dependencies?.map(({ id, kind }) => ({ id, kind })), [
     { id: target.id, kind: "blocked_by" }, { id: reference.id, kind: "related" },
   ]);
+});
+
+
+for (const phase of ["preview", "apply", "replay"]) test(`mixed gated atomic import orders unchanged annotations before dependencies in ${phase}`, async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2", comments: 1 }, issue(2, "open")];
+  const initial = { resolveToken: () => undefined, fetchIssues: async () => upstream };
+  await runImport(repo, pmRoot, parseImportOptions({ atomic: true }), initial);
+  const updated = [upstream[0]!, { ...upstream[1]!, title: "Updated second issue" }];
+  const fetch = { ...initial, fetchIssues: async () => updated, fetchIssueComments: async (source: GhIssue) => source.number === 1
+    ? [{ id: 93, body: "Evidence on the unchanged mirror", created_at: source.updated_at, user: null }] : [] };
+  const options = { atomic: true, gate: true, linkDeps: true, "comments-mode": "annotations" };
+  const before = durableSnapshot(pmRoot);
+  const decisions: boolean[] = [];
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-atomic-edge-needs-annotation", run: context => {
+        if (context.operation !== "update" || !context.after?.metadata.dependencies?.some(edge => edge.kind === "blocked_by")) return;
+        decisions.push(context.dry_run);
+        if (!JSON.stringify(context.before?.metadata.comments)?.includes("Evidence on the unchanged mirror")) {
+          return { allow: false, code: "fixture_edge_needs_unchanged_annotation", remediation: "Sync the source annotation first." };
+        }
+      } }] });
+    const run = (dryRun: boolean) => runImport(repo, pmRoot, parseImportOptions({ ...options, dryRun }), fetch);
+    if (phase === "preview") {
+      const preview = await run(true);
+      assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+      assert.deepEqual(decisions, [true]);
+      return;
+    }
+    if (phase === "replay") {
+      await assert.rejects(runImport(repo, pmRoot, parseImportOptions(options), {
+        ...fetch, commitAtomic: (root, repository, entries) => importGithubAtomic(root, repository, entries, {
+          gate: true, linkDeps: true, dependencyIssues: updated,
+          onTransition: context => {
+            if (context.transition === "committed") throw new WorkspaceTransactionInterruptedError("Fixture interrupted before annotations");
+          },
+        }),
+      }), /interrupted|committed journal/);
+      const [retained] = await listRetainedGithubImportPlans(pmRoot);
+      assert.ok(retained?.entries.some(entry => entry.issueNumber === 1 && entry.comments[0]?.id === 93));
+      for (const invalid of [
+        { annotationOnly: false }, { match: undefined }, { syncAnnotations: false },
+        { comments: [] }, { comments: "invalid" }, { localReferences: [] }, { referenceOnly: true },
+      ]) {
+        const entries = retained.entries.map(entry => entry.issueNumber === 1 ? Object.assign({ ...entry }, invalid) : entry);
+        assert.throws(() => validateGithubImportPlan({ ...retained, entries }), /invalid annotation-only target/);
+      }
+      assert.throws(() => validateGithubImportPlan({ ...retained, updateOnly: true }), /invalid annotation-only target/);
+      const annotationTarget = retained.entries.find(entry => entry.issueNumber === 1)?.match?.id;
+      assert.ok(annotationTarget);
+      const mutations = [...retained.mutations, { op: "update" as const, id: annotationTarget, options: {} }];
+      assert.throws(() => validateGithubImportPlan({ ...retained, mutations }), /invalid annotation-only target/);
+    }
+    const applied = await run(false).then(result => ({ result }), error => ({ error }));
+    assert.equal((await listRetainedGithubImportPlans(pmRoot)).length, 0, "A dependency guard must not strand the committed item transaction.");
+    if ("error" in applied) throw applied.error;
+    assert.equal(Reflect.get(applied.result, "addedComments"), 1);
+    assert.equal(Reflect.get(applied.result, "linkedDependencies"), 1);
+    assert.equal(Reflect.get(applied.result, "replayedOriginalPlan"), phase === "replay" ? true : undefined);
+    assert.deepEqual(decisions, [false]);
+  });
+  if (phase === "preview") return;
+  const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+  const mirror = items.find(row => row.github_number === 1)!;
+  const target = items.find(row => row.github_number === 2)!;
+  assert.equal(target.title, "Updated second issue");
+  assert.deepEqual(mirror.dependencies?.map(({ id, kind }) => ({ id, kind })), [{ kind: "blocked_by", id: target.id }]);
+});
+
+test("policy-free gated plain import refuses a staged edge when all source annotations are already stored", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [{ ...issue(1, "open"), body: "Blocked by #2", comments: 1 }, issue(2, "open")];
+  const fetch = { resolveToken: () => undefined, fetchIssues: async () => upstream,
+    fetchIssueComments: async (source: GhIssue) => source.number === 1
+      ? [{ id: 94, body: "Already mirrored", created_at: source.updated_at, user: null }] : [] };
+  await runImport(repo, pmRoot, parseImportOptions({ "comments-mode": "annotations" }), fetch);
+  const before = durableSnapshot(pmRoot);
+  const decisions: boolean[] = [];
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-refuse-edge-in-staging", run: context => {
+        if (context.operation !== "update" || !context.after?.metadata.dependencies?.some(edge => edge.kind === "blocked_by")) return;
+        decisions.push(context.dry_run);
+        return { allow: false, code: "fixture_staged_edge_refusal", remediation: "Remove the forbidden dependency." };
+      } }] });
+    await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, linkDeps: true, "comments-mode": "annotations" }),
+      { ...fetch, fetchIssues: async () => [upstream[0]!, { ...upstream[1]!, title: "Would update" }] }),
+    { code: "fixture_staged_edge_refusal" });
+  });
+  assert.deepEqual(durableSnapshot(pmRoot), before);
+  assert.deepEqual(decisions, [true]);
+});
+
+test("an all-skipped gated preview returns its empty plan before staging existing mirror edges", async t => {
+  const { pmRoot } = await tracker(t, undefined, true);
+  rmSync(join(pmRoot, "schema/policies.json"));
+  const upstream = [issue(1, "open"), issue(2, "open")];
+  const fetch = { resolveToken: () => undefined, fetchIssues: async () => upstream };
+  await runImport(repo, pmRoot, parseImportOptions({}), fetch);
+  const before = durableSnapshot(pmRoot);
+  let edgeChecks = 0;
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-skipped-edge-guard", run: context => {
+        if (!context.after?.metadata.dependencies?.length) return;
+        edgeChecks++;
+        return { allow: false, code: "fixture_skipped_edge_refusal", remediation: "Skip the issue without a title." };
+      } }] });
+    for (const atomic of [false, true]) {
+      const fixture = { ...fetch, fetchIssues: async () => [{ ...upstream[0]!, title: " ", body: "Blocked by #2" }] };
+      const options = { atomic, gate: true, linkDeps: true };
+      const preview = await runImport(repo, pmRoot, parseImportOptions({ ...options, dryRun: true }), fixture);
+      assert.deepEqual(Reflect.get(preview, "plan"), []);
+      assert.match(Reflect.get(preview, "source_snapshot"), /^[a-f0-9]{64}$/);
+      assert.equal(Reflect.get(preview, "wouldSkip"), 1);
+      await assert.rejects(runImport(repo, pmRoot, parseImportOptions(options), fixture), /Imported 0 issue\(s\); 1 failed/);
+    }
+  });
+  assert.equal(edgeChecks, 0);
+  assert.deepEqual(durableSnapshot(pmRoot), before);
+});
+
+test("README explains the unavailable atomic workflow validation receipt in the guide and flag table", () => {
+  const readme = readFileSync(join(packageRoot, "README.md"), "utf8");
+  assert.match(readme, /\| `--gate` \| boolean \|[^\n]*without restorable history[^\n]*mutationValidation: "unavailable"/);
+  assert.match(readme, /\*\*workflow policy\*\*[^\n]*without restorable history[^\n]*mutationValidation: "unavailable"[^\n]*mutationValidationWarning/);
 });

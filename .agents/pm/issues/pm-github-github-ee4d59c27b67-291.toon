@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-03T23:32:09.660Z"
+updated_at: "2026-12-04T01:18:46.297Z"
 author: pm-github
-comments[96]{created_at,author,text}:
+comments[103]{created_at,author,text}:
   "2026-11-30T23:17:26.049Z",codex-agent,"Reproduced on main with the pinned SDK 2026.11.22 in fresh trackers. An unscoped closed-state resolution rule let gated JSON preview return success. With that rule scoped to native close, atomic imported both source states; plain skipped the closed source after creating its item. Testing policy verdicts, real source history, first import, and repeat."
   "2026-11-30T23:24:23.437Z",codex-agent,Projects v2 has a separate board mapper and native close path. Its dry-run count bypasses the policy checks performed on apply. Tracked independently in unbraind/pm-github#324. The issue importer and linked issue refresh are the scope here.
   "2026-11-30T23:25:59.538Z",codex-agent,"The issue importer and its legacy alias share one entry point. The atomic preview now stages the transaction builder’s ordered rows. Plain content updates preserve the existing item type, and source finalization owns closure, cancellation and reopening. The linked refresh preview also checks configured workflow policies. No completion evidence is synthesized."
@@ -105,10 +105,18 @@ comments[96]{created_at,author,text}:
   "2026-12-03T22:54:50.886Z",codex-sol,"Node 26.13 passed both pinned PM-linked commands individually: npm run build followed by node --test --test-concurrency=1 for test/import-workflow-policy.test.ts and test/refresh.test.ts. The standalone refresh run passed 59 tests. Typecheck, test typecheck, docstrings, lint, duplication, production audit and strict health with isolated global PM settings passed. The preceding push had all three Node 26 coverage shards and test (26) green. The forthcoming push will be checked against its exact head."
   "2026-12-03T23:06:34.594Z",codex-sol,"CI for 119c5a8 failed four shard 3 assertions because the index.ts edits shifted the generated ownership inventory anchors. The old inventory reproduced the failure with node scripts/identity-inventory.ts --check. Regenerated the inventory, verified its derived anchors, and ran node --test --test-concurrency=1 test/identity-inventory.test.ts directly and through pinned pm test. All five tests passed in both runs."
   "2026-12-03T23:32:06.938Z",codex-sol,"CI for a85d24f passed all three Node 26 shards (2519 tests) and test (22). The test (26) merged coverage gate found index.ts lines 3166–3168 uncovered when the pre-existing dangling-lock test consumed its wall-clock budget before its first retry. Added a deterministic lock fixture that holds its clock and removes the abandoned file at stat, then checks that the importer waited and acquired the lock. A named c8 run verified all three missed lines executed. Removing the backoff in a disposable copy failed the new fixture. The three timeout tests also failed again with their deadline classification reverted. The focused four tests passed on Node 26 and in targeted Bun runs after making the test timers and stalled socket cleanup portable."
-files[16]{path,scope}:
+  "2026-12-04T00:57:17.186Z",codex-sol,"Continuing PR #326 from 275a2bd on its existing branch. Reviewed five open threads. This round restores merge-base optional fetch handling, plans pending annotations before mutation, and covers the empty gated preview and unavailable policy receipt."
+  "2026-12-04T01:16:55.562Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gg revert proof: restoring the prior comment-fetch allowlist in a disposable copy failed the two ungated malformed-page cases, invalid JSON and a non-array, with github_comments_invalid_response. The other seven cases passed, including the existing timeout behavior. The fixed path warns and keeps both issues on ungated runs, and gated and source-bound runs refuse all three failures before tracker writes. The merge base required closure timelines and treated comment pages as optional."
+  "2026-12-04T01:16:57.334Z",codex-sol,"PRRT_kwDOTbN4pM6_d5ga revert proof: restoring atomic routing that omitted the unchanged annotation target failed all three targeted cases. Preview hit fixture_edge_needs_unchanged_annotation, policy-free apply left one retained plan after committing the updated mirror, and the interrupted plan lacked the original annotation input. The fixed preview, apply and replay share the pending-comment order, and successful apply and replay leave zero retained plans."
+  "2026-12-04T01:16:59.128Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gn revert proof: replacing the missing-comment plan check with the fetched comment count made the guard run after the live update. The durable snapshot changed. The fixed case sees the guard exactly once in staging and leaves all source documents and history byte-identical."
+  "2026-12-04T01:17:00.843Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gi revert proof: bypassing the empty-plan return for plain gates made fixture_skipped_edge_refusal abort preview. The fixed plain and atomic previews both return an empty plan, source digest and skipped count with zero edge attempts. Apply refuses the all-skipped batch."
+  "2026-12-04T01:17:03.555Z",codex-sol,"PRRT_kwDOTbN4pM6_d5gp revert proof: restoring the prior README failed the documentation receipt assertion. The flag table and workflow guide now name mutationValidation: unavailable for a matched item that needs an update and has no restorable history. The guide names mutationValidationWarning and states that workflow policy was skipped."
+  "2026-12-04T01:18:46.296Z",codex-sol,"All 16 focused linked tests passed on Node 26.13.0 with telemetry disabled. Build, test typecheck, lint and the ownership inventory check passed. The previous branch history was retained, including the approved existing merge commit. Exact-head CI is tracked on PR #326."
+files[17]{path,scope}:
   docs/identity-ownership-inventory.md,project
   import-fidelity.ts,project
   index.ts,project
+  README.md,project
   refresh.ts,project
   test/coverage-remainder.test.ts,project
   test/import-fidelity.test.ts,project
@@ -122,7 +130,7 @@ files[16]{path,scope}:
   test/round-twelve.test.ts,project
   test/sdk-adoption.test.ts,project
   test/typed-sentinel-normalization.test.ts,project
-tests[10]:
+tests[11]:
   - command: node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts
     scope: project
     provenance:
@@ -200,6 +208,14 @@ tests[10]:
     provenance:
       author: codex-sol
       created_at: "2026-12-03T23:31:56.982Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-preview-policy-validation
+  - command: "node --test --test-concurrency=1 --test-name-pattern=\"optional comments handle|mixed gated atomic import orders|all source annotations are already stored|all-skipped gated preview returns|README explains the unavailable|optional comment fetches skip nonfatal\" test/import-workflow-policy.test.ts test/coverage-remainder.test.ts"
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-04T01:07:11.946Z"
       source_kind: local_mutation
       source_ref: fix/gated-preview-policy-validation
 docs[2]{path,scope}:

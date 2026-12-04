@@ -242,7 +242,7 @@ test("dependency linking reports an unavailable snapshot and a detector failure"
   assert.equal(advised.linked, 1);
 });
 
-test("optional comment and dependency phases propagate unexpected errors", async () => {
+test("optional comment fetches skip nonfatal errors while mandatory reads propagate unexpected errors", async () => {
   const root = gitTracker("pm-github-classifier-");
   try {
     const source = issue({ body: "Blocked by #2", comments: 1 });
@@ -251,9 +251,11 @@ test("optional comment and dependency phases propagate unexpected errors", async
     const fault = new Error("Unexpected collaborator failure");
     const fail = async () => { throw fault; };
     const sameFault = (error: unknown) => error === fault;
-    await assert.rejects(runImport("acme/widgets", root, opts({ "with-comments": true }), {
+    const skipped = await captureStderr(() => runImport("acme/widgets", root, opts({ "with-comments": true, dryRun: true }), {
       ...fetch, fetchIssueComments: fail,
-    }), sameFault);
+    }));
+    assert.equal(Reflect.get(skipped.result, "wouldImport"), 2);
+    assert.match(skipped.stderr.join("\n"), /failed to fetch comments.*Unexpected collaborator failure/);
     await assert.rejects(runImport("acme/widgets", root, opts({ gate: true, "link-deps": true }), {
       ...fetch, listItemMetadata: fail,
     }), sameFault);
@@ -267,6 +269,9 @@ test("optional comment and dependency phases propagate unexpected errors", async
     }), sameFault);
 
     const privacyRefusal = Object.assign(new Error("Fixture privacy refusal"), { code: "github_import_preflight_failed" });
+    await assert.rejects(runImport("acme/widgets", root, opts({ "with-comments": true }), {
+      ...fetch, fetchIssueComments: async () => { throw privacyRefusal; },
+    }), error => error === privacyRefusal);
     await assert.rejects(runImport("acme/widgets", root, opts({}), {
       ...fetch, fetchIssues: async () => { throw privacyRefusal; },
     }), error => error === privacyRefusal);
