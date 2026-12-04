@@ -6,10 +6,10 @@ status: open
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#336"
 created_at: "2026-12-04T17:00:06.015Z"
-updated_at: "2026-12-04T17:21:19.655Z"
+updated_at: "2026-12-04T19:30:41.603Z"
 author: codex-sol-336
 acceptance_criteria: Every Node 26 gate job uses the scope patch. Missing shard receipts fail early with rerun instructions. Guard and deterministic packing regressions fail on revert. CI records three shard timings.
-comments[7]{created_at,author,text}:
+comments[11]{created_at,author,text}:
   "2026-12-04T17:00:23.894Z",codex-sol-336,"Issue timing baseline (shards 1–3): 5m30s, 14m28s, 7m29s. Use an exact runtime output, retain artifacts through the 30-day GitHub retry window, and seed a deterministic longest-first split from successful CI file timings."
   "2026-12-04T17:06:05.960Z",codex-sol-336,"Seeded the millisecond table from per-case timing receipts in CI run 47118888262. Greedy packing uses the active coverage glob, with a median fallback for unmeasured files. Shards now report direct per-file durations for future refreshes. The release step checks all download paths before checkout and asks for a full rerun if they are unavailable."
   "2026-12-04T17:07:22.605Z",codex-sol-336,Targeted command node --test test/ci-tiers.test.ts test/node26-shards.test.ts passed 11/11 on Node 22.18.0 and through pm test --run --progress on 26.13.0. No other test files were run locally.
@@ -17,6 +17,10 @@ comments[7]{created_at,author,text}:
   "2026-12-04T17:13:02.284Z",codex-sol-336,"Addressed reviews on 28a2633: added a pinned Node 26 patch for release-index outages, explicit shard-count validation, and one-missing-at-a-time guard fixtures with distinct median weights. Read the planner JSON as data so test compilation does not depend on JSON module resolution. Verified the per-job GitHub logs endpoint returns plain text on the baseline and linked its contract in the refresh instructions."
   "2026-12-04T17:13:04.116Z",codex-sol-336,"Review revert proofs all exited 1 in the relevant targeted test: remove the outage fallback, check only the third receipt, choose the lower median, or remove shard-count validation. After restoring, the two targeted files passed 11/11 again on Node 22.18.0 and in the PM test runner on 26.13.0."
   "2026-12-04T17:21:17.358Z",codex-sol-336,CI run 47384622454 on ff54206 found missing docstrings on three new declarations in the planner and timing reporter. Added them without changing shard behavior. The exact CI failure serves as the negative control. The two allowed local files passed 11/11 after the fix.
+  "2026-12-04T19:27:36.514Z",codex-sol,"Continuing PR #344 after #343 landed. Will regenerate the conflicted artifacts, reject partial timing refreshes, and verify the documented jobs-log command against the exact-head CI run."
+  "2026-12-04T19:29:05.551Z",codex-sol,"PRRT_kwDOTbN4pM6_3HsU: refresh now checks the full coverage plan before writing JSON and lists each missing file. Revert proof: with the original refresh script, the focused node26-shards.test.ts regression failed independently for one and two of three shards (both returned 0 instead of 1). With validation restored, both reject with empty stdout and exact missing paths, and all three logs produce the sorted table."
+  "2026-12-04T19:30:39.426Z",codex-sol,"PRRT_kwDOTbN4pM6_z1kK: ran the documented refresh end to end in a disposable checkout of exact PR head 6972b3cdeaecd761df944a5ded9c303234f90e9c, CI run 47386127404 attempt 1 (jobs 145227056555, 145227056617, 145227056681). Job 145227056555 returned HTTP 200 Content-Type: text/plain and timestamped NODE26_TEST_FILE lines. Refresh exit 0. Sorted timing entries: 108, matching the complete coverage plan. Table SHA-256: e5c533f1a800076841f4bee22bb364f8a3e52fe930e397b905940642ad5b9542. Docs and committed timings did not need a change for this finding."
+  "2026-12-04T19:30:40.167Z",codex-sol,"Merged main at 4456675 and regenerated the ownership inventory and changelog. The linked targeted command passed 14/14 through pm test --run --progress. Typecheck, test compilation, lint, docstring and ownership inventory passed. Baseline shard times in issue #336 were 5m30s, 14m28s, 7m29s. Exact head 6972b3c CI run 47386127404 completed shards 1–3 in 10m08s, 8m03s, 8m35s, test (22) in 17m56s and test (26) in 6m26s."
 files[8]{path,scope}:
   .github/scripts/node26-shards.ts,project
   .github/scripts/node26-test-durations.json,project

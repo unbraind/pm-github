@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { packShards, type Durations } from "../.github/scripts/node26-shards.ts";
+import { timingPrefix } from "../.github/scripts/node26-timing-reporter.ts";
 import { nodeToolingExecutable } from "../scripts/main-invocation.ts";
 
 const scripts = fileURLToPath(new URL("../.github/scripts/", import.meta.url));
@@ -55,14 +56,41 @@ test("the Node reporter yields one reusable receipt per file, including imported
     const lines = execFileSync(node, [
       "--test", `--test-reporter=${join(scripts, "node26-timing-reporter.ts")}`, "test/b.test.ts", "test/a.test.ts",
     ], { cwd: fixture, encoding: "utf8", env });
-    const refresh = (input: string) => spawnSync(node, [join(scripts, "refresh-node26-durations.ts")], { input, encoding: "utf8", env });
-    const stamped = lines.trimEnd().split("\n").map(line => `2026-12-04T00:00:00Z ${line}\n`).join("");
-    const refreshed = refresh(stamped);
-    assert.equal(refreshed.status, 0, refreshed.stderr);
-    const table = JSON.parse(refreshed.stdout) as Record<string, number>;
-    assert.deepEqual(Object.keys(table), ["test/a.test.ts", "test/b.test.ts"]);
-    assert.ok(Object.values(table).every(ms => Number.isSafeInteger(ms) && ms > 0));
-    assert.match(refresh(lines + lines).stderr, /duplicate/);
-    assert.match(refresh("no receipts").stderr, /No Node 26 file timing receipts/);
+    const receipts = lines.trimEnd().split("\n").map(line => {
+      assert.ok(line.startsWith(timingPrefix));
+      return JSON.parse(line.slice(timingPrefix.length)) as [string, number];
+    });
+    assert.deepEqual(receipts.map(([file]) => file).sort(), ["test/a.test.ts", "test/b.test.ts"]);
+    assert.ok(receipts.every(([, ms]) => Number.isSafeInteger(ms) && ms > 0));
   } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test("the duration refresh refuses one or two shards and accepts all three", async t => {
+  const shards = packShards(globSync(pkg.coverageGate.tests, { cwd: root }), durations, 3);
+  assert.ok(shards.every(shard => shard.length > 0));
+  const measured = Object.fromEntries(shards.flat().sort().map((file, index) => [file, index + 1]));
+  const logs = shards.map(shard => shard.map(file =>
+    `2026-12-04T00:00:00Z ${timingPrefix}${JSON.stringify([file, measured[file]])}\n`).join(""));
+  const refresh = (input: string) => spawnSync(node, [join(scripts, "refresh-node26-durations.ts")], {
+    cwd: root, input, encoding: "utf8",
+  });
+
+  for (const count of [1, 2]) {
+    await t.test(`rejects ${count} of 3 shards`, () => {
+      const partial = refresh(logs.slice(0, count).join(""));
+      assert.equal(partial.status, 1, `refresh with ${count} of 3 shards must fail`);
+      assert.equal(partial.stdout, "");
+      assert.match(partial.stderr, /Missing Node 26 file timing receipts/);
+      const missing = partial.stderr.match(/^test\/[^\n]+\.test\.ts$/gm);
+      assert.deepEqual(missing, shards.slice(count).flat().sort());
+    });
+  }
+
+  const complete = refresh(logs.join(""));
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.equal(complete.stdout, JSON.stringify(measured, null, 2) + "\n");
+  assert.match(refresh(logs.join("") + logs[0]).stderr, /duplicate/);
+  const empty = refresh("no receipts");
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /timing receipts/);
 });

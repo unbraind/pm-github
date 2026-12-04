@@ -23,17 +23,23 @@ export function packShards(files: readonly string[], durations: Durations, count
   return shards.map(shard => shard.files);
 }
 
-if (import.meta.main) {
-  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+/** List the test files covered by every Node 26 shard plan. */
+export function node26CoverageFiles(): string[] {
+  const root = new URL("../../", import.meta.url);
+  const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8")) as {
     coverageGate: { tests: string[] };
   };
+  return [...new Set(globSync(pkg.coverageGate.tests, { cwd: root }))].sort();
+}
+
+if (import.meta.main) {
   const durations = JSON.parse(readFileSync(new URL("./node26-test-durations.json", import.meta.url), "utf8")) as Durations;
   const index = Number(process.argv[2]);
   const count = Number(process.argv[3]);
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
     throw new Error("Usage: node .github/scripts/node26-shards.ts <shard> <shard-count>");
   }
-  const files = packShards(globSync(pkg.coverageGate.tests), durations, count)[index - 1]!;
+  const files = packShards(node26CoverageFiles(), durations, count)[index - 1]!;
   if (files.length === 0) throw new Error(`Node 26 coverage shard ${index} has no test files`);
   process.stdout.write(files.join("\0") + "\0");
 }
