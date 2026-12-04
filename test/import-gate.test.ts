@@ -2298,7 +2298,8 @@ for (const directory of [".", "tests/oracle"]) {
       fs.mkdirSync(scope, { recursive: true });
       fs.symlinkSync(path.join(repoRoot, "node_modules/@unbrained/pm-cli"), path.join(scope, "pm-cli"));
       const post = await executeWorkflow(workflowShell(["Resolve sync commit scope", "Run caller post-import script"]), root,
-        { ...env, RUNNER_TEMP: base, PM_PATH: path.join(root, ".agents/pm") });
+        { ...env, ...workflowChangelogProbe(path.join(base, "tools"), env.PATH),
+          RUNNER_TEMP: base, PM_PATH: path.join(root, ".agents/pm") });
       assert.equal(post.code, 0, post.stdout + post.stderr);
       assert.equal(fs.readFileSync(env.NPM_RECEIPT!, "utf8"), project);
       if (directory === ".") {
