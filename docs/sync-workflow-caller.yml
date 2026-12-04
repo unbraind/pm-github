@@ -46,7 +46,7 @@ jobs:
       npm-project-dir: "." # For pm-rust, use: npm-project-dir: tests/oracle
       # Defaults shown explicitly; use "" to disable an optional action; empty CI also disables auto-merge.
       # Omit post-import-script for automatic selection.
-      # With pm-changelog 2026.11.28+, the default skips changelog-only generation.
+      # With pm-changelog 2026.12.4+, the default skips changelog-only generation.
       # post-import-script: "self-host:write" # Keep explicit scripts with side effects.
       # generated-paths: "selfhost.bundle"
       ci-workflows: "ci.yml codeql.yml" # Whitespace-separated filenames, e.g. "ci.yml codeql.yml".

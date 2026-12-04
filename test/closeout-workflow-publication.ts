@@ -256,6 +256,9 @@ for (const [mode, name] of [
     const pending = mode === "pending";
     if (pending) {
       const launcher = join(f.root, "tools/oracle/node_modules/.bin/pm-changelog");
+      const pkg = join(f.root, "tools/oracle/node_modules/pm-changelog");
+      mkdirSync(pkg);
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "2026.12.4" }));
       const installed = process.env.PM_GITHUB_TEST_PENDING_CHANGELOG_BIN;
       if (installed) symlinkSync(installed, launcher);
       else writeFileSync(launcher, "#!/usr/bin/env bash\nprintf '  --check-pending  Strict check\\n'\n", { mode: 0o755 });

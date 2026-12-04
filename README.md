@@ -1301,7 +1301,7 @@ The workflow privacy-scans the plan and final body, verifies the final size
 before pushing, and reuses the owned PR on retry. It gives rate-limit and
 authorization advice only when the GitHub response identifies that cause. The
 `post-closeout-script` input uses the same automatic policy as
-`post-import-script`. With pm-changelog 2026.11.28 or later, closeout normally
+`post-import-script`. With pm-changelog 2026.12.4 or later, closeout normally
 publishes the tracker and any declared artifacts. Older callers can also
 publish their regenerated root changelog. The caller's read-only
 `changelog:check` still runs after the scan when tracker changes are ready to
@@ -1460,12 +1460,14 @@ Optional inputs:
 | `automation-app-client-id` | `""` | Optional GitHub App client ID, paired with the `automation_app_private_key` workflow-call secret. Enables eligible native PR runs through a fresh repo-scoped token; absent credentials retain GITHUB_TOKEN with a notice. |
 | `ci-workflows` | `ci.yml codeql.yml` | Explicit whitespace-separated filename override in the caller's `.github/workflows`. Missing/non-dispatchable workflows are reported; zero dispatchable workflows fails. Empty disables dispatch and auto-merge. See the CI and landing contract above. |
 
-Both workflows probe the installed `pm-changelog` launcher in
-`npm-project-dir` for `--check-pending`. With that capability, introduced in
-pm-changelog 2026.11.28, the automatic hook is empty unless there are declared
+Both workflows require the installed `pm-changelog` launcher in
+`npm-project-dir` to support `--check-pending` and its package metadata to report
+2026.12.4 or newer, which preserves published release blocks. When both
+requirements are met, the automatic hook is empty unless there are declared
 generated paths. The commit contains the tracker and declared generated files.
-A missing launcher or an older CLI retains `changelog:full` as the automatic
-hook, with one notice naming the minimum version. Release generation continues
+A missing launcher, unreadable package metadata, or a CLI without both
+capabilities retains `changelog:full` as the automatic hook, with one notice
+naming the minimum version. Release generation continues
 to write the complete changelog.
 
 Explicit scripts still run without added arguments, including npm lifecycle

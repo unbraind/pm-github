@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
+
+## 2026.12.4 - 2026-12-04
+
 ### Dependencies
 
 - Bump the dependencies group across 1 directory with 3 updates ([#312](https://github.com/unbraind/pm-github/pull/312))
