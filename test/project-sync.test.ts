@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmClient } from "@unbrained/pm-cli/sdk";
+import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmCliError, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension from "../index.ts";
 import { projectItemTag } from "../projects.ts";
@@ -398,8 +398,8 @@ test("project push continues after remote failures and fails when the entire bat
   const root = tracker(t);
   const missing = create(root, "Missing issue", ["gh:acme/widgets#99"]);
   await own(root, missing, "https://github.com/acme/widgets/issues/99");
-  create(root, "Rejected draft");
-  create(root, "No id draft");
+  const rejected = create(root, "Rejected draft");
+  const noId = create(root, "No id draft");
   const ok = create(root, "Good draft");
   await withMockGithub(board([], (_req, res, body) => {
     const call = JSON.parse(body) as GraphqlCall;
@@ -415,7 +415,17 @@ test("project push continues after remote failures and fails when the entire bat
     assert.deepEqual(writeFailures.map(row => row.outcome).sort(), ["not_attempted", "unconfirmed", "unconfirmed"]);
     assert.match(stderr.join("\n"), /could not resolve node id/);
     assert.match(stderr.join("\n"), /returned no item id/);
-    await assert.rejects(sync(root, { push: true, apply: true, ids: missing }), /Sync wrote nothing; 1 operation/);
+    await assert.rejects(sync(root, { push: true, apply: true, ids: [missing, rejected, noId].join(",") }), error => {
+      assert.ok(error instanceof PmCliError);
+      assert.match(error.message, /Sync confirmed no writes; 3 operation.*2 unconfirmed/);
+      const failures = error.context.details?.writeFailures as Array<{ pmId: string; outcome: string; confirmedEffects: boolean; message: string }>;
+      const outcomes = new Map(failures.map(row => [row.pmId, row.outcome]));
+      assert.deepEqual(outcomes, new Map([[missing, "not_attempted"], [rejected, "unconfirmed"], [noId, "unconfirmed"]]));
+      assert.ok(failures.every(row => !row.confirmedEffects));
+      assert.match(failures.find(row => row.pmId === missing)!.message, /could not resolve node id/);
+      assert.ok(error.context.verification_errors?.some(message => message.includes(missing) && message.includes("could not resolve node id")));
+      return true;
+    });
   });
   assert.ok(items(root).find(i => i.id === ok)?.tags?.includes(projectItemTag(REF, "good")));
   assert.deepEqual(items(root).find(i => i.id === missing)?.tags, ["gh:acme/widgets#99"]);

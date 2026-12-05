@@ -356,7 +356,7 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
       assert.equal(context?.code, "project_apply_failed");
       assert.deepEqual(context?.verification_errors, [
         `${conflict} (changed, ${locals.get("changed")}): Board item Status changed after planning. Build a fresh plan.`,
-        `unconfirmed (${locals.get("missing-receipt")}): Projects Status write is unconfirmed: GitHub did not confirm the Projects Status write. Verify the board and build a fresh plan.`,
+        `unconfirmed (missing-receipt, ${locals.get("missing-receipt")}): Projects Status write is unconfirmed: GitHub did not confirm the Projects Status write. Verify the board and build a fresh plan.`,
       ]);
       return true;
     }));
@@ -391,14 +391,14 @@ test("Projects push retains an attachment when automation sets Status before the
   assert.ok((await get(local.id, {}, sdk)).item.tags?.includes(projectItemTag(ref, attached.id)));
 });
 
-test("Projects one-row sync keeps a confirmed draft and tag when its Status request receives HTTP 429", async t => {
+for (const status of [429, 503]) test(`Projects one-row sync keeps a confirmed draft and tag when its Status request receives HTTP ${status}`, async t => {
   const sdk = await tracker(t);
   const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
   const draft = { id: "created", content: { __typename: "DraftIssue", title: local.title } };
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [draft]));
-    else if (query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, 429, { errors: [{ message: "Rate limited" }] });
+    else if (query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, status, { errors: [{ message: "Status write failed" }] });
     else if (query.includes("addProjectV2DraftIssue")) jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: draft.id } } } });
     else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
       ? { user: { projectV2: project } } : { node: { items: { nodes: [] } } } });
@@ -407,14 +407,17 @@ test("Projects one-row sync keeps a confirmed draft and tag when its Status requ
     const { result, stderr } = await captureStderr(() => ext.runCommand({
       command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot, global: { json: true },
     }));
-    const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ pmId: string; itemId: string; outcome: string; message: string; priorWrite: string }> };
+    const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ pmId: string; itemId: string; outcome: string; confirmedEffects: boolean; message: string; priorWrite: string }> };
     assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
     const [failure] = receipt.writeFailures;
     assert.equal(failure!.pmId, local.id);
     assert.equal(failure!.itemId, draft.id);
-    assert.equal(failure!.outcome, "confirmed");
+    assert.equal(failure!.outcome, status === 429 ? "confirmed" : "unconfirmed");
+    assert.equal(failure!.confirmedEffects, true);
     assert.equal(failure!.priorWrite, "board_item_added");
-    assert.match(failure!.message, /429/);
+    assert.ok(failure!.message.includes(`HTTP ${status}`), failure!.message);
+    if (status === 503) assert.match(stderr.join("\n"), /1 unconfirmed.*build a fresh plan/);
+    else assert.doesNotMatch(stderr.join("\n"), /unconfirmed/);
     assert.match(stderr.join("\n"), /pushed 1 \(1 failed\)/);
     assert.doesNotMatch(stderr.join("\n"), /wrote nothing/);
     assert.equal(server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue")).length, 1);
@@ -670,7 +673,12 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
     });
     const isTagged = async () => (await get(local.id, {}, sdk)).item.tags!.includes(projectItemTag(ref, attached.id));
     if (loses === "after-attachment") {
-      const { stderr } = await captureStderr(() => assert.rejects(run, /Sync wrote nothing/));
+      const { result, stderr } = await captureStderr(run);
+      const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ outcome: string; confirmedEffects: boolean; priorWrite: string }> };
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
+      assert.equal(receipt.writeFailures[0]!.outcome, "confirmed");
+      assert.equal(receipt.writeFailures[0]!.confirmedEffects, true);
+      assert.equal(receipt.writeFailures[0]!.priorWrite, "board_item_existing");
       assert.equal(await isTagged(), false, "refused ownership must not create tracker provenance");
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else if (loses === "after-status") {

@@ -117,9 +117,7 @@ import {
 export { resolvePmDataDir } from "./gate.ts";
 
 import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus, nativeProjectStatus,
-  type BoardStatus,
-  type ImportPlanEntry,
-  type NativeProjectStatus,
+  type BoardStatus, type ImportPlanEntry, type NativeProjectStatus,
   type ProjectItem,
   type ProjectItemContent,
   type ProjectMeta,
@@ -7702,38 +7700,54 @@ interface ProjectWriteResult {
   refusal?: ProjectRefusalReceipt;
 }
 
+type ProjectSyncWriteFailure = {
+  direction: "push" | "pull";
+  pmId: string;
+  itemId?: string;
+  outcome: ProjectWriteOutcome;
+  confirmedEffects: boolean;
+  message: string;
+  priorWrite?: ProjectRefusalReceipt["priorWrite"];
+  refusalCode?: ProjectRefusalCode;
+};
+
 class ProjectWriteUnconfirmed extends Error {}
 
 /** A sent mutation without a usable receipt may have reached GitHub. */
 async function confirmProjectMutation<T>(operation: string, send: () => Promise<T>): Promise<T> {
   try { return await send(); }
   catch (error) {
+    // Rate limiting rejects the request. An ambiguous transport or mutation receipt is different.
+    if (isGithubHttpRefusal(error) && error.code === "github_api_http_429") throw error;
     throw new ProjectWriteUnconfirmed(`Projects ${operation} is unconfirmed: ${errorMessage(error)} Verify the board and build a fresh plan.`);
   }
 }
 
-/** A row may confirm an effect and still fail to complete. */
-function projectWriteResult(outcome: ProjectWriteOutcome, details: Omit<Partial<ProjectWriteResult>, "outcome" | "changed"> = {}): ProjectWriteResult {
-  return { ...details, outcome, changed: outcome === "confirmed" };
+/** Keep confirmation of earlier effects independent of the overall row outcome. */
+function projectWriteResult(outcome: ProjectWriteOutcome, details: Omit<Partial<ProjectWriteResult>, "outcome" | "changed"> = {}, changed = outcome === "confirmed"): ProjectWriteResult {
+  return { ...details, outcome, changed };
 }
 
 /** Preserve known side effects even when a later failure is not a guard refusal. */
 function projectWriteFailure(error: unknown, itemId: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"], confirmed = false): ProjectWriteResult {
   const message = errorMessage(error);
-  const outcome = confirmed || priorWrite === "board_item_added" ? "confirmed"
-    : error instanceof ProjectWriteUnconfirmed ? "unconfirmed" : "not_attempted";
+  const confirmedEffects = confirmed || priorWrite === "board_item_added";
+  const outcome = error instanceof ProjectWriteUnconfirmed ? "unconfirmed" : confirmedEffects ? "confirmed" : "not_attempted";
   const prior = priorWrite ? { priorWrite } : {};
-  if (!(error instanceof ProjectWriteRefusal)) return projectWriteResult(outcome, { error: message, itemId, ...prior });
-  return projectWriteResult(outcome, { error: `${error.outcome}: ${message}`, itemId, ...prior, refusal: { outcome: error.outcome, itemId, pmId, message, ...prior } });
+  if (!(error instanceof ProjectWriteRefusal)) return projectWriteResult(outcome, { error: message, itemId, ...prior }, confirmedEffects);
+  return projectWriteResult(outcome, { error: `${error.outcome}: ${message}`, itemId, ...prior, refusal: { outcome: error.outcome, itemId, pmId, message, ...prior } }, confirmedEffects);
 }
 
-/** Preserve typed refusals if a separate failure gives the batch a nonzero exit. */
-function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], unconfirmed: string[] = []): PmCliError {
-  return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, {
+/** Preserve every failed row when a batch exits nonzero, including on older hosts. */
+function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = []): PmCliError {
+  const describe = ({ outcome, itemId, pmId, message, priorWrite }: ProjectRefusalReceipt | ProjectSyncWriteFailure) =>
+    `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`;
+  const context = {
     code: "project_apply_failed",
-    verification_errors: [...refusals.map(({ outcome, itemId, pmId, message, priorWrite }) =>
-      `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`), ...unconfirmed],
-  });
+    verification_errors: [...refusals.map(describe), ...failures.filter(row => !row.refusalCode).map(describe)],
+    ...(failures.length ? { details: { writeFailures: failures } } : {}),
+  };
+  return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, context);
 }
 
 /** Include typed counts in the human-readable summary. */
@@ -8287,6 +8301,7 @@ export async function applyPushEntry(
   };
   let itemId = entry.itemId;
   let priorWrite: ProjectRefusalReceipt["priorWrite"];
+  let confirmed = false;
   try {
     await validate();
     if (entry.action === "add-draft") {
@@ -8297,9 +8312,10 @@ export async function applyPushEntry(
       const contentId = await gqlResolveIssueNodeId(entry.issueRepo!, entry.issueNumber!, token);
       if (!contentId) throw new CommandError(`could not resolve node id for ${entry.issueRepo}#${entry.issueNumber}`);
       await validate();
-      // The response also returns an existing card's ID. It cannot confirm creation.
+      // The response confirms the association, not whether GitHub created or reused the card.
       itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, contentId, token));
       priorWrite = "board_item_existing";
+      confirmed = true;
     } else if (entry.action === "recover-draft") {
       priorWrite = "board_item_existing";
     }
@@ -8308,7 +8324,6 @@ export async function applyPushEntry(
   }
   const id = itemId!;
   let statusFailure: { error: unknown } | undefined;
-  let confirmed = false;
   try {
     if (entry.targetOptionId && meta.statusField) {
       const planned = getProjectPushStatus(entry);
@@ -8534,12 +8549,14 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   const readStatus = projectStatusReader(meta, token);
   const refusals: ProjectRefusalReceipt[] = [];
-  const writeFailures: Array<{ direction: "push" | "pull"; pmId: string; itemId?: string; outcome: ProjectWriteOutcome; message: string; priorWrite?: ProjectRefusalReceipt["priorWrite"] }> = [];
+  const writeFailures: ProjectSyncWriteFailure[] = [];
   const recordWrite = (direction: "push" | "pull", entry: { pmId: string; title: string }, result: ProjectWriteResult) => {
     if (result.refusal) refusals.push(result.refusal);
     if (!result.error) return 0;
     const { outcome, priorWrite, itemId, error: message } = result;
-    writeFailures.push({ direction, pmId: entry.pmId, itemId: itemId || undefined, outcome, message, ...(priorWrite ? { priorWrite } : {}) });
+    writeFailures.push({ direction, pmId: entry.pmId, outcome, confirmedEffects: result.changed, message,
+      ...(itemId ? { itemId } : {}), ...(priorWrite ? { priorWrite } : {}),
+      ...(result.refusal ? { refusalCode: result.refusal.outcome } : {}) });
     console.error(`  ${direction} ${entry.pmId} "${entry.title}": ${message}${priorWrite ? ` (${priorWrite})` : ""}`);
     return 1;
   };
@@ -8549,7 +8566,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     const entries = pushActionable.filter(e => !(prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)));
     for (const entry of entries) {
       const r = await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses);
-      if (r.outcome === "confirmed") pushed++;
+      if (r.changed) pushed++;
       pushFailed += recordWrite("push", entry, r);
     }
   }
@@ -8563,7 +8580,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
         statuses: workspace.statuses, history,
         verifyBoard: () => checkProjectBoardStatus(meta, readStatus, e.itemId, getProjectWriteBinding(e)!.board),
       });
-      if (r.outcome === "confirmed") pulled++;
+      if (r.changed) pulled++;
       pullFailed += recordWrite("pull", e, r);
     }
   }
@@ -8580,7 +8597,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   if (pushed + pulled === 0 && pushFailed + pullFailed > refusals.length) {
     const failed = `${pushFailed + pullFailed} operation(s) failed.`;
     throw projectApplyFailure(unconfirmed.length ? `Sync confirmed no writes; ${failed}${uncertain}` : `Sync wrote nothing; ${failed}`,
-      refusals, unconfirmed.map(({ pmId, message }) => `unconfirmed (${pmId}): ${message}`));
+      refusals, writeFailures);
   }
   return result;
 }
