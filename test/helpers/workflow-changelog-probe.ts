@@ -17,8 +17,7 @@ case "\${@: -1}" in
     cp -- "$WORKFLOW_CHANGELOG_PROBE" "\${@: -2:1}"
     ;;
   "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh")
-    [[ "\${@: -3:1}" == --output ]]
-    cp -- "$WORKFLOW_PR_PUBLISHER" "\${@: -2:1}"
+    cat -- "$WORKFLOW_PR_PUBLISHER"
     ;;
   *) PATH="$WORKFLOW_ORIGINAL_PATH" exec curl "$@" ;;
 esac

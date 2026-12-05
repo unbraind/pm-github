@@ -1195,7 +1195,7 @@ test("the reusable sync workflow is a workflow_call with an optional legacy vers
 test("the caller default branch guard is first and preserves the remaining step order", () => {
   const steps = workflow.split(/\n      - name: /).slice(1);
   assert.deepEqual(steps.map(step => step.split("\n")[0]), [
-    "Require caller default branch", "Resolve pm-github release version", "Load PR publication helper", "Validate sync inputs", "Checkout caller default branch",
+    "Require caller default branch", "Resolve pm-github release version", "Validate sync inputs", "Checkout caller default branch",
     "Validate npm project directory", "Setup Node.js", "Prepare sync branch from default branch",
     "Install dependencies", "Check pm CLI host compatibility", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension",
     "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available", "Validate GitHub access",
@@ -1441,7 +1441,6 @@ async function prepareWorkflowFixture(root: string, base: string, inspectSetup?:
   fs.symlinkSync(path.join(repoRoot, "node_modules/@unbrained/pm-cli"), path.join(root, "node_modules/@unbrained/pm-cli"));
   const tools = path.join(base, "tools");
   fs.mkdirSync(tools, { recursive: true });
-  fs.copyFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), path.join(base, "pm-github-pr-publication.sh"));
   fs.writeFileSync(path.join(tools, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == "auth" && "$2" == "setup-git" ]]; then exit 0; fi

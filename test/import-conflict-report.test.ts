@@ -1,7 +1,7 @@
 /** Execute the workflow's conflict projection; source/local text never enters the PR body. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copyFileSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -39,8 +39,8 @@ test("No-diff sync reports safe preview conflicts without a review PR", () => {
   const script = Object.values(workflow.jobs).flatMap(job => job.steps).find(step => step.name === "Commit gated sync changes and open review PR")!.run;
   const directory = mkdtempSync(join(tmpdir(), "import-conflicts-summary-"));
   try {
-    copyFileSync(new URL("../.github/scripts/pr-publication.sh", import.meta.url), join(directory, "pm-github-pr-publication.sh"));
-    writeFileSync(join(directory, "gh"), "#!/bin/sh\nprintf '[]'\n", { mode: 0o755 });
+    writeFileSync(join(directory, "gh"), '#!/bin/sh\n[ "$1 $2" = "pr list" ] || exit 99\nprintf "list\\n" >> "$RUNNER_TEMP/gh-calls"\nprintf "[]"\n', { mode: 0o755 });
+    writeFileSync(join(directory, "curl"), '#!/bin/sh\ncat -- "$PR_PUBLISHER"\n', { mode: 0o755 });
     const summary = join(directory, "summary");
     writeFileSync(summary, "");
     writeFileSync(join(directory, "pm-github-sync-scope.sh"), `
@@ -50,7 +50,8 @@ gate_sync_change() { :; }
 restore_sync_setup() { :; }
 git() { [[ "$*" == "diff --cached --quiet -- tracker" || "$*" == "diff --cached --quiet -- CHANGELOG.md" ]]; }
 `);
-    const scope = { ...process.env, PATH: directory + ":" + process.env.PATH, SYNC_LEASE: "", RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: summary, REPOSITORY: "o/r", SYNC_BRANCH: "sync", DEFAULT_BRANCH: "main" };
+    const scope = { ...process.env, PATH: directory + ":" + process.env.PATH, WORKFLOW_SHA: "a".repeat(40),
+      PR_PUBLISHER: new URL("../.github/scripts/pr-publication.sh", import.meta.url).pathname, SYNC_LEASE: "", RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: summary, REPOSITORY: "o/r", SYNC_BRANCH: "sync", DEFAULT_BRANCH: "main" };
     const conflicts = join(directory, "pm-github-import-conflicts.md");
     for (const text of ["", "- Issue #7: title differs (curated title preserved)\n"]) {
       writeFileSync(conflicts, text);
@@ -59,5 +60,6 @@ git() { [[ "$*" == "diff --cached --quiet -- tracker" || "$*" == "diff --cached 
       assert.match(result.stdout, /no PR is needed/);
       assert.equal(readFileSync(summary, "utf8"), text ? `\n### Import conflicts for review\n\n${text}` : "");
     }
+    assert.equal(readFileSync(join(directory, "gh-calls"), "utf8"), "list\nlist\n");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

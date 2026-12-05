@@ -217,9 +217,6 @@ case "$1 $2" in
   "pr create"|"pr edit")
     if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
     if [[ -n "\${PR_REFUSAL:-}" ]]; then
-      if [[ -n "\${PR_RETRY_AFTER:-}" ]]; then
-        printf '< HTTP/2.0 %s Refused\\n< Retry-After: %s\\n' "$(cut -d' ' -f2 <<< "$PR_REFUSAL" | head -n 1 | tr -d :)" "$PR_RETRY_AFTER" >&2
-      fi
       printf '%s\\n' "$PR_REFUSAL" >&2
       exit 1
     fi

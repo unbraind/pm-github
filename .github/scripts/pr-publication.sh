@@ -14,6 +14,20 @@ pr_response_headers() {
   ' "$1"
 }
 
+# Literal executable paths and timeout operands let the release attestation
+# gate prove these paths do not hide an unreviewed publisher.
+pr_exec() {
+  local limit="$1"
+  shift
+  if (( limit >= 15 )); then
+    timeout --signal=KILL 15s gh "$@"
+  elif (( limit >= 5 )); then
+    timeout --signal=KILL 5s gh "$@"
+  else
+    timeout --signal=KILL 1s gh "$@"
+  fi
+}
+
 # Run one PR operation with at most four sends and a shared 90-second deadline.
 # A mutation callback revalidates the target before each resend and can return
 # 10 when the desired effect is already visible. Nested reads share the clock.
@@ -22,16 +36,15 @@ pr_retry() (
   shift 2
   local -a pr_args=("$@")
   local pr_deadline="${pr_deadline:-$((SECONDS + 90))}"
-  local trace delay time_left callback_status exhausted=1 reason="retry budget exhausted"
+  local trace delay time_left callback_status exhausted=1 rate_limit=0 permission_refusal=0 reason="retry budget exhausted"
   trace="$(mktemp)" || return 1
   trap 'rm -f -- "$trace"' EXIT
   while (( attempt < 4 )); do
     time_left=$((pr_deadline - SECONDS))
     (( time_left > 0 )) || break
-    (( time_left <= 15 )) || time_left=15
     attempt=$((attempt + 1))
     # Keep both the raw errors and verbose API traffic out of the workflow log.
-    if output="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 NO_COLOR=1 CLICOLOR_FORCE=0 timeout --kill-after=1s "${time_left}s" gh "${pr_args[@]}" 2>"$trace")"; then
+    if output="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 NO_COLOR=1 CLICOLOR_FORCE=0 pr_exec "$time_left" "${pr_args[@]}" 2>"$trace")"; then
       printf '%s' "$output"
       return 0
     else
@@ -49,21 +62,29 @@ pr_retry() (
       http="$(sed -nE 's/^(gh: |GraphQL: )?HTTP ([0-9]{3})([^0-9].*|$)/\2/p; s/^(gh: |GraphQL: ).* \(HTTP ([0-9]{3})\)$/\2/p' <<< "$detail" | tail -n 1)"
     fi
     delay=$((1 << (attempt - 1)))
+    rate_limit=0
     reason="GitHub CLI refused the operation"
     if [[ "$operation" == "PR create" || "$operation" == "PR edit" ]]; then
       reason="GitHub refused to create or update the PR"
     fi
+    permission_refusal=0
     if grep -qiF 'Body is too long' <<< "$detail"; then
       reason="GitHub rejected the PR body as too long (maximum 65,536 characters)"
       if [[ "$SYNC_BRANCH" == pm-github/closeout ]]; then
         reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)"
       fi
     elif grep -qiE 'resource not accessible by integration|not permitted to create or approve pull requests' <<< "$detail"; then
+      permission_refusal=1
       reason="PR publication refused. The token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs"
     fi
-    if [[ "$http" == 429 || ( "$http" == 403 && ( -n "$after" || "$remaining" == 0 ) ) ]] ||
+    if (( permission_refusal )) && [[ -z "$http" || "$http" == 200 || "$http" == 403 ]]; then
+      reason="${http:+HTTP $http. }$reason"
+      exhausted=0
+      break
+    elif [[ "$http" == 429 || ( "$http" == 403 && ( -n "$after" || "$remaining" == 0 ) ) ]] ||
        { [[ -z "$http" || "$http" == 200 || "$http" == 403 ]] &&
          grep -qiE 'secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests' <<< "$detail"; }; then
+      rate_limit=1
       reason="GitHub rate-limited the PR operation"
       [[ "$SYNC_BRANCH" != pm-github/closeout ]] || reason="GitHub rate-limited the closeout PR operation"
       if [[ -z "$after" && "$remaining" == 0 ]]; then
@@ -80,8 +101,8 @@ pr_retry() (
     elif [[ "$http" == 5[0-9][0-9] ]]; then
       reason="HTTP $http"
     elif [[ "$status" == 124 || "$status" == 137 ]] ||
-         grep -qiE 'timed? out|timeout|context deadline exceeded|deadline exceeded' <<< "$detail"; then
-      reason="GitHub PR operation timed out"
+         grep -qiE 'timed? out|timeout|deadline exceeded|connection reset by peer|unexpected EOF' <<< "$detail"; then
+      reason="GitHub PR transport failed or timed out"
     else
       exhausted=0
       break
@@ -92,15 +113,22 @@ pr_retry() (
       # Do not retry early when the server's delay cannot fit or be verified.
       break
     fi
-    (( attempt < 4 && SECONDS + delay < pr_deadline )) || break
+    # The last ambiguous send can still be reconciled, but cannot be resent.
+    if (( attempt == 4 )) && [[ -z "$reconcile" ]]; then break; fi
+    (( SECONDS + delay < pr_deadline )) || break
     sleep "$delay" || break
     if [[ -n "$reconcile" ]]; then
       callback_status=0
-      "$reconcile" || callback_status=$?
+      case "$reconcile" in
+        reconcile_pr_write) reconcile_pr_write || callback_status=$? ;;
+        reconcile_pr_close) reconcile_pr_close || callback_status=$? ;;
+        reconcile_pr_disarm) reconcile_pr_disarm || callback_status=$? ;;
+        *) return 2 ;;
+      esac
       case "$callback_status" in
         0) ;;
         10) return 0 ;;
-        *) return 1 ;;
+        *) return "$callback_status" ;;
       esac
     fi
   done
@@ -112,6 +140,9 @@ pr_retry() (
   fi
   printf '::error::%s failed after %s attempt(s) (%s). %s%s\n' \
     "$operation" "$attempt" "$reason" "${pr_recovery_note:-}" "$remedy" >&2
+  # The closeout finalizer may retry a failed early revocation on transport
+  # failure, never on a definitive refusal or an outstanding rate-limit wait.
+  if (( ! exhausted || rate_limit )); then return 2; fi
   return 1
 )
 
@@ -122,7 +153,7 @@ owned_open_prs() {
   local -a filters=(--head "$SYNC_BRANCH" --state open --limit 100)
   [[ -z "$1" ]] || filters+=(--base "$1")
   data="$(pr_retry "$2" "" pr list -R "$REPOSITORY" "${filters[@]}" \
-    --json "number,headRepository,headRepositoryOwner,isCrossRepository,headRefName,headRefOid,baseRefName$3")" || return 1
+    --json "number,headRepository,headRepositoryOwner,isCrossRepository,headRefName,headRefOid,baseRefName$3")" || return "$?"
   jq -ce --arg repo "$REPOSITORY" --arg head "$SYNC_BRANCH" --arg base "$1" '
     if type != "array" or length >= 100 then error("Incomplete PR inventory") else
       [.[] | select(.isCrossRepository == false and
@@ -134,7 +165,7 @@ owned_open_prs() {
         then . else error("Invalid owned PR identity") end]
     end' <<< "$data" 2>/dev/null || {
     echo "::error::Cannot verify the owned PR inventory. Inspect the automation PR and rerun." >&2
-    return 1
+    return 2
   }
 }
 
@@ -185,9 +216,14 @@ verify_pushed_pr_head() {
   if [[ -n "${pr_deadline:-}" ]] && (( pr_deadline - SECONDS < limit )); then
     limit=$((pr_deadline - SECONDS))
   fi
-  (( limit > 0 )) &&
-    actual="$(timeout --kill-after=1s "${limit}s" git ls-remote --exit-code origin "$ref" 2>/dev/null)" &&
-    [[ "$actual" == "$pushed_head"$'\t'"$ref" ]] || {
+  if (( limit >= 10 )); then
+    actual="$(timeout --signal=KILL 10s git ls-remote --exit-code origin "$ref" 2>/dev/null)" || actual=""
+  elif (( limit >= 5 )); then
+    actual="$(timeout --signal=KILL 5s git ls-remote --exit-code origin "$ref" 2>/dev/null)" || actual=""
+  else
+    actual=""
+  fi
+  [[ "$actual" == "$pushed_head"$'\t'"$ref" ]] || {
     printf '::error::Cannot verify the automation branch head. %sInspect the branch and rerun.\n' "$pr_recovery_note" >&2
     return 1
   }
@@ -232,16 +268,29 @@ publish_owned_pr() {
   printf '%s\n' "$final_number"
 }
 
+# Read the exact PR by number without a base filter. A retargeted open PR is not
+# equivalent to a closed PR, and must not be mutated under the old identity.
+view_owned_pr() {
+  local data
+  data="$(pr_retry "$1" "" pr view "$number" -R "$REPOSITORY" \
+    --json "number,state,headRepository,headRepositoryOwner,isCrossRepository,headRefName,headRefOid,baseRefName$2")" || return "$?"
+  jq -ce --argjson number "$number" --arg repo "$REPOSITORY" --arg branch "$SYNC_BRANCH" \
+    --arg base "$DEFAULT_BRANCH" --arg head "$head" '
+      select(.number == $number and .isCrossRepository == false and
+        (.headRepositoryOwner.login + "/" + .headRepository.name) == $repo and
+        .headRefName == $branch and .headRefOid == $head and .baseRefName == $base and
+        (.state == "OPEN" or .state == "CLOSED" or .state == "MERGED"))' <<< "$data" 2>/dev/null || {
+    echo "::error::The owned PR identity changed during reconciliation. Inspect the PR and rerun." >&2
+    return 2
+  }
+}
+
 # A lost close response may have applied the comment but not the close. In that
 # case retry just the close, after confirming the same owned PR is still open.
 reconcile_pr_close() {
   local current
-  current="$(own_open_pr "Reconcile PR close" "$head" ",comments")" || return 1
-  if [[ "$current" == '{}' ]]; then return 10; fi
-  if [[ "$(jq -r .number <<< "$current")" != "$number" ]]; then
-    echo "::error::The owned PR changed while closing it. Inspect the PR and rerun." >&2
-    return 1
-  fi
+  current="$(view_owned_pr "Reconcile PR close" ",comments")" || return "$?"
+  if jq -e '.state != "OPEN"' <<< "$current" >/dev/null; then return 10; fi
   if jq -e --arg body "$comment" 'any(.comments[]?; .body == $body)' <<< "$current" >/dev/null; then
     pr_args=(pr close "$number" -R "$REPOSITORY")
   elif ! jq -e '.comments | type == "array" and length < 100' <<< "$current" >/dev/null; then
@@ -257,19 +306,14 @@ close_own_open_pr() {
   [[ "$candidate" != '{}' ]] || return 0
   number="$(jq -r .number <<< "$candidate")" || return 1
   head="$(jq -r .headRefOid <<< "$candidate")" || return 1
-  pr_retry "PR close" reconcile_pr_close pr close "$number" -R "$REPOSITORY" --comment "$comment" >/dev/null
+  pr_retry "PR close" reconcile_pr_close pr close "$number" -R "$REPOSITORY" --comment "$comment" >/dev/null || return 1
 }
 
 # Revoke only the originally observed request, on the same numbered PR/head.
 reconcile_pr_disarm() {
   local current
-  current="$(own_open_pr "Reconcile closeout PR disarm" "$head" ",autoMergeRequest")" || return 1
-  if [[ "$current" == '{}' ]]; then return 10; fi
-  if [[ "$(jq -r .number <<< "$current")" != "$number" ]]; then
-    echo "::error::The owned PR changed while disarming it. Inspect the PR and rerun." >&2
-    return 1
-  fi
-  if jq -e '.autoMergeRequest == null' <<< "$current" >/dev/null; then return 10; fi
+  current="$(view_owned_pr "Reconcile closeout PR disarm" ",autoMergeRequest")" || return "$?"
+  if jq -e '.state != "OPEN" or .autoMergeRequest == null' <<< "$current" >/dev/null; then return 10; fi
 }
 
 # Disarm uses the fixed branch of the calling repository, even when the input
@@ -277,9 +321,9 @@ reconcile_pr_disarm() {
 disarm_closeout_prs() {
   local REPOSITORY="$CALLING_REPOSITORY" SYNC_BRANCH="pm-github/closeout"
   local candidates number head DEFAULT_BRANCH
-  candidates="$(owned_open_prs "" "Closeout open PR lookup" ",autoMergeRequest")" || return 1
+  candidates="$(owned_open_prs "" "Closeout open PR lookup" ",autoMergeRequest")" || return "$?"
   while IFS=$'\t' read -r number head DEFAULT_BRANCH; do
     [[ -n "$number" ]] || continue
-    pr_retry "Disarm closeout PR" reconcile_pr_disarm pr merge "$number" -R "$REPOSITORY" --disable-auto >/dev/null || return 1
+    pr_retry "Disarm closeout PR" reconcile_pr_disarm pr merge "$number" -R "$REPOSITORY" --disable-auto >/dev/null || return "$?"
   done < <(jq -r '.[] | select(.autoMergeRequest != null) | [.number, .headRefOid, .baseRefName] | @tsv' <<< "$candidates")
 }

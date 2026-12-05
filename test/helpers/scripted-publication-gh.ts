@@ -30,7 +30,15 @@ if (group === "pr") {
   assert.equal(flag("-R"), "acme/widgets");
   assert.ok(action);
   const fields = args.includes("--json") ? flag("--json") : "";
-  if (action === "list") {
+  if (action === "view") {
+    assert.equal(args[2], "7");
+    assert.ok(state);
+    record(action);
+    process.stdout.write(JSON.stringify({ number: 7, state: state.open ? "OPEN" : "CLOSED",
+      isCrossRepository: false, headRepositoryOwner: { login: "acme" }, headRepository: { name: "widgets" },
+      headRefName: branch, headRefOid: remote(), baseRefName: scenario.endsWith("-retargeted") ? "new-base" : base,
+      autoMergeRequest: state.armed ? {} : null, comments: state.comments }));
+  } else if (action === "list") {
     assert.equal(flag("--head"), branch);
     if (args.includes("--base")) assert.equal(flag("--base"), base);
     const early = !args.includes("--base");
@@ -42,8 +50,10 @@ if (group === "pr") {
         (scenario === "no-op-504" && attempt === 1 && !early) ||
         (scenario === "early-504" && attempt === 1 && early) ||
         (scenario === "exhaust" && !early)) fail(504, "GraphQL: gateway timed out");
+    if (scenario === "early-exhaust" && early && attempt <= 4) fail(504, "GraphQL: timeout");
     if (scenario === "early-forbidden" && early) fail(403, "Forbidden");
     if (scenario === "wait-budget" && attempt === 1 && !early) fail(429, "Too Many Requests", 120);
+    if (scenario === "rate-message" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit");
     if (scenario === "rate" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit", 7);
     if (scenario === "timeout" && attempt === 2 && !early) {
       process.stderr.write('Post "https://api.github.com/graphql": context deadline exceeded\n');
@@ -73,18 +83,20 @@ if (group === "pr") {
       if (first && scenario === "edit-504") fail(504, "GraphQL: timeout");
       if (first && scenario === "edit-drift") fail(504, "GraphQL: timeout");
       if (first && scenario === "create-502") fail(502, "GraphQL: bad gateway");
+      if (scenario === "create-last-applied" && count("create") < 4) fail(504, "GraphQL: timeout");
+      if (scenario === "permission-with-rate") fail(403, "Resource not accessible by integration; rate limit exceeded", 7);
       if (scenario === "forbidden") fail(403, "Forbidden (the operation did not time out)");
       if (scenario === "invalid") fail(422, "Unprocessable Entity: secondary rate limit");
       assert.ok(remote(), "must push before PR mutation");
       save({ title: args.includes("--title") ? flag("--title") : state?.title,
         body: readFileSync(flag("--body-file"), "utf8"), open: true, armed: false, comments: [] });
-      if (first && scenario === `${action}-applied`) fail(504, "GraphQL: gateway timed out after commit");
+      if ((first && scenario === `${action}-applied`) || scenario === "create-last-applied") fail(504, "GraphQL: gateway timed out after commit");
       process.stdout.write("https://github.com/acme/widgets/pull/7\n");
     } else if (action === "close") {
       assert.ok(state?.open);
       assert.equal(args[2], "7");
       if (args.includes("--comment")) state.comments.push({ body: flag("--comment") });
-      if (scenario === "close-comment-applied" && count("close") === 1) {
+      if ((scenario === "close-comment-applied" || scenario === "close-retargeted") && count("close") === 1) {
         save(state);
         fail(504, "GraphQL: gateway timed out after comment commit");
       }
@@ -93,6 +105,7 @@ if (group === "pr") {
       assert.ok(args.includes("--disable-auto"));
       assert.ok(state?.armed);
       assert.equal(args[2], "7");
+      if (scenario === "disarm-retargeted") fail(504, "GraphQL: gateway timed out");
       save({ ...state, armed: false });
       if (scenario === "disarm-applied") fail(503, "GraphQL: service unavailable");
     } else assert.fail(`Unexpected PR operation: ${action}`);

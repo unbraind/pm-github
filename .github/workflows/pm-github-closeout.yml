@@ -117,13 +117,22 @@ jobs:
           set -euo pipefail
           printf 'CLOSEOUT_AUTOMERGE_ALLOWED=false\n' >> "${GITHUB_ENV}"
           [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
-          curl --fail --silent --show-error --location --remove-on-error --retry 2 --retry-max-time 30 --max-time 10 \
-            --output "${RUNNER_TEMP}/pm-github-pr-publication.sh" \
-            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh" ||
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
-          source "${RUNNER_TEMP}/pm-github-pr-publication.sh"
-          disarm_closeout_prs
-          printf 'CLOSEOUT_PREVIOUS_DISARMED=true\n' >> "${GITHUB_ENV}"
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "e704106d04d6a70cb37ce86718bcfb300d86164fcc8259f25ef7950a312311cb" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
+          if disarm_closeout_prs; then
+            exit 0
+          else
+            disarm_status=$?
+            if [[ "${disarm_status}" == 2 ]]; then
+              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "${GITHUB_ENV}"
+            fi
+            exit 1
+          fi
 
       - name: Require caller default branch
         id: caller_branch
@@ -1191,6 +1200,7 @@ jobs:
 
       - name: Commit gated closeout changes and open review PR
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
@@ -1198,7 +1208,14 @@ jobs:
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           verify_changelog_policy
           gate_sync_change
-          source "${RUNNER_TEMP}/pm-github-pr-publication.sh"
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "e704106d04d6a70cb37ce86718bcfb300d86164fcc8259f25ef7950a312311cb" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;
             # publish regenerated output only alongside tracker changes.
@@ -1495,12 +1512,20 @@ jobs:
       - name: Disarm closeout auto-merge on unsuccessful landing
         if: ${{ always() && (failure() || cancelled() || env.CLOSEOUT_AUTOMERGE_ALLOWED != 'true') }}
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          # A failed initial disarm stopped the job before it could arm anything
-          # and already classified the refusal or spent its retry budget.
-          [[ "${CLOSEOUT_PREVIOUS_DISARMED:-false}" == true ]] || exit 0
-          source "${RUNNER_TEMP}/pm-github-pr-publication.sh"
+          # Retry transient early failures (including an unavailable helper),
+          # but never repeat a definitive refusal or bypass a rate-limit wait.
+          [[ "${CLOSEOUT_DISARM_NO_RETRY:-false}" != true ]] || exit 0
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "e704106d04d6a70cb37ce86718bcfb300d86164fcc8259f25ef7950a312311cb" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
           disarm_closeout_prs

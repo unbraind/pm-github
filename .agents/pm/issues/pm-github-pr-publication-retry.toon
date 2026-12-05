@@ -6,12 +6,15 @@ status: open
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#315"
 created_at: "2026-12-05T08:30:25.081Z"
-updated_at: "2026-12-05T08:50:11.178Z"
+updated_at: "2026-12-05T09:09:14.426Z"
 author: codex-sol
-comments[3]{created_at,author,text}:
+comments[6]{created_at,author,text}:
   "2026-12-05T08:30:29.407Z",codex-sol,"Scope: shared retry and reconciliation for sync and closeout PR publication, including no-op and early closeout lookup. Keep privacy staging, ownership checks and the push lease intact. Replay actual workflow steps against a bare remote and scripted GitHub CLI."
   "2026-12-05T08:40:52.001Z",codex-sol,The helper reads GitHub CLI HTTP status and Retry-After without printing private API traffic. Reads and mutations share one bounded retry implementation. A lost write is reconciled at the expected head before resend; the final lookup also matches the PR number. Scope and lease checks remain in the workflows.
   "2026-12-05T08:50:08.821Z",codex-sol,"Validation: 38 new replay and structural tests, 8 named sync tests and 11 named closeout tests passed through linked PM commands. Reverting only both workflow implementations to origin/main failed all 38 new cases. On the fixed workflows an injected bare gh pr list in sync and an injected gh api graphql in closeout each failed the structural guard independently. Both workflow files were restored byte-for-byte, and all 38 tests passed again. Typecheck, test compilation, lint, docstrings, duplication, YAML and Bash syntax, production audit and release attestation passed. The local object-store privacy scan reported seven pre-existing identity findings across four objects unreachable from any ref. Existing follow-up: pm-github-local-identity-followup. All-source coverage is left to exact-head CI under the focused local test budget."
+  "2026-12-05T08:57:06.087Z",codex-sol,"Exact-head review follow-up: authenticate the pinned helper immediately before sourcing it, reconcile last-attempt ambiguous writes when a safe read fits, and verify closed/disarmed state by PR number across base changes. Preserve independent cleanup for earlier transient failure without repeating definitive refusals or over-budget rate limits."
+  "2026-12-05T09:09:11.451Z",codex-sol,"Review and CI follow-up: Sourcery threads 4810139189, 4810139198, 4810139204, 4810139211, 4810139218, 4810139224, 4810139246, 4810139252 and 4810139256 are covered by just-in-time digest verification, independent transient cleanup, final-write reconciliation, exact PR identity readback and stricter fixtures. Known transport errors now retry, but HTTP 408 remains an HTTP 4xx refusal under the issue contract (4810139233). Numeric create receipts were already accepted (4810139222). The inventory cap still fails closed rather than trusting a truncated list (4810139240). No review comments were posted."
+  "2026-12-05T09:09:12.532Z",codex-sol,"CI on the first revision caught stale workflow inventory anchors and unresolved executable expansions in the tracked release attestation scan. The latest workflow placement preserves the inventory anchors and the helper uses literal timeout and callback commands. Both repository checks now pass. Linked tests passed 50/50 replay and structural, 8/8 sync and 11/11 closeout. The origin/main workflow revert failed all 50 new tests, both direct bypass injections failed the structural test, and the 50-case suite passed again after restoration with the attestation-safe helper."
 files[10]{path,scope}:
   .github/scripts/pr-publication.sh,project
   .github/workflows/pm-github-closeout.yml,project
@@ -27,6 +30,7 @@ tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^PR retry (replay|structural):' test/pr-publication-retry.test.ts",project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
   PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^(the caller default branch guard is first|the caller default branch drives checkout|workflow credentials stay out|the workflow never edits a fork PR|a no-change run|a no-op import skips a failing caller check|No-diff sync reports)' test/import-gate.test.ts test/import-conflict-report.test.ts,project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
   "PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^(sync and closeout commit only|schedule without repository payload|a no-op closeout skips a failing caller check|PR-write and dispatch restrictions|earlier armed auto-merge is disabled|an explicit lease refuses|previous auto-merge is revoked on workflow exit: (guard|no-op|disable-denied)$|closeout diagnoses PR refusal causes|closeout body budget retains the fixed size diagnostic)' test/closeout-workflow.test.ts test/closeout-body-budget.test.ts",project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
-docs[1]{path,scope}:
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
   docs/pr-publication-recovery.md,project
 body: ""
