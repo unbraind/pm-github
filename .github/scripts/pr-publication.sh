@@ -10,19 +10,23 @@ pr_failure_class() {
       count++
       classes[count]=result; fields[count]=field; patterns[count]=pattern
     }
-    function diagnostic(line, normalized) {
+    function diagnostic(line, normalized, status_line) {
       normalized=tolower(line)
-      while (sub(/^[[:space:]]*(gh|[[:alnum:] _-]+ failed):[[:space:]]*/, "", normalized)) {}
+      while (sub(/^[[:space:]]*(gh|[^:]+ failed):[[:space:]]*/, "", normalized)) {}
+      # Read status at the outer boundary before reducing to a GraphQL message.
+      # Keep HTTP 403 authoritative even when its payload mentions an internal error.
+      status_line=normalized
+      sub(/^[[:space:]]+/, "", status_line)
+      sub(/^graphql:[[:space:]]*/, "", status_line)
+      sub(/^unexpected http /, "http ", status_line)
+      if (status_line ~ /^http [1-5][0-9][0-9]([^0-9]|$)/) {
+        diagnostic_http=substr(status_line, 6, 3)
+      } else if (match(status_line, / \(http [1-5][0-9][0-9]\)[[:space:]]*$/)) {
+        diagnostic_http=substr(status_line, RSTART + 7, 3)
+      }
       if (match(normalized, /(^|[[:space:]:])graphql:[[:space:]]*/)) {
         normalized=substr(normalized, RSTART + RLENGTH)
         graph=graph normalized "\n"
-      }
-      sub(/^[[:space:]]+/, "", normalized)
-      sub(/^unexpected http /, "http ", normalized)
-      if (normalized ~ /^http [1-5][0-9][0-9]([^0-9]|$)/) {
-        diagnostic_http=substr(normalized, 6, 3)
-      } else if (match(normalized, / \(http [1-5][0-9][0-9]\)[[:space:]]*$/)) {
-        diagnostic_http=substr(normalized, RSTART + 7, 3)
       }
       message=message normalized "\n"
     }

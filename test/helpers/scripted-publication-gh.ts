@@ -128,6 +128,10 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
       if (first && scenario === "create-502") fail(502, "GraphQL: bad gateway");
       if (scenario.startsWith("create-last-") && count("create") < 4) fail(504, "GraphQL: timeout");
       if (scenario === "permission-with-rate") fail(403, "Resource not accessible by integration; rate limit exceeded", 7);
+      if (scenario === "mixed-http-refusal") {
+        process.stderr.write("pull request create failed: HTTP 403: GraphQL: Internal server error\n");
+        process.exit(1);
+      }
       if (scenario === "forbidden") fail(403, "Forbidden (the operation did not time out)");
       if (scenario === "invalid") fail(422, "Unprocessable Entity: secondary rate limit");
       assert.ok(remote(), "must push before PR mutation");
