@@ -1,6 +1,6 @@
 # PM SDK 2026.12.5 upgrade evidence
 
-The base is `88b2987`. The development SDK moves from 2026.11.22 to 2026.12.5. The other members of the Dependabot toolchain group, pm-changelog and pm-ops, move to 2026.12.4. The published peer and manifest minimum is 2026.10.23.
+The base is `88b2987`. The development SDK moves from 2026.11.22 to 2026.12.5. The changelog generator moves to 2026.12.4. The release auditor stays at 2026.11.22. The published peer and manifest minimum is 2026.10.23.
 
 ## Failure inventory
 
@@ -26,6 +26,10 @@ The two cancelled cases in `closeout-revision.test.ts` exercised interleaved acc
 - **Tracker addressing.** The importer's complete list read supplied the tracker directory as both `pmRoot` and `cwd`. An active SDK extension scope now refuses a different working directory with `invalid_argument_value` and reason `nested_cwd_unavailable`. The SDK-only comparison reproduced the premature refusal on cancellation, relationship registration and annotation counts with both companion pins at their base versions. Import, refresh preview and blocker reads now share the complete-list adapter in `workspace.ts`, which addresses the target with `pmRoot`. Blocker comments use the same path-only addressing. The policy, compensation, ownership and count assertions still exercise their original outcomes. [SDK scope migration](https://github.com/unbraind/pm-cli/blob/main/.agents/pm/issues/pm-zi34i1.toon)
 - **Revision-bound closeout.** The SDK-only comparison also reproduced a stale retag decision. Closeout now uses the active-host client in the scope that owns the write guard, passing the selected document hash as `expectHash`. The locked guard checks ownership and document and history revisions for the direct close and automatic dependent updates. It supports the declared floor and catches a change restored to the same document. The second direct conflict yields typed evidence after one fresh selection. The history-barrier fixture dispatches the peer write through its own active host. [SDK expected revisions](https://github.com/unbraind/pm-cli/issues/1576) · [Closeout migration](https://github.com/unbraind/pm-github/pull/318)
 - **Changelog policy.** Legacy placement fixtures exercise the real 2026.11.20 generator independently of the development pin. The published-release cases also run 2026.11.27 and 2026.12.4 and check the exact historical contents. [Caller policy change](https://github.com/unbraind/pm-github/pull/340)
+
+The complete Node 22 candidate run also exercised Projects Status sync/import, an atomic reservation race, the canonical changelog drift check and release attestation. Seventeen peer-write fixtures passed a different working directory into an active SDK host. Their shared tracker setup now uses the working directory for initialization and selects the tracker by root for nested writes. The drift fixture edits a generated pending entry so its assertion measures content the writer owns. [Candidate CI](https://github.com/unbraind/pm-github/actions/runs/47519641914)
+
+With pm-ops 2026.12.4, the release auditor refused the existing main-only release contract. Its new caller policy requires an optional publication-commit input and a tag-compatible publication gate. The SDK and patched dependency tree work with pm-ops 2026.11.22, whose attestation gate verified the pinned release delegation. The publisher migration is tracked separately. [Release caller item](../.agents/pm/tasks/pm-github-release-caller-rollout.toon)
 
 ## Installed dependencies and audit
 

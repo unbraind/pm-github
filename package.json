@@ -62,7 +62,7 @@
     "eslint": "10.16.0",
     "jscpd": "5.4.3",
     "pm-changelog": "2026.12.4",
-    "pm-ops": "2026.12.4",
+    "pm-ops": "2026.11.22",
     "typescript": "7.0.2"
   },
   "keywords": [

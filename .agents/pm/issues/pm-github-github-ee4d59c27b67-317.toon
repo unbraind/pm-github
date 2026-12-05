@@ -6,10 +6,10 @@ status: open
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#317","github_author:unbraind"
 created_at: "2026-11-30T17:03:41Z"
-updated_at: "2026-12-05T12:23:43.067Z"
+updated_at: "2026-12-05T12:58:33.418Z"
 author: pm-github
 acceptance_criteria: "The named importer and closeout cases pass on the development SDK, the packed consumer passes at the declared SDK floor, and the clean development dependency audit reports zero tar, glob and minimatch findings."
-comments[10]{created_at,author,text}:
+comments[12]{created_at,author,text}:
   "2026-12-05T11:48:27.173Z",codex-sol,"Recovered the existing imported issue and history from #318. Investigating the Node 22 assertions and all coverage shard failures in #313 run 47295709322, including caller changelog placement, revision-bound closeout, policy hooks, relation definitions and import receipts. Keep the published SDK floor if the packed consumer passes."
   "2026-12-05T11:51:13.958Z",codex-sol,"Changing only the installed SDK from 2026.11.22 to 2026.12.5 reproduced stale retag selection and invalid_argument_value (reason nested_cwd_unavailable) in cancellation, workspace relationships and annotation counts. Both companion toolchain packages remained at the base pins. The SDK scope migration is documented in upstream item pm-zi34i1. Reusing the closeout dispatch and packed checks from #318 with the newer main-branch handling for independent dependent closes."
   "2026-12-05T11:55:32.411Z",codex-sol,"Clean npm installs: tar 7.5.23 to SDK-owned 8.0.4 only, glob 13.0.6 to 14.0.6 under test-exclude, minimatch 11.0.4 to 11.0.10. Full dev audit fell from five vulnerable packages to one (cross-spawn, separate PR #330); zero tar, glob or minimatch findings. Production audit zero. Full before and after command output and all CI failure classes are in docs/toolchain-1205-validation.md."
@@ -20,7 +20,9 @@ comments[10]{created_at,author,text}:
   "2026-12-05T12:12:39.591Z",codex-sol,All 16 importer cases identified in #317 passed on Node 22.23.4 against SDK 2026.12.5 (15 in the grouped filter and the renamed plain-create/finalization guard case separately). Current main already asserts typed post-commit annotation refusals in all four atomic/gate combinations. No assertion was relaxed.
   "2026-12-05T12:20:47.978Z",codex-sol,The named-file run exposed a same-PR refusal receipt lost when native expectHash rejected an independently selected dependent before its ownership hook. Fresh selection now retains the original automatic-unblock evidence only when the PR and ownership refusal still match. Corrected ownership and independent deliveries continue through fresh selection.
   "2026-12-05T12:23:31.673Z",codex-sol,"Node 22.23.4 quick depth, ten named files: initial linked run 603/606, one same-PR refusal assertion and two history fixture cancellations. All three passed in the six-case follow-up including corrected and foreign owners. Packed npm and Bun on SDK 2026.10.23 and 2026.12.5 passed JSON and TOON. The separate linked minimum-SDK consumer passed against the declared 2026.10.23 floor. A clean rerun of both linked commands is underway. Typecheck, build, test build, lint, docstrings, duplication, identity inventory, production audit and tracker history checks passed. No upstream defect identified."
-files[9]{path,scope}:
+  "2026-12-05T12:55:04.966Z",codex-sol,"Candidate CI identified 19 more failures outside the earlier ten-file inventory. Investigating the shared Projects Status adapter, atomic import reservation, canonical changelog placement and publish-attestation gate. First complete local linked rerun passed 607/607, and the linked floor consumer passed."
+  "2026-12-05T12:58:02.280Z",codex-sol,"The complete Node 22 candidate run added 17 peer-fixture failures (16 Projects Status and one atomic import), a generated-section drift check, and a release-attestation check. Nested fixtures now select their isolated tracker by pmRoot, and changelog drift targets the generated pending entry. The newer pm-ops validator requires a publisher-policy migration tracked in pm-github-release-caller-rollout; retaining the compatible 2026.11.22 pin with SDK 2026.12.5 passes release attestation. Clean install tree and audit reconfirm tar 8.0.4 only, glob 14.0.6, minimatch 11.0.10, zero targeted findings, one unrelated critical cross-spawn and zero production findings."
+files[12]{path,scope}:
   closeout.ts,project
   index.ts,project
   package-lock.json,project
@@ -29,6 +31,9 @@ files[9]{path,scope}:
   test/changelog-placement.test.ts,project
   test/closeout-revision.test.ts,project
   test/closeout.test.ts,project
+  test/generate-changelog.test.ts,project
+  test/linked-import-regression.test.ts,project
+  test/project-status-guard.test.ts,project
   workspace.ts,project
 tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   env PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 PM_TEST_DEPTH=quick node --test --test-concurrency=3 test/coverage-remainder.test.ts test/reference-import-identity.test.ts test/repeat-import-noop.test.ts test/round-seven.test.ts test/round-seventeen.test.ts test/ownership-consistency.test.ts test/changelog-placement.test.ts test/closeout-revision.test.ts test/closeout.test.ts test/closeout-workflow.test.ts,project,codex-sol,"2026-12-05T11:51:31.642Z",local_mutation,fix/sdk-2026-12-05
