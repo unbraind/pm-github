@@ -1,6 +1,6 @@
 /** Resolve tracker identity and schema through the same public SDK boundary as host commands. */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getActiveExtensionRegistrations, isTerminalStatus, normalizeStatusInput, readSettings, resolveItemTypeRegistry, resolvePmRoot, resolveRuntimeStatusRegistry, SETTINGS_DEFAULTS, type RuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
+import { certifyCompleteListResult, listAllComplete, getActiveExtensionRegistrations, isTerminalStatus, normalizeStatusInput, readSettings, resolveItemTypeRegistry, resolvePmRoot, resolveRuntimeStatusRegistry, SETTINGS_DEFAULTS, type RuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
 
 /** Built-in contracts preserve pure planner compatibility when no workspace is supplied. */
 const defaultStatuses = resolveRuntimeStatusRegistry(SETTINGS_DEFAULTS.schema);
@@ -11,6 +11,11 @@ export async function readGithubWorkspace(pmPath: string) {
   const settings = await readSettings(pmRoot);
   return { pmRoot, settings, types: resolveItemTypeRegistry(settings, getActiveExtensionRegistrations()),
     statuses: resolveRuntimeStatusRegistry(settings.schema) };
+}
+
+/** Address the tracker without changing the enclosing SDK host's working directory. */
+export async function readGithubItemCorpus(pmRoot: string) {
+  return certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot, noExtensions: true }));
 }
 
 /** Typed tracker selector of the current host invocation; blank or absent means an implicit selection. */

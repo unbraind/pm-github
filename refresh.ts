@@ -1,7 +1,7 @@
 import { applyLocalIssueReferences, canLinkImportReferences, localIssueReferenceReceipt, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, githubOwnedIdentityKeys, GithubImportOwnershipError, ownershipStateOf } from "./import-ownership.ts";
 import { normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
-import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
+import { readGithubItemCorpus, readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { importTagValues } from "./import-tags.ts";
 /** Refresh an explicit local GitHub mirror through the importer's existing mapping and transaction. */
@@ -9,7 +9,7 @@ import { mkdtemp, cp, rm, chmod, readdir, lstat, readFile, writeFile, copyFile, 
 import { AsyncResource } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, isAbsolute, sep, dirname } from "node:path";
-import { listAllComplete, certifyCompleteListResult, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, type PmCliError } from "@unbrained/pm-cli/sdk";
+import { getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks, runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr, resolvePmRoot, type PmCliError } from "@unbrained/pm-cli/sdk";
 import {
   CommandError, EXIT_CODE, applyGithubImportReferences, decodeCompletePmItems, githubGraphQLResponse, importGithubAtomic, previewGithubTransaction, classifyImportError, throwImportError,
   listUnfinishedGithubImports, listRetainedGithubImportPlans, parseImportOptions, planImportReferences, prepareGithubImport, readGithubImportPlan, withImportReferences,
@@ -248,7 +248,7 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
 async function readRefreshState(pmRoot: string) {
   return withIsolatedGithubTracker(pmRoot, async root => {
     const workspace = await readGithubWorkspace(root);
-    const items = decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })));
+    const items = decodeCompletePmItems(await readGithubItemCorpus(root));
     return { items, workspace };
   });
 }

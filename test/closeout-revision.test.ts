@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { create, get, update, close, comments, docs, deleteItem, mutateItem, readSettings, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionServices, runWithReproducibleProcessEnvironment, PmCliError } from "@unbrained/pm-cli/sdk";
+import { PmClient, create, get, update, close, comments, docs, deleteItem, mutateItem, readSettings, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionServices, runWithReproducibleProcessEnvironment, PmCliError } from "@unbrained/pm-cli/sdk";
 import { checkCloseoutHead, runCloseout, compactCloseoutReport, type CloseoutApi, type CloseoutObserver } from "../closeout.ts";
 
 const repo = "fixture/project";
@@ -14,7 +14,7 @@ const boundaries = ["snapshot", ...[1, 2].flatMap(n => ["pull", "protection", "r
 const edits = ["retag", "criteria", "second_claim", "peer_close", "comment", "links"] as const;
 
 /** Initialize one non-git tracker and inject edits at an observed real operation boundary. */
-async function interleave(boundary: string, edit: typeof edits[number] | "withdrawn", twice = false, extraItems = false) {
+async function interleave(boundary: string, edit: typeof edits[number] | "withdrawn" | "aba", twice = false, extraItems = false) {
   const root = mkdtempSync(join(tmpdir(), "closeout-revision-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -24,7 +24,11 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
     assert.equal(initialized.status, 0, initialized.stderr);
     assert.equal(existsSync(join(root, ".git")), false);
     const item = (await create({ title: "Revision-bound delivery", type: "Issue", author: "fixture", acceptanceCriteria: "Original criteria" }, sdk)).item;
-    await update(item.id, { status: "in_progress", tags: `delivery-pr:${prUrl(1)}` }, sdk);
+    const clock = { PM_CLOCK: "2090-01-01T00:00:00Z", PM_SEED: "revision-aba" };
+    const setCriteria = (value: string) => runWithReproducibleProcessEnvironment(clock, () => update(item.id, { acceptanceCriteria: value }, sdk));
+    const selectFirst = () => update(item.id, { status: "in_progress", tags: `delivery-pr:${prUrl(1)}` }, sdk);
+    if (edit === "aba") await runWithReproducibleProcessEnvironment(clock, selectFirst);
+    else await selectFirst();
     const others: string[] = [];
     if (extraItems) for (let n = 0; n < 2; n++) {
       const extra = (await create({ title: `Independent item ${n}`, type: "Issue", author: "fixture" }, sdk)).item;
@@ -34,10 +38,17 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
     let independentClosed = false;
     let injected = 0;
     let lockedRefusals = 0;
+    let lockedVisits = 0;
     let fetches = 0;
     /** A genuine peer operation; lock contention must refuse it before any persistence. */
     const peer = async () => {
-      if (edit === "peer_close") await close(item.id, "Peer closure", { author: "peer", resolution: "Peer", expectedResult: "Peer", actualResult: "Peer" }, sdk);
+      if (edit === "aba") {
+        const client = new PmClient(sdk);
+        const original = await client.readItemRevision(item.id);
+        await setCriteria("Temporary peer criteria");
+        await setCriteria("Original criteria");
+        assert.deepEqual(await client.readItemRevision(item.id), original);
+      } else if (edit === "peer_close") await close(item.id, "Peer closure", { author: "peer", resolution: "Peer", expectedResult: "Peer", actualResult: "Peer" }, sdk);
       else if (edit === "comment") await comments(item.id, { add: "Peer annotation", author: "peer" }, sdk);
       else if (edit === "links") await docs(item.id, { add: ["README.md"], author: "peer" }, sdk);
       else await update(item.id, edit === "retag" ? { tags: `delivery-pr:${prUrl(2)}` }
@@ -46,6 +57,7 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
         : { acceptanceCriteria: `Peer criteria ${injected}` }, sdk);
     };
     const observe = async (point: string) => {
+      if (point === "locked") lockedVisits++;
       if (point === "locked" && extraItems && !independentClosed) {
         independentClosed = true;
         await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
@@ -105,7 +117,13 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
       assert.equal(report.closed, 0);
       assert.equal(final.status, "in_progress");
       assert.ok(report.plan.every(row => row.action === "needs_review"));
-      if (twice) assert.match(report.plan[0]!.reason, /changed again/);
+      if (twice) {
+        if (edit === "criteria") assert.equal(lockedVisits, 0, "native expectHash refuses both edits before the mutation hook");
+        assert.match(report.plan[0]!.reason, /changed again/);
+        for (const projection of [report, compactCloseoutReport(report)]) {
+          assert.ok(projection.plan.every(row => row.missing_evidence?.some(gap => gap.code === "item_revision_conflict")));
+        }
+      }
     } else assert.equal(report.closed, extraItems ? 2 : 1);
     if (report.closed) {
       const chosen = (JSON.parse(final.close_reason!) as { pr: number }).pr;
@@ -131,6 +149,10 @@ test("revision-bound closeout holds when direct delivery evidence disappears on 
   await interleave("before_close", "withdrawn");
 });
 
+test("revision-bound closeout holds same-hash ABA edits across both attempts", async () => {
+  await interleave("before_close", "aba", true);
+});
+
 test("revision-bound closeout retries only its item and isolates its guard from other writes", async () => {
   await interleave("1:pull", "retag", false, true);
 });
@@ -150,17 +172,21 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
+async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
     const initialized = spawnSync(join(import.meta.dirname, "../node_modules/.bin/pm"), ["--pm-path", root, "init", "fixture"], { cwd: root, encoding: "utf8" });
     assert.equal(initialized.status, 0, initialized.stderr);
     const blocker = (await create({ title: "Blocker delivery", type: "Issue", author: "fixture" }, sdk)).item.id;
-    const dependent = (await create({ title: "Dependent delivery", type: "Issue", author: "fixture" }, sdk)).item.id;
+    const dependent = "fixture-dependent";
+    const addDependent = async () => {
+      await create({ id: dependent, title: "Dependent delivery", type: "Issue", author: "fixture" }, sdk);
+      await update(dependent, { status: "blocked", blockedBy: blocker }, sdk);
+    };
     const other = (await create({ title: "Peer prerequisite", type: "Issue", author: "fixture" }, sdk)).item.id;
     await update(blocker, { status: "in_progress" }, sdk);
-    await update(dependent, { status: "blocked", blockedBy: blocker }, sdk);
+    if (mode !== "new_dependent") await addDependent();
     /** Apply a real peer ownership edit without changing the dependent’s blocker. */
     const setOwner = async (repo: string) => mutateItem({
       pmRoot: root, id: dependent, settings: await readSettings(root), author: "fixture", op: "update",
@@ -171,7 +197,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
     });
     if (mode === "foreign") await setOwner("other/project");
     const files = [getItemPath(root, "Issue", dependent), getHistoryPath(root, dependent)];
-    let before = files.map(file => readFileSync(file, "utf8"));
+    let before = mode === "new_dependent" ? [] : files.map(file => readFileSync(file, "utf8"));
     const ownerCorrected = mode === "owner_corrected";
     const directAfterRefusal = ownerCorrected || mode === "owner_still_foreign";
     const separatePr = mode === "retry_separate_pr";
@@ -201,6 +227,10 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       }
       if (point === "before_close") {
         attempts++;
+        if (mode === "new_dependent" && attempts === 1) {
+          await addDependent();
+          before = files.map(file => readFileSync(file, "utf8"));
+        }
         if (attempts === 2 && ownerCorrected) {
           const prior = (await get(dependent, {}, sdk)).item;
           assert.equal(prior.status, "blocked");
@@ -215,7 +245,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       }
       if (point !== "locked") return;
       locks++;
-      if ((mode === "changed" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && locks === 2) {
+      if ((mode === "changed" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && attempts === 2 && locks === 1) {
         await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, { blockedBy: other }, sdk));
       }
     });
@@ -229,6 +259,11 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       const audit = readFileSync(files[1]!, "utf8").trim().split("\n").map(line => JSON.parse(line) as { op: string; author: string });
       assert.equal(audit.filter(event => event.op === "close" && event.author === "pm-github").length, 1);
     }
+    if (mode === "new_dependent") {
+      assert.equal(item.blocked_by, blocker);
+      assert.equal(report.plan.find(row => row.item === dependent)?.action, "needs_review");
+      assert.deepEqual(files.map(file => readFileSync(file, "utf8")), before);
+    }
     if (mode === "owner_still_foreign") {
       const decisions = compactCloseoutReport(report).plan.filter(row => row.item === dependent);
       assert.deepEqual(decisions.map(row => [row.action, row.pr, row.code]), [["refuse", 3, "github_import_owner_conflict"]]);
@@ -240,7 +275,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
       assert.equal(held.action, "needs_review");
       assert.match(held.reason, mode === "changed" ? /no delivery evidence/ : /automatic unblock held/);
       assert.equal(held.candidates, undefined);
-      assert.deepEqual(held.missing_evidence, [{ pr: 1, code: "needs_review", reason: held.reason }]);
+      assert.deepEqual(held.missing_evidence, [{ pr: 1, code: mode === "retry_changed" ? "item_revision_conflict" : "needs_review", reason: held.reason }]);
     }
     if (mode === "foreign" || mode === "foreign_race" || revisionThenForeign) {
       const triggerPr = revisionThenForeign ? 2 : 1;
@@ -278,7 +313,7 @@ async function dependentScenario(mode: "stable" | "changed" | "retry_changed" | 
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "new_dependent", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 
@@ -307,7 +342,7 @@ test("closeout binds acceptance history to the same authoritative document revis
         return { handled: false };
       } }] });
       await runWithReproducibleProcessEnvironment({ PM_CLOCK: "2026-10-20T00:00:00Z", PM_SEED: "peer-history" }, () =>
-        update(id, { acceptanceCriteria: "Peer criteria after the merge" }, sdk));
+        PmClient.forActiveExtensionHost(sdk).update(id, { acceptanceCriteria: "Peer criteria after the merge" }));
     });
     await written;
     assert.equal((await get(id, {}, sdk)).item.acceptance_criteria, "Peer criteria after the merge");

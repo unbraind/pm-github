@@ -2,7 +2,7 @@ import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueRefe
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
-import { canonicalGithubStatus, githubInvocationPath, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, repairScopeArgs, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
+import { canonicalGithubStatus, githubInvocationPath, githubStatusIsTerminal, githubStatusKind, readGithubItemCorpus, readGithubWorkspace, repairScopeArgs, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { uniqueGithubLabelNames } from "./label-names.ts";
 import { githubLabelsToTags, importTagArguments, importTagOptions, importTagValues, nativeTagAdditions } from "./import-tags.ts";
@@ -4949,7 +4949,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   /** Read the complete raw corpus in-process, retaining all provider metadata and bodies. */
   const readImportItems = async (): Promise<PmItem[]> => {
     if (dependencies.readItems) return dependencies.readItems(pmRoot);
-    const corpus = certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true }));
+    const corpus = await readGithubItemCorpus(pmRoot);
     return decodeCompletePmItems(corpus);
   };
   const existingItems = await readImportItems();
@@ -6510,7 +6510,7 @@ export function decodeBlockerPmItems(parsed: unknown): BlockerPmItem[] {
  * @throws On unreadable, incomplete, omitted, or invalid tracker data.
  */
 export async function readBlockerPmItems(pmRoot: string): Promise<BlockerPmItem[]> {
-  const result = certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true }));
+  const result = await readGithubItemCorpus(pmRoot);
   return decodeBlockerPmItems(result);
 }
 
@@ -6885,7 +6885,7 @@ export async function appendBlockerComments(
       const text = pending.map(buildBlockerClearedComment).join("\n\n");
       if (dryRun) { added++; continue; }
       try {
-        await pmCommentsFn(entry.itemId, { add: text, author: "pm-github" }, { pmRoot, cwd: pmRoot });
+        await pmCommentsFn(entry.itemId, { add: text, author: "pm-github" }, { pmRoot });
         added++;
       } catch (err: unknown) {
         console.error(`${entry.itemId}: blocker comment failed — ${errorMessage(err)}`);
