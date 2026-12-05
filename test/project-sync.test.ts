@@ -445,25 +445,31 @@ test("empty project sync previews report nothing to push or pull", async t => {
   });
 });
 
-test("project sync reports a lost local item after a successful remote attachment", async t => {
-  const root = tracker(t);
-  const id = create(root, "Concurrent deletion");
-  await withMockGithub(board([], (_req, res, body) => {
-    const call = JSON.parse(body) as GraphqlCall;
-    if (call.query.includes("addProjectV2DraftIssue")) {
-      pm(root, ["delete", id, "--message", "Fixture concurrent deletion"]);
-      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "remote-created" } } } });
-    } else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "remote-created" } } } });
-  }, true, ["remote-created"]), async () => {
-    const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
-    const receipt = result.result as { pushed: number; pushFailed: number; refusals: Array<{ outcome: string; priorWrite: string }> };
-    assert.deepEqual([receipt.pushed, receipt.pushFailed], [0, 1]);
-    assert.equal(receipt.refusals[0]!.outcome, "conflict_newer_native_edit");
-    assert.equal(receipt.refusals[0]!.priorWrite, "board_item_added");
-    assert.match(stderr.join("\n"), /linked but tag write failed/);
+for (const statusField of [true, false]) {
+  test(`project sync reports a lost local item after attachment (${statusField ? "with" : "without"} board Status)`, async t => {
+    const root = tracker(t);
+    const id = create(root, "Concurrent deletion");
+    await withMockGithub(board([], (_req, res, body) => {
+      const call = JSON.parse(body) as GraphqlCall;
+      if (call.query.includes("addProjectV2DraftIssue")) {
+        pm(root, ["delete", id, "--message", "Fixture concurrent deletion"]);
+        jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "remote-created" } } } });
+      } else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "remote-created" } } } });
+    }, statusField, ["remote-created"]), async () => {
+      const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
+      const receipt = result.result as { pushed: number; pushFailed: number; refusals?: Array<{ outcome: string; priorWrite: string }> };
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], statusField ? [0, 1] : [1, 0]);
+      if (statusField) {
+        assert.equal(receipt.refusals?.[0]?.outcome, "conflict_newer_native_edit");
+        assert.equal(receipt.refusals?.[0]?.priorWrite, "board_item_added");
+      } else {
+        assert.equal(receipt.refusals, undefined);
+      }
+      assert.match(stderr.join("\n"), /linked but tag write failed/);
+    });
+    assert.deepEqual(items(root), []);
   });
-  assert.deepEqual(items(root), []);
-});
+}
 
 test("project sync validates the token and reference before contacting GitHub", async t => {
   const root = tracker(t);

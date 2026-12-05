@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import fs, { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
-  create, deleteItem, get, getHistoryPath, init, PmClient, runWithActiveExtensions, setActiveExtensionHooks, update,
+  create, deleteItem, EXIT_CODE, get, getHistoryPath, getItemPath, init, mutateItem, PmCliError, PmClient, readSettings,
+  runWithActiveExtensions, setActiveExtensionHooks, update,
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPushEntry, captureProjectHistory, projectStatusEditedSince } from "../index.ts";
@@ -229,7 +231,7 @@ test("Projects import reports content committed before a native Status conflict 
 
 test("Projects push refreshes each write group and sends an ambiguous field write once", async t => {
   const sdk = await tracker(t);
-  const cases = ["unchanged", "changed", "deleted", "rename-target", "retryable-error", "missing-receipt", "native-source-changed", "board-changed-during-apply"];
+  const cases = ["unchanged", "changed", "deleted", "rename-target", "retryable-error", "missing-receipt", "partial-errors", "native-source-changed", "board-changed-during-apply"];
   const initial = cases.map(id => card(id, done));
   const live = initial.filter(row => row.id !== "deleted").map(row => row.id === "changed"
     ? { ...card("changed", progress), updatedAt: undefined }
@@ -261,7 +263,10 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
       writes.push(variables.i);
       if (variables.i === "retryable-error") jsonResponse(res, 503, { errors: [{ message: "Uncertain write" }] });
       else if (variables.i === "missing-receipt") jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: null } });
-      else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: variables.i } } } });
+      else jsonResponse(res, 200, {
+        data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: variables.i } } },
+        ...(variables.i === "partial-errors" ? { errors: [{ message: "Mutation could not be confirmed" }] } : {}),
+      });
     } else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
       ? { user: { projectV2: project } } : { node: { items: { nodes: initial } } } });
   }, async server => {
@@ -270,13 +275,13 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
       command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot, global: { json: true },
     }));
     const receipt = result.result as { pushed: number; pushFailed: number; refusals: Array<{ outcome: string; itemId: string }> };
-    assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 7]);
+    assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 8]);
     assert.ok(editedCard);
     assert.deepEqual(new Map(receipt.refusals.map(row => [row.itemId, row.outcome])), new Map([
       ["changed", conflict], ["deleted", conflict], ["rename-target", invalidOption], ["native-source-changed", conflict],
       [editedCard, conflict],
     ]));
-    assert.deepEqual(writes.sort(), ["missing-receipt", "retryable-error", ...validCards.filter(id => id !== editedCard)].sort());
+    assert.deepEqual(writes.sort(), ["missing-receipt", "retryable-error", "partial-errors", ...validCards.filter(id => id !== editedCard)].sort());
     const queries = server.requests.map(request => JSON.parse(request.body)).filter(call => call.query.includes("nodes(ids:"));
     assert.ok(queries.every(call => call.variables.ids.length === 1));
     assert.deepEqual(queries.flatMap(call => call.variables.ids).sort(), [...cases].sort());
@@ -345,30 +350,36 @@ test("Projects pull fails closed when the batch re-read cannot verify the board"
   assert.equal((await get(local.id, {}, sdk)).item.status, "open");
 });
 
-test("Projects import sends no Status for a conflict-free content-only update", async t => {
-  const sdk = await tracker(t);
-  const local = (await create({ title: "Original", type: "Task", status: "in_progress", tags: projectItemTag(ref, "linked") }, sdk)).item;
-  const nodes = [card("linked", progress, "New title")];
-  const nativeUpdate = PmClient.prototype.update;
-  const mutations: Parameters<PmClient["update"]>[] = [];
-  t.mock.method(PmClient.prototype, "update", async function (this: PmClient, ...args: Parameters<PmClient["update"]>) {
-    mutations.push(args);
-    return nativeUpdate.apply(this, args);
+for (const mapped of [true, false]) {
+  test(`Projects import sends no Status for a conflict-free content-only update (${mapped ? "mapped" : "unmapped"} board Status)`, async t => {
+    const sdk = await tracker(t);
+    const local = (await create({ title: "Original", type: "Task", status: "in_progress", tags: projectItemTag(ref, "linked") }, sdk)).item;
+    const unmapped = { id: "custom", name: "Custom board-only Status" };
+    const board = mapped ? project : { ...project, statusField: { ...project.statusField, options: [unmapped] } };
+    const nodes = [card("linked", mapped ? progress : unmapped, "New title")];
+    const nativeUpdate = PmClient.prototype.update;
+    const mutations: Parameters<PmClient["update"]>[] = [];
+    t.mock.method(PmClient.prototype, "update", async function (this: PmClient, ...args: Parameters<PmClient["update"]>) {
+      mutations.push(args);
+      return nativeUpdate.apply(this, args);
+    });
+    await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+      const { query, variables } = JSON.parse(body);
+      jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, board, nodes)
+        : { data: query.includes("projectV2(number:") ? { user: { projectV2: board } } : { node: { items: { nodes } } } });
+    }, async () => {
+      const ext = await harness;
+      const { result } = await ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
+      assert.equal((result as { updated: number }).updated, 1);
+    }));
+    assert.deepEqual(mutations.map(([id]) => id), [local.id]);
+    assert.ok(mutations[0]![1], "the update must carry the new content");
+    assert.equal(Object.hasOwn(mutations[0]![1]!, "status"), false);
+    const current = (await get(local.id, {}, sdk)).item;
+    assert.equal(current.title, "New title");
+    assert.equal(current.status, "in_progress");
   });
-  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
-    const { query, variables } = JSON.parse(body);
-    jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
-      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
-  }, async () => {
-    const ext = await harness;
-    const { result } = await ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
-    assert.equal((result as { updated: number }).updated, 1);
-  }));
-  assert.deepEqual(mutations.map(([id]) => id), [local.id]);
-  assert.ok(mutations[0]![1], "the update must carry the new content");
-  assert.equal(Object.hasOwn(mutations[0]![1]!, "status"), false);
-  assert.equal((await get(local.id, {}, sdk)).item.title, "New title");
-});
+}
 
 test("Projects import rechecks the board before a close after content was written", async t => {
   const sdk = await tracker(t);
@@ -395,6 +406,51 @@ test("Projects import rechecks the board before a close after content was writte
   assert.equal(current.title, "New title");
   assert.equal(current.status, "open");
 });
+
+for (const deleted of [false, true]) {
+  test(`Projects pull preserves a peer's ${deleted ? "deletion" : "terminal Status"} when recovering a close refusal`, async t => {
+    const sdk = await tracker(t);
+    const local = (await create({ title: "Local", type: "Task", status: "open", tags: projectItemTag(ref, "linked") }, sdk)).item;
+    const nodes = [card("linked", done)];
+    const settings = await readSettings(sdk.pmRoot);
+    const peerCancel = AsyncResource.bind(() => mutateItem({
+      pmRoot: sdk.pmRoot, settings, id: local.id, author: "peer", op: "update",
+      mutate: document => {
+        document.metadata.status = "canceled";
+        document.metadata.close_reason = "Peer canceled the item";
+        return { changedFields: ["status", "close_reason"] };
+      },
+    }));
+    t.mock.method(PmClient.prototype, "close", async (id: string) => {
+      assert.equal(id, local.id);
+      await peerCancel();
+      const terminalRefusal = new PmCliError(`Item ${id} is already terminal; close was refused.`, EXIT_CODE.CONFLICT);
+      // Model removal after the SDK reads terminal Status, before the catch path reads the item.
+      if (deleted) {
+        const document = getItemPath(sdk.pmRoot, local.type, id);
+        renameSync(document, join(sdk.cwd, "removed.toon"));
+      }
+      throw terminalRefusal;
+    });
+    await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+      const { query } = JSON.parse(body);
+      jsonResponse(res, 200, { data: query.includes("projectV2(number:")
+        ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+    }, async () => {
+      const ext = await harness;
+      const { result } = await captureStderr(() => ext.runCommand({
+        command: "github project sync", args: ["acme/5"], pmRoot: sdk.pmRoot, global: { json: true },
+        options: { pull: true, apply: true },
+      }));
+      const receipt = result.result as { pulled: number; pullFailed: number; refusals: Array<{ outcome: string; message: string }> };
+      assert.deepEqual([receipt.pulled, receipt.pullFailed], [0, 1]);
+      assert.equal(receipt.refusals[0]!.outcome, conflict);
+      assert.match(receipt.refusals[0]!.message, deleted ? /missing after planning/ : /Status changed after planning/);
+    }));
+    if (deleted) await assert.rejects(get(local.id, {}, sdk), /not found/);
+    else assert.equal((await get(local.id, {}, sdk)).item.status, "canceled");
+  });
+}
 
 test("Projects push refuses a detached write plan with no Status observation", async t => {
   const sdk = await tracker(t);
