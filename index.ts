@@ -7974,8 +7974,8 @@ interface ProjectHistoryBaseline {
 }
 const PROJECT_MAX_HISTORY_APPEND_BYTES = 16n * 1024n * 1024n;
 
-/** Capture native stream positions before reading the tracker items used by the plan. */
-function captureProjectHistory(pmRoot: string, ids?: string[]): ProjectHistoryBaseline {
+/** Capture native stream positions before reading the tracker items used by the plan. @internal */
+export function captureProjectHistory(pmRoot: string, ids?: string[]): ProjectHistoryBaseline {
   const directory = path.dirname(sdkGetHistoryPath(pmRoot, "item"));
   let names: string[];
   try { names = fs.readdirSync(directory); }
@@ -8007,8 +8007,8 @@ function projectStatusHistoryLine(line: string, ownCreate: boolean): boolean {
   });
 }
 
-/** Read only appends since planning, refusing missing, replaced, truncated or unreadable evidence. */
-function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | undefined, ownCreate: boolean): boolean {
+/** Read only appends since planning, refusing missing, replaced, truncated or unreadable evidence. @internal */
+export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | undefined, ownCreate: boolean): boolean {
   try {
     const fd = fs.openSync(file, "r");
     try {

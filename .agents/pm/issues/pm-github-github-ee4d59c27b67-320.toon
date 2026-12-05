@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-05T02:08:34.250Z"
+updated_at: "2026-12-05T02:17:40.530Z"
 author: pm-github
-comments[16]{created_at,author,text}:
+comments[17]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -25,6 +25,7 @@ comments[16]{created_at,author,text}:
   "2026-12-05T02:07:57.799Z",codex-sol,"The cycle review proof failed all six cycle and stream replacement cases on the first pushed runtime. Both independent title edit controls passed. The focused run passed those six cases with native history verification. Separate test reverts failed the push source Status check, the conflict-free content-only SDK argument check, and the second board check before a separate close. The mixed all-failed path now keeps its typed refusals in the error receipt."
   "2026-12-05T02:08:02.104Z",codex-sol,The separate import close uses a new board observation after a create or content update. The remaining GraphQL batch-to-write interval is tracked in pm-github-project-board-read-window. Native Status and history are checked under the item lock.
   "2026-12-05T02:08:28.625Z",codex-sol,"The focused review command passed 12 tests for native history, push sources, import argument boundaries, separate closes and existing sync selection. The complete named PM run is also being checked. Push source verification uses the complete native SDK snapshot."
+  "2026-12-05T02:17:34.648Z",codex-sol,"The linked PM run passed 100 tests after the review fix. Earlier Node 26 CI flagged the unexercised detached-push refusal. Added a test showing that a detached plan cannot write Status and a history guard test covering positional reads and missing, replaced, truncated and malformed evidence. Both added tests passed locally."
 files[13]{path,scope}:
   import-ownership.ts,project
   index.ts,project

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +8,8 @@ import {
   create, deleteItem, get, getHistoryPath, init, PmClient, runWithActiveExtensions, setActiveExtensionHooks, update,
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension from "../index.ts";
-import { projectItemTag } from "../projects.ts";
+import extension, { applyPushEntry, captureProjectHistory, projectStatusEditedSince } from "../index.ts";
+import { buildProjectPushPlan, projectItemTag } from "../projects.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
 import { projectStatusResponse } from "./helpers/project-status-response.ts";
 
@@ -363,4 +363,82 @@ test("Projects import rechecks the board before a close after content was writte
   const current = (await get(local.id, {}, sdk)).item;
   assert.equal(current.title, "New title");
   assert.equal(current.status, "open");
+});
+
+test("Projects push refuses a detached write plan with no Status observation", async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native", type: "Task", status: "open", tags: projectItemTag(ref, "linked") }, sdk)).item;
+  const cards = [{ id: "linked", statusName: "Done", statusOptionId: "done", content: { typename: "DraftIssue" as const, title: "Board" } }];
+  const entry = buildProjectPushPlan([local], ref, cards, project.statusField).entries[0]!;
+  assert.equal(entry.action, "set-status");
+  await withMockGithub((_req, res) => jsonResponse(res, 400, { errors: [{ message: "Expected no request" }] }), async mock => {
+    const result = await applyPushEntry(structuredClone(entry), { ...project, url: "", ownerType: "organization" },
+      ref, new Map([[local.id, local]]), sdk.pmRoot, "fixture", cards);
+    assert.equal(result.changed, false);
+    assert.match(result.error!, /Missing Projects push Status observation/);
+    assert.equal(mock.requests.length, 0);
+  });
+});
+
+test("Projects history checks bound positional reads and refuse unverifiable evidence", async t => {
+  const root = await mkdtemp(join(tmpdir(), "projects-history-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  assert.equal(captureProjectHistory(root).streams.size, 0);
+  const folder = join(root, "history");
+  fs.mkdirSync(folder);
+  writeFileSync(join(folder, "ignored.txt"), "");
+  const file = getHistoryPath(root, "fixture");
+  const other = getHistoryPath(root, "other");
+  const row = (op: string, patch: unknown) => JSON.stringify({ op, patch }) + "\n";
+  const created = row("create", [{ path: "/metadata/status" }]);
+  const title = row("update", [{ path: "/metadata/title" }]);
+  writeFileSync(file, created);
+  writeFileSync(other, created);
+  const baseline = captureProjectHistory(root, ["fixture"]).streams;
+  assert.deepEqual([...baseline.keys()], ["fixture"]);
+  const stat = fs.statSync;
+  const racedStat = t.mock.method(fs, "statSync", (path: Parameters<typeof stat>[0], options: Parameters<typeof stat>[1]) => {
+    return path === other ? undefined : Reflect.apply(stat, fs, [path, options]);
+  });
+  assert.equal(captureProjectHistory(root).streams.has("other"), false);
+  racedStat.mock.restore();
+  const denied = t.mock.method(fs, "readdirSync", () => { throw Object.assign(new Error("Cannot list history"), { code: "EACCES" }); });
+  assert.throws(() => captureProjectHistory(root), /Cannot list history/);
+  denied.mock.restore();
+
+  const planned = baseline.get("fixture");
+  assert.ok(planned);
+  assert.equal(projectStatusEditedSince(file, planned, false), false);
+  assert.equal(projectStatusEditedSince(file, undefined, true), false);
+  fs.utimesSync(file, new Date(0), new Date(0));
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+
+  writeFileSync(other, title);
+  assert.equal(projectStatusEditedSince(other, undefined, true), true);
+
+  for (const patch of [
+    [{ path: "" }], [{ path: "/metadata" }], [{ path: "/metadata/status/child" }], [null], "invalid patch",
+  ]) {
+    fs.truncateSync(file, created.length);
+    fs.appendFileSync(file, row("update", patch));
+    assert.equal(projectStatusEditedSince(file, planned, false), true);
+  }
+  writeFileSync(file, created + "null\n");
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  writeFileSync(file, created + "{\n");
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  writeFileSync(file, created + title);
+  assert.equal(projectStatusEditedSince(file, planned, false), false);
+  const read = t.mock.method(fs, "readSync", () => 0);
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  read.mock.restore();
+  fs.truncateSync(file, created.length + 16 * 1024 * 1024 + 1);
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  fs.truncateSync(file, 0);
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  assert.equal(projectStatusEditedSince(file, undefined, true), true);
+  fs.unlinkSync(file);
+  assert.equal(projectStatusEditedSince(file, planned, false), true);
+  assert.equal(projectStatusEditedSince(file, undefined, false), false);
+  assert.equal(projectStatusEditedSince(file, undefined, true), true);
 });
