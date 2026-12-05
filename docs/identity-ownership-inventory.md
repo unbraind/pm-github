@@ -129,12 +129,15 @@ Scope: all authored root TypeScript modules. The inventory includes identity/own
 
 ## Scripts and workflow audit
 
-The identity-field/tag scan finds 5 auxiliary locations. The inventory generator itself names these fields to document them; it selects no GitHub target. All anchors below are derived from the current file contents.
+The identity-field/tag scan finds 8 auxiliary locations. The inventory generator itself names these fields to document them; it selects no GitHub target. All anchors below are derived from the current file contents.
 
 | Location | Treatment |
 | --- | --- |
 | `scripts/dependabot-merge.ts:79` | Explicit GitHub CLI transport parameter; targets come from repository/PR arguments. |
 | `scripts/dependabot-merge.ts:145` | Explicit GitHub CLI transport parameter; targets come from repository/PR arguments. |
 | `scripts/prove-gate-public-forms.ts:4` | Privacy-gate documentation reference; no target lookup. |
+| `.github/workflows/pm-github-closeout.yml:142` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
+| `.github/workflows/pm-github-closeout.yml:1329` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
 | `.github/workflows/pm-github-sync.yml:27` | Importer option documentation or typed diagnostic rendering; no independent target lookup. |
 | `.github/workflows/pm-github-sync.yml:748` | Importer option documentation or typed diagnostic rendering; no independent target lookup. |
+| `.github/workflows/pm-github-sync.yml:925` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |

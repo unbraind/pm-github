@@ -95,7 +95,10 @@ export function renderIdentityInventory(root: string, ledger = readFileSync(join
     if (!/\.(?:ts|ya?ml)$/.test(file) || file === "identity-inventory.ts") continue;
     readFileSync(join(root, folder, file), "utf8").split("\n").forEach((line, index) => {
       if (!/gh:|github_url|github_repo|github_number|external_ref/.test(line)) return;
-      const treatment = file === "dependabot-merge.ts" ? "Explicit GitHub CLI transport parameter; targets come from repository/PR arguments."
+      const fallbackDiagnostic = (file === "pm-github-closeout.yml" || file === "pm-github-sync.yml") &&
+        line.trim() === "/^(gh:|GraphQL:)/ {";
+      const treatment = fallbackDiagnostic ? "Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here."
+        : file === "dependabot-merge.ts" ? "Explicit GitHub CLI transport parameter; targets come from repository/PR arguments."
         : file === "prove-gate-public-forms.ts" ? "Privacy-gate documentation reference; no target lookup."
         : file === "pm-github-sync.yml" ? "Importer option documentation or typed diagnostic rendering; no independent target lookup."
         : undefined;
