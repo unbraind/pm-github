@@ -846,6 +846,14 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
+A push attempts to save one card's tracker link before starting the next. If a draft
+was created but its tracker tag could not be saved, rerun the push to recover
+the draft by its body marker. Keep that marker until the tracker link is saved.
+A Status refusal does not prevent saving a valid link, but lost tracker
+ownership does. A refusal receipt reports `board_item_added` only for confirmed
+creation. When GitHub returns an issue card without saying whether it created
+the card, the receipt reports `board_item_existing`.
+
 ```bash
 pm github project sync unbraind/5                                  # preview both directions
 pm github project sync unbraind/5 --push --apply                  # pm → board

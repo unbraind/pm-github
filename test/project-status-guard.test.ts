@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
+import { spawnSync } from "node:child_process";
 import fs, { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,6 +44,7 @@ async function tracker(t: TestContext) {
 
 const scenarios = [
   { name: "unchanged Status writes", expected: "in_progress" },
+  { name: "native Status observed during planning is not a later edit", change: "early-status", expected: "in_progress" },
   { name: "unrelated tracker edit keeps its own history", change: "title", expected: "in_progress" },
   { name: "newer native Status survives a mapped update", change: "status", expected: "open", outcome: conflict },
   { name: "newer native Status survives a terminal close", change: "status", terminal: true, expected: "open", outcome: conflict },
@@ -92,6 +94,20 @@ for (const mode of ["sync", "import"] as const) {
     let peerEdits = 0;
     let historyAfterPeer: string | undefined;
     const historyPath = getHistoryPath(sdk.pmRoot, linked.id);
+    if (change === "early-status") {
+      const statSync = fs.statSync;
+      let edited = false;
+      t.mock.method(fs, "statSync", (file: Parameters<typeof statSync>[0], options: Parameters<typeof statSync>[1]) => {
+        const stat = Reflect.apply(statSync, fs, [file, options]);
+        if (file === historyPath && !edited) {
+          edited = true;
+          const peer = spawnSync(process.platform === "win32" ? "pm.cmd" : "pm",
+            ["--path", sdk.pmRoot, "update", linked.id, "--status", "open"], { encoding: "utf8" });
+          assert.equal(peer.status, 0, peer.stderr);
+        }
+        return stat;
+      });
+    }
     const ext = await harness;
     await runWithActiveExtensions({ path: sdk.pmRoot, noExtensions: true }, async () => {
       setActiveExtensionHooks({
@@ -528,4 +544,195 @@ test("Projects history checks bound positional reads and refuse unverifiable evi
   assert.equal(projectStatusEditedSince(file, planned, false), true);
   assert.equal(projectStatusEditedSince(file, undefined, false), false);
   assert.equal(projectStatusEditedSince(file, undefined, true), true);
+});
+
+const attachmentScenarios = [
+  { name: "does not tag after issue ownership is lost", loses: "after-attachment" },
+  { name: "keeps the tag and reports a reused issue card as existing" },
+  { name: "retains only the confirmed Status write when ownership is lost during it", loses: "after-status" },
+] as const;
+
+for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name}`, async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native issue", type: "Task", status: "open" }, sdk)).item;
+  const settings = await readSettings(sdk.pmRoot);
+  const own = (githubUrl?: string) => mutateItem({
+    pmRoot: sdk.pmRoot, settings, id: local.id, author: "peer", op: "update",
+    mutate: document => {
+      if (githubUrl) document.metadata.github_url = githubUrl;
+      else delete document.metadata.github_url;
+      return { changedFields: ["github_url"] };
+    },
+  });
+  await own("https://github.com/acme/widgets/issues/7");
+  const loses = "loses" in scenario ? scenario.loses : undefined;
+  const attached = {
+    ...card("attached", progress),
+    content: { __typename: "Issue", number: 7, title: "Issue", repository: { nameWithOwner: "acme/widgets" } },
+    ...(loses ? { fieldValueByName: undefined } : {}),
+  };
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: project } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [] } } } });
+    else if (query.includes("issueOrPullRequest")) jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue" } } } });
+    else if (query.includes("addProjectV2ItemById")) {
+      if (loses === "after-attachment") await own();
+      jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: attached.id } } } });
+    } else if (query.includes("nodes(ids:")) {
+      jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [attached]));
+    } else if (loses === "after-status" && query.includes("updateProjectV2ItemFieldValue")) {
+      await own();
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: attached.id } } } });
+    } else jsonResponse(res, 400, { errors: [{ message: "Unexpected request" }] });
+  }, async server => {
+    const ext = await harness;
+    const run = () => ext.runCommand({
+      command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot, global: { json: true },
+    });
+    const isTagged = async () => (await get(local.id, {}, sdk)).item.tags!.includes(projectItemTag(ref, attached.id));
+    if (loses === "after-attachment") {
+      const { stderr } = await captureStderr(() => assert.rejects(run, /Sync wrote nothing/));
+      assert.equal(await isTagged(), false, "refused ownership must not create tracker provenance");
+      assert.match(stderr.join("\n"), /linked but tag write failed/);
+    } else if (loses === "after-status") {
+      const { result, stderr } = await captureStderr(run);
+      assert.equal((result.result as { pushed: number }).pushed, 1);
+      assert.equal(await isTagged(), false, "confirmed remote Status does not authorize stale tracker provenance");
+      assert.match(stderr.join("\n"), /linked but tag write failed/);
+    } else {
+      const { result } = await captureStderr(run);
+      const receipt = result.result as { pushFailed: number; refusals: Array<{ outcome: string; itemId: string; priorWrite: string }> };
+      assert.equal(receipt.pushFailed, 1);
+      assert.deepEqual(receipt.refusals.map(({ outcome, itemId, priorWrite }) => ({ outcome, itemId, priorWrite })),
+        [{ outcome: conflict, itemId: attached.id, priorWrite: "board_item_existing" }]);
+    }
+    const writes = server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue"));
+    assert.equal(writes.length, loses === "after-status" ? 1 : 0);
+  }));
+  assert.equal((await get(local.id, {}, sdk)).item.tags!.includes(projectItemTag(ref, attached.id)), !loses);
+});
+
+const draftScenarios = [
+  { name: "recovers a draft when the creation response never arrived", lostResponse: true, duplicateMarker: false },
+  { name: "tags each draft before creating the next", lostResponse: false, duplicateMarker: false },
+  { name: "refuses to recover an ambiguous draft marker", lostResponse: true, duplicateMarker: true },
+] as const;
+
+for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, async t => {
+  const sdk = await tracker(t);
+  const first = (await create({ title: "First", type: "Task", status: "open", body: "Native draft body" }, sdk)).item;
+  const second = (await create({ title: "Second", type: "Task", status: "open" }, sdk)).item;
+  const lookalike = { id: "human-draft", content: { __typename: "DraftIssue", title: first.title, body: "Native draft body" } };
+  const nodes = [lookalike];
+  const createdRows: Array<{ title: string; id: string }> = [];
+  let earlierTagVisible = false;
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: { ...project, statusField: null } } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes } } } });
+    else if (query.includes("nodes(ids:")) {
+      jsonResponse(res, 200, projectStatusResponse(variables.ids, { ...project, statusField: null }, nodes));
+    } else if (query.includes("addProjectV2DraftIssue")) {
+      if (createdRows.length && !scenario.lostResponse) {
+        const earlier = createdRows[0]!;
+        const nativeId = earlier.title === first.title ? first.id : second.id;
+        earlierTagVisible = (await get(nativeId, {}, sdk)).item.tags!.includes(projectItemTag(ref, earlier.id));
+      }
+      const id = `remote-${createdRows.length + 1}`;
+      nodes.push({ id, content: { __typename: "DraftIssue", title: variables.t, body: variables.b } });
+      createdRows.push({ id, title: variables.t });
+      if (scenario.lostResponse && createdRows.length === 1) {
+        if (scenario.duplicateMarker) nodes.push({ ...nodes[1]!, id: "copied-marker" });
+        jsonResponse(res, 503, { errors: [{ message: "Creation committed before the response was lost" }] });
+      } else {
+        jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id } } } });
+      }
+    } else jsonResponse(res, 400, { errors: [{ message: "Unexpected request" }] });
+  }, async () => {
+    const ext = await harness;
+    const run = (options = {}) => ext.runCommand({
+      command: "github project sync", args: ["acme/5"], options: { push: true, apply: true, ...options }, pmRoot: sdk.pmRoot, global: { json: true },
+    });
+    if (!scenario.lostResponse) {
+      await run();
+      assert.equal(earlierTagVisible, true);
+      assert.equal(createdRows.length, 2);
+    } else {
+      await assert.rejects(run({ ids: first.id }), /Sync wrote nothing/);
+      assert.equal(createdRows.length, 1, "an ambiguous draft create must not retry in place");
+      assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
+      if (scenario.duplicateMarker) {
+        await assert.rejects(run({ ids: first.id }), /Multiple drafts carry the same tracker provenance/);
+        assert.equal(createdRows.length, 1);
+        assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
+      } else {
+        const { stderr } = await captureStderr(() => run({ ids: first.id, apply: false }));
+        const { result } = await captureStderr(() => run({ ids: first.id }));
+        assert.equal((result.result as { pushed: number }).pushed, 1);
+        assert.equal(createdRows.length, 1, "replay must not duplicate the interrupted draft");
+        assert.match(stderr.join("\n"), /recover draft remote-1/);
+        assert.deepEqual((await get(first.id, {}, sdk)).item.tags, [projectItemTag(ref, "remote-1")]);
+        await captureStderr(() => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot }));
+        const nativeDocument = readFileSync(getItemPath(sdk.pmRoot, first.type, first.id), "utf8");
+        assert.match(nativeDocument, /Native draft body/);
+        assert.doesNotMatch(nativeDocument, /pm-github-project-draft/);
+      }
+    }
+  }));
+});
+
+test("Projects apply stops when history will not stabilize around the tracker observation", async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native", type: "Task", status: "open", tags: projectItemTag(ref, "linked") }, sdk)).item;
+  const historyPath = getHistoryPath(sdk.pmRoot, local.id);
+  const statSync = fs.statSync;
+  const churn = t.mock.method(fs, "statSync", (file: Parameters<typeof statSync>[0], options: Parameters<typeof statSync>[1]) => {
+    const stat = Reflect.apply(statSync, fs, [file, options]);
+    if (file === historyPath) fs.appendFileSync(historyPath, JSON.stringify({ op: "update", patch: [{ path: "/metadata/title" }] }) + "\n");
+    return stat;
+  });
+  const ext = await harness;
+  try {
+    await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+      const { query } = JSON.parse(body);
+      jsonResponse(res, 200, { data: query.includes("projectV2(number:")
+        ? { user: { projectV2: project } } : { node: { items: { nodes: [card("linked", done)] } } } });
+    }, async server => {
+      await assert.rejects(ext.runCommand({
+        command: "github project sync", args: ["acme/5"], options: { pull: true, apply: true }, pmRoot: sdk.pmRoot,
+      }), /Tracker history changed while observing Projects Status/);
+      assert.equal(server.requests.length, 2);
+    }));
+  } finally { churn.mock.restore(); }
+  assert.equal((await get(local.id, {}, sdk)).item.status, "open");
+});
+
+test("Projects push does not treat a newly issue-owned item as an authorized draft", async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
+  const settings = await readSettings(sdk.pmRoot);
+  const draft = { id: "created-draft", content: { __typename: "DraftIssue", title: local.title } };
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: project } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [] } } } });
+    else if (query.includes("addProjectV2DraftIssue")) {
+      await mutateItem({ pmRoot: sdk.pmRoot, settings, id: local.id, author: "peer", op: "update", mutate: document => {
+        document.metadata.github_url = "https://github.com/acme/widgets/issues/7";
+        return { changedFields: ["github_url"] };
+      } });
+      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: draft.id } } } });
+    } else if (query.includes("nodes(ids:")) {
+      jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [draft]));
+    } else jsonResponse(res, 400, { errors: [{ message: "Unexpected request" }] });
+  }, async server => {
+    const ext = await harness;
+    const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
+      command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot,
+    }), /Sync wrote nothing/));
+    assert.match(stderr.join("\n"), /missing current board tag or draft authorization/);
+    assert.ok(server.requests.every(request => !request.body.includes("updateProjectV2ItemFieldValue")));
+  }));
+  assert.deepEqual((await get(local.id, {}, sdk)).item.tags, []);
 });

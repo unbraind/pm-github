@@ -476,17 +476,19 @@ export async function mutateGithubOwnedItem(pmRoot: string, target: GithubOwnedT
 /** Guard a board write against the current native document and peer corpus under the item lock. */
 export async function withGithubItemConsistency<T>(
   pmRoot: string, id: string | undefined, expected: readonly string[], run: () => Promise<T>,
-  check?: (item: PmItem, peers: readonly PmItem[]) => void,
+  check?: (item: PmItem, peers: readonly PmItem[], phase: "before" | "after") => void,
   checkBeforeWrite?: (item: PmItem | null) => Promise<void>,
 ): Promise<T> {
   return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
     if (id === undefined ? context.operation !== "create" : (context.before ?? context.after)?.metadata.id !== id) return;
     const peers = buildGithubOwnershipIndex(await context.sdk.list(), expected.map(key => key.split("#")[0]!));
-    for (const document of [context.before, context.after]) if (document) {
+    for (const phase of ["before", "after"] as const) {
+      const document = context[phase];
+      if (!document) continue;
       const item = { ...document.metadata, body: document.body };
       const keys = assertGithubOwnershipConsistency(item, undefined, peers);
       if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new GithubImportOwnershipError(item.id, expected.join(" versus ") || "original unowned project item", keys);
-      check?.(item, peers.items);
+      check?.(item, peers.items, phase);
     }
     await checkBeforeWrite?.(context.before && { ...context.before.metadata, body: context.before.body });
   }, run));

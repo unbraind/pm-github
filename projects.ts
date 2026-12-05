@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type GithubOwnershipIndex, buildGithubOwnershipIndex, warnGithubOwnershipScope, githubOwnedIdentityKeys, githubOwnershipClaims, assertGithubOwnershipConsistency, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubUrl } from "./github-url.ts";
 import { canonicalGithubStatus, githubStatusKind, type GithubStatusRegistry } from "./workspace.ts";
@@ -425,13 +426,14 @@ export function indexProjectItemsByIssue(
  *
  * - `add-draft` — create a new draft issue on the board for a pm item with no
  *   existing issue link.
+ * - `recover-draft` — link a draft left untagged by an earlier push.
  * - `add-issue` — attach an already-linked GitHub issue to the board instead of
  *   duplicating it as a draft.
  * - `set-status` — change the Status single-select of an item already on the
  *   board.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
-export type PushAction = "add-draft" | "add-issue" | "set-status" | "noop";
+export type PushAction = "add-draft" | "recover-draft" | "add-issue" | "set-status" | "noop";
 
 /**
  * One pm item's resolved fate under the push plan, produced by
@@ -457,6 +459,18 @@ export interface PushPlanEntry {
   issueNumber?: number;
   /** Why an entry is a noop / skipped-status (human readable). */
   reason?: string;
+}
+
+const PROJECT_DRAFT_MARKER = /(?:^|\n\n)<!-- pm-github-project-draft:v1:([a-f0-9]{64}) -->\s*$/;
+
+/** Stable draft recovery key, scoped to a board and a tracker item's creation. */
+function projectDraftKey(ref: ProjectRef, item: PmItemLike): string {
+  return createHash("sha256").update(JSON.stringify([ref.owner.toLowerCase(), ref.number, item.id, item.created_at])).digest("hex");
+}
+
+/** Put durable provenance inside the same GitHub mutation that creates the card. */
+export function projectDraftBody(ref: ProjectRef, item: PmItemLike): string {
+  return [item.body || item.description, `<!-- pm-github-project-draft:v1:${projectDraftKey(ref, item)} -->`].filter(Boolean).join("\n\n");
 }
 
 const pushStatusObservations = new WeakMap<PushPlanEntry, {
@@ -501,6 +515,13 @@ export function buildProjectPushPlan(
   warnGithubOwnershipScope(ownership, pmItems.filter((item): item is PmItemLike => Boolean(item)));
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
+  const draftsByKey = new Map<string, ProjectItem | null>();
+  for (const card of projectItems) {
+    if (!card.id || card.content.typename !== "DraftIssue") continue;
+    const key = card.content.body?.match(PROJECT_DRAFT_MARKER)?.[1];
+    if (key) draftsByKey.set(key, draftsByKey.has(key) ? null : card);
+  }
+
 
   const entries: PushPlanEntry[] = [];
   const statusSkipped: PushPlan["statusSkipped"] = [];
@@ -590,15 +611,19 @@ export function buildProjectPushPlan(
       });
       continue;
     }
+    const recovered = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
+    if (recovered === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
+    const needsStatus = recovered?.statusOptionId !== targetOption?.id;
     const entry: PushPlanEntry = {
-      action: issueKey ? "add-issue" : "add-draft",
+      action: recovered ? "recover-draft" : issueKey ? "add-issue" : "add-draft",
+      ...(recovered ? { itemId: recovered.id } : {}),
       pmId: item.id,
       title,
       ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}),
-      targetOptionId: targetOption?.id,
-      targetOptionName: targetOption?.name,
+      targetOptionId: needsStatus ? targetOption?.id : undefined,
+      targetOptionName: needsStatus ? targetOption?.name : undefined,
     };
-    pushStatusObservations.set(entry, { board: {}, native: nativeProjectStatus(item, opts.statuses) });
+    pushStatusObservations.set(entry, { board: recovered ?? {}, native: nativeProjectStatus(item, opts.statuses) });
     entries.push(entry);
   }
 
@@ -863,7 +888,7 @@ export function buildProjectImportPlan(
       title,
       status: canonicalGithubStatus(status, statuses),
       mappedStatus,
-      body: c.body,
+      body: c.typename === "DraftIssue" ? c.body?.replace(PROJECT_DRAFT_MARKER, "") : c.body,
       tags,
       pmId: existing?.id,
       content: c,

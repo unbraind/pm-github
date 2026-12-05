@@ -185,7 +185,9 @@ test("project sync applies draft and issue additions, status writes, and preserv
     assert.deepEqual(result.result, { project: "acme/5", pushed: 3, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm" });
   });
   assert.equal(calls.filter(c => c.query.includes("updateProjectV2ItemFieldValue")).length, 3);
-  assert.deepEqual(calls.find(c => c.query.includes("addProjectV2DraftIssue"))?.variables, { p: "board", t: "Draft", b: "Local body" });
+  const draftRequest = calls.find(c => c.query.includes("addProjectV2DraftIssue"))?.variables;
+  assert.deepEqual({ ...draftRequest, b: undefined }, { p: "board", t: "Draft", b: undefined });
+  assert.match(String(draftRequest?.b), /^Local body\n\n<!-- pm-github-project-draft:v1:[a-f0-9]{64} -->$/);
   assert.deepEqual(calls.find(c => c.query.includes("issueOrPullRequest"))?.variables, { o: "acme", n: "widgets", num: 7 });
   assert.deepEqual(calls.find(c => c.query.includes("addProjectV2ItemById"))?.variables, { p: "board", c: "issue-node" });
   const after = items(root);
