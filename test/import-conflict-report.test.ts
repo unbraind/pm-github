@@ -39,7 +39,7 @@ test("No-diff sync reports safe preview conflicts without a review PR", () => {
   const script = Object.values(workflow.jobs).flatMap(job => job.steps).find(step => step.name === "Commit gated sync changes and open review PR")!.run;
   const directory = mkdtempSync(join(tmpdir(), "import-conflicts-summary-"));
   try {
-    writeFileSync(join(directory, "gh"), '#!/bin/sh\n[ "$1 $2" = "pr list" ] || exit 99\nprintf "list\\n" >> "$RUNNER_TEMP/gh-calls"\nprintf "[]"\n', { mode: 0o755 });
+    writeFileSync(join(directory, "gh"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$RUNNER_TEMP/gh-calls"\n[ "$1 $2" = "api repos/o/r/pulls" ] || exit 99\nprintf "[]"\n', { mode: 0o755 });
     writeFileSync(join(directory, "curl"), '#!/bin/sh\ncat -- "$PR_PUBLISHER"\n', { mode: 0o755 });
     const summary = join(directory, "summary");
     writeFileSync(summary, "");
@@ -60,6 +60,8 @@ git() { [[ "$*" == "diff --cached --quiet -- tracker" || "$*" == "diff --cached 
       assert.match(result.stdout, /no PR is needed/);
       assert.equal(readFileSync(summary, "utf8"), text ? `\n### Import conflicts for review\n\n${text}` : "");
     }
-    assert.equal(readFileSync(join(directory, "gh-calls"), "utf8"), "list\nlist\n");
+    const calls = readFileSync(join(directory, "gh-calls"), "utf8").trim().split("\n");
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.startsWith("api repos/o/r/pulls --method GET --paginate ")));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

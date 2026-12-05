@@ -16,14 +16,24 @@ const sourceFor = { sync, closeout: workflow } as const;
 test("PR retry structural: every publication and closeout revocation uses the pinned shared wrapper", () => {
   for (const [kind, definition] of Object.entries(sourceFor)) {
     const steps = kind === "sync" ? [publication(kind)] : [publication(kind), disarm, cleanup];
+    const helperSources = definition.split("\n").filter(line =>
+      /^\s*source\s/.test(line) && /publication[_-]library|pr-publication|\/dev\/stdin/.test(line));
+    assert.deepEqual(helperSources.map(line => line.trim()), steps.map(() => 'source /dev/stdin <<< "${publication_library}"'));
     for (const name of steps) {
       const rawStep = definition.split("      - name: ").find(part => part.startsWith(name + "\n"));
       assert.ok(rawStep, name);
       assert.match(rawStep, /WORKFLOW_SHA: \$\{\{ job.workflow_sha \}\}/);
       const script = shell(name, definition);
       assert.match(script, /raw\.githubusercontent\.com\/unbraind\/pm-github\/\$\{WORKFLOW_SHA\}\/\.github\/scripts\/pr-publication\.sh/);
-      assert.ok(script.includes(createHash("sha256").update(readFileSync(helper)).digest("hex")), name);
-      assert.match(script, /source \/dev\/stdin <<< "\$\{publication_library\}"/, name);
+      const digest = createHash("sha256").update(readFileSync(helper)).digest("hex");
+      const lines = script.split("\n");
+      const source = lines.indexOf('source /dev/stdin <<< "${publication_library}"');
+      assert.ok(source >= 3, name);
+      assert.deepEqual(lines.slice(source - 3, source), [
+        "publication_digest=\"$(printf '%s\\n' \"${publication_library}\" | command -p sha256sum)\"",
+        `[[ "\${publication_digest%% *}" == "${digest}" ]] ||`,
+        '  { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }',
+      ], name);
       // The sole direct gh call allowed in these steps configures Git, not PRs.
       assert.doesNotMatch(script.replace(/^gh auth setup-git$/m, ""), /\bgh\b/g, name);
       if (name === publication(kind)) {
@@ -36,9 +46,43 @@ test("PR retry structural: every publication and closeout revocation uses the pi
   assert.match(shared, /output=.*pr_exec "\$time_left" "\$\{pr_args\[@\]\}"/);
   assert.equal(shared.match(/timeout --signal=KILL (?:15|5|1)s gh "\$@"/g)?.length, 3);
   assert.doesNotMatch(shared, /^\s*[^#\n]*\bgh\s+(pr|api\s+graphql)\b/m);
-  for (const operation of [/pr_retry .* pr list/, /pr_retry .* pr view/, /pr_retry .* pr "\$pr_action"/, /pr_retry .* pr close/, /pr_retry .* pr merge/]) {
+  for (const operation of [/pr_retry .* api "repos\/\$REPOSITORY\/pulls" --method GET --paginate/, /pr_retry .* pr view/, /pr_retry .* pr "\$pr_action"/, /pr_retry .* pr close/, /pr_retry .* pr merge/]) {
     assert.match(shared, operation);
   }
+});
+
+test("PR retry structural: one status and diagnostic classification preserves refusal precedence", async () => {
+  const cases: ReadonlyArray<readonly [string, string, string, number, string, string]> = [
+    ["408", "", "", 1, "Request Timeout", "transient"],
+    ["500", "", "", 1, "", "transient"],
+    ["502", "", "", 1, "", "transient"],
+    ["503", "", "", 1, "", "transient"],
+    ["504", "", "", 1, "", "transient"],
+    ["", "", "", 124, "", "transient"],
+    ["", "", "", 137, "", "transient"],
+    ["", "", "", 1, "context deadline exceeded", "transient"],
+    ["", "", "", 1, 'Post "https://api.github.com/graphql": EOF', "transient"],
+    ["", "", "", 1, "dial tcp: connect: connection refused", "transient"],
+    ["", "", "", 1, "error connecting to api.github.com", "transient"],
+    ["", "", "", 1, "lookup api.github.com: no such host", "transient"],
+    ["200", "", "", 1, "GraphQL: Internal server error", "transient"],
+    ["403", "", "", 1, "You have exceeded a secondary rate limit", "rate"],
+    ["403", "7", "", 1, "Forbidden", "rate"],
+    ["403", "", "0", 1, "Forbidden", "rate"],
+    ["429", "7", "", 1, "", "rate"],
+    ["403", "7", "0", 1, "Resource not accessible by integration; rate limit exceeded", "permission"],
+    ["403", "7", "0", 1, "GitHub Actions is not permitted to create or approve pull requests", "permission"],
+    ["403", "", "", 1, "Forbidden (did not time out)", "refused"],
+    ["422", "", "", 1, "Unprocessable Entity: secondary rate limit", "refused"],
+    ["200", "", "", 1, "GraphQL: Body is too long", "body"],
+    ["", "", "", 1, "unknown diagnostic", "unknown"],
+  ];
+  const quote = (value: string | number) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+  const result = await bash(['source "$PUBLICATION_HELPER"', ...cases.map(c =>
+    `pr_failure_class ${c.slice(0, -1).map(quote).join(" ")}; printf '\\n'`)].join("\n"), repoRoot,
+  { ...process.env, PUBLICATION_HELPER: helper });
+  assert.equal(result.code, 0, result.out);
+  assert.deepEqual(result.stdout.trim().split("\n"), cases.map(cell => cell[5]));
 });
 
 /** Stage a gated proposal, then allow only local Git and the scripted provider. */
@@ -51,7 +95,8 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const branch = kind === "sync" ? "automation/pm-github-sync" : "pm-github/closeout";
   const noOp = ["no-op-504", "close-comment-applied", "close-retargeted"].includes(scenario);
-  const revocation = ["early-504", "early-forbidden", "early-exhaust", "disarm-applied", "disarm-retargeted", "load-failure"].includes(scenario);
+  const revocation = ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait",
+    "disarm-applied", "disarm-retargeted", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario);
   const existing = /^(edit|close-|no-op|early|disarm|load-failure)/.test(scenario);
   const env = { ...process.env, RUNNER_TEMP: directory, PATH: directory + ":" + process.env.PATH,
     REPLAY_CASE: scenario, SYNC_BRANCH: branch, REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
@@ -97,20 +142,27 @@ check_sync_scope() { :; }
   writeFileSync(join(directory, "pm-github-sync-commit-paths"), item + "\0");
   writeFileSync(join(directory, "pm-github-closeout-title"), "Fixture closeout title\n");
   writeFileSync(join(directory, "pm-github-sync-pr.md"), "Fixture closeout body\n");
-  writeFileSync(join(directory, "pm-github-pr-publication.sh"), "echo synthetic-private-cache-was-executed; exit 99\n");
+  const downloadedFixture = join(directory, "served-publication-helper");
+  writeFileSync(downloadedFixture, readFileSync(helper));
+  const loaderEnv = { ...env, HELPER_PATH: downloadedFixture };
+  writeFileSync(join(directory, "pm-github-pr-publication.sh"), "# Untrusted stale cache from another step\n");
   for (const [name, script] of Object.entries({
     gh: 'exec "$FIXTURE_NODE" "$FIXTURE_GH" "$@"',
     sleep: 'printf "%s\\n" "$1" >> "$RUNNER_TEMP/sleeps"',
     curl: '[[ "${!#}" == "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh" ]] || exit 99\n'
       + 'if [[ "$REPLAY_CASE" == load-failure && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
       + 'printf "load\\n" >> "$RUNNER_TEMP/download"\n'
-      + 'if [[ "$REPLAY_CASE" == tampered-download ]]; then printf "echo synthetic-private-helper-was-executed\\n"; else cat -- "$HELPER_PATH"; fi',
+      + 'cat -- "$HELPER_PATH"',
   })) {
     const file = join(directory, name);
     writeFileSync(file, "#!/usr/bin/env bash\n" + script + "\n");
     chmodSync(file, 0o755);
   }
   writeFileSync(env.GITHUB_ENV, "");
+  if (scenario === "tampered-download") {
+    const earlierStep = await bash('printf "# Modified between steps\\n" >> "$HELPER_PATH"', root, loaderEnv);
+    assert.equal(earlierStep.code, 0, earlierStep.out);
+  }
   const steps = revocation ? [disarm] : [publication(kind), "Dispatch caller CI and report parked runs", "Confirm caller CI registration and summarize handoff"];
   const result = await bash(steps.map(name => `(
 set -a
@@ -119,9 +171,9 @@ set +a
 if [[ "${name}" == "${steps[0]}" || "\${SYNC_PUBLISHED:-false}" == true ]]; then
 ${shell(name, definition)}
 fi
-)`).join("\n"), root, env);
-  if (["early-forbidden", "early-exhaust", "load-failure"].includes(scenario)) {
-    const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, env);
+)`).join("\n"), root, loaderEnv);
+  if (["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario)) {
+    const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, loaderEnv);
     assert.equal(finalizer.code, 0, finalizer.out);
   }
   const read = (file: string) => existsSync(join(directory, file)) ? readFileSync(join(directory, file), "utf8").trim() : "";
@@ -130,19 +182,25 @@ fi
   assert.doesNotMatch(result.out, /synthetic-private/);
   return { ...result, baseline, publishedHead, head: git("rev-parse", "HEAD"), calls: read("calls").split("\n"),
     sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"),
-    pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; comments: unknown[] } : undefined };
+    otherDisarmed: existsSync(join(directory, "disarmed-other")), pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; comments: unknown[] } : undefined };
 }
 
 const successes = [
   ["first-504", "list,list,create,list,dispatch"],
+  ["first-408", "list,list,create,list,dispatch"],
+  ["edit-lag", "list,list,edit,list,dispatch"],
+  ["final-lag", "list,create,list,list,dispatch"],
   ["edit-504", "list,edit,list,edit,list,dispatch"],
   ["edit-applied", "list,edit,list,list,dispatch"],
   ["create-applied", "list,create,list,list,dispatch"],
+  ["create-duplicate", "list,create,list,create,list,list,dispatch"],
+  ["create-delay-applied", "list,create,list,list,dispatch"],
   ["create-last-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
   ["create-502", "list,create,list,create,list,dispatch"],
   ["second-504", "list,create,list,list,dispatch"],
   ["timeout", "list,create,list,list,dispatch"],
   ["rate", "list,list,create,list,dispatch"],
+  ["rate-header", "list,list,create,list,dispatch"],
   ["rate-message", "list,list,create,list,dispatch"],
 ] as const;
 for (const kind of ["sync", "closeout"] as const) {
@@ -152,7 +210,7 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.publishedHead, r.head);
     assert.notEqual(r.publishedHead, r.baseline);
     assert.deepEqual(r.calls, calls.split(","));
-    assert.equal(r.sleeps, ({ rate: "7", "rate-message": "60", "create-last-applied": "1\n2\n4\n8" } as Record<string, string>)[scenario] ?? "1");
+    assert.equal(r.sleeps, ({ rate: "7", "rate-header": "7", "rate-message": "60", "create-last-applied": "1\n2\n4", "create-delay-applied": "" } as Record<string, string>)[scenario] ?? "1");
     assert.equal(r.downloads, "load");
     assert.match(r.receipt, /SYNC_PR_NUMBER=7\nSYNC_PUBLISHED=true/);
     assert.match(r.handoff, /pr-url=https:\/\/github.com\/acme\/widgets\/pull\/7/);
@@ -165,9 +223,11 @@ for (const kind of ["sync", "closeout"] as const) {
     ["forbidden", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 403.*Correct the refusal before rerunning/],
     ["permission-with-rate", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 403.*token requires/],
     ["invalid", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 422.*Correct the refusal before rerunning/],
+    ["numeric-receipt", ["list", "create"], /Cannot verify the created PR receipt/],
+    ["create-duplicate-different", ["list", "create", "list", "create", "list"], /An owned PR exists with different publication metadata/],
     ["replaced-final", ["list", "create", "list"], /Cannot resolve the owned automation PR number/],
-    ["wrong-final", ["list", "create", "list"], /Cannot verify the owned automation PR at the expected head/],
-    ["edit-drift", ["list", "edit", "list"], /Cannot verify the owned automation PR at the expected head/],
+    ["wrong-final", ["list", "create", "list", "list", "list", "list"], /Cannot verify the owned automation PR at the expected head/],
+    ["edit-drift", ["list", "edit", "list", "list", "list", "list"], /Cannot verify the owned automation PR at the expected head/],
   ] as const) test(`PR retry replay: ${kind} ${scenario} refuses to hand off or alter the pushed branch`, async t => {
     const r = await replay(t, kind, scenario);
     assert.equal(r.code, 1, r.out);
@@ -177,7 +237,8 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.publishedHead, r.head);
     assert.notEqual(r.publishedHead, r.baseline);
     assert.deepEqual(r.calls, calls);
-    assert.equal(r.sleeps, scenario === "exhaust" ? "1\n2\n4" : scenario === "edit-drift" ? "1" : "");
+    assert.equal(r.sleeps, ({ exhaust: "1\n2\n4", "wrong-final": "1\n2\n4", "edit-drift": "1\n1\n2\n4",
+      "create-duplicate-different": "1" } as Record<string, string>)[scenario] ?? "");
     assert.equal(r.receipt, "");
     assert.equal(r.handoff, "");
   });
@@ -191,10 +252,11 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.handoff, "");
   });
 }
-for (const scenario of ["early-504", "disarm-applied"]) test(`PR retry replay: closeout ${scenario} revokes the previous request`, async t => {
+for (const scenario of ["early-504", "disarm-applied", "early-paginated"]) test(`PR retry replay: closeout ${scenario} revokes the previous request`, async t => {
   const r = await replay(t, "closeout", scenario);
   assert.equal(r.code, 0, r.out);
-  assert.deepEqual(r.calls, scenario === "early-504" ? ["early", "early", "merge"] : ["early", "merge", "view"]);
+  assert.deepEqual(r.calls, ({ "early-504": ["early", "early", "merge"], "disarm-applied": ["early", "merge", "view"],
+    "early-paginated": ["early", "merge"] } as Record<string, string[]>)[scenario]);
   assert.equal(r.pr?.armed, false);
   assert.equal(r.publishedHead, r.baseline);
 });
@@ -208,10 +270,10 @@ test("PR retry replay: closeout definitive early refusal is not retried by clean
   assert.equal(r.publishedHead, r.baseline);
 });
 
-for (const scenario of ["early-exhaust", "load-failure"]) test(`PR retry replay: closeout cleanup recovers ${scenario}`, async t => {
+for (const scenario of ["early-exhaust", "early-transport", "load-failure"]) test(`PR retry replay: closeout cleanup recovers ${scenario}`, async t => {
   const r = await replay(t, "closeout", scenario);
   assert.equal(r.code, 1, r.out);
-  assert.deepEqual(r.calls, scenario === "early-exhaust" ? ["early", "early", "early", "early", "early", "merge"] : ["early", "merge"]);
+  assert.deepEqual(r.calls, scenario === "load-failure" ? ["early", "merge"] : ["early", "early", "early", "early", "early", "merge"]);
   assert.equal(r.pr?.armed, false);
   assert.equal(r.handoff, "");
 });
@@ -223,10 +285,34 @@ for (const scenario of ["close-retargeted", "disarm-retargeted"]) test(`PR retry
   assert.equal(r.pr?.open, true);
   assert.equal(r.handoff, "");
 });
-for (const kind of ["sync", "closeout"] as const) test(`PR retry replay: ${kind} refuses a tampered helper before push`, async t => {
+test("PR retry replay: a refused closeout PR does not block or repeat revocation of other PRs", async t => {
+  const r = await replay(t, "closeout", "disarm-multiple");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /Disarm closeout PR failed after 1 attempt\(s\).*HTTP 403/);
+  assert.deepEqual(r.calls, ["early", "merge", "merge-other", "early"]);
+  assert.match(r.receipt, /CLOSEOUT_DISARM_REFUSED_PRS=7/);
+  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_NO_RETRY/);
+  assert.equal(r.pr?.armed, true);
+  assert.equal(r.otherDisarmed, true);
+});
+
+for (const scenario of ["early-rate-wait", "disarm-multiple-rate"]) test(
+  `PR retry replay: ${scenario} globally suppresses remaining and finalizer requests`, async t => {
+    const r = await replay(t, "closeout", scenario);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /(?:Closeout open PR lookup|Disarm closeout PR) failed after 1 attempt\(s\).*rate-limited/);
+    assert.deepEqual(r.calls, scenario === "early-rate-wait" ? ["early"] : ["early", "merge"]);
+    assert.match(r.receipt, /CLOSEOUT_DISARM_NO_RETRY=true/);
+    assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_REFUSED_PRS/);
+    assert.equal(r.otherDisarmed, false);
+    assert.equal(r.sleeps, "");
+  });
+
+for (const kind of ["sync", "closeout"] as const) test(`PR retry replay: ${kind} refuses a helper modified between steps before push`, async t => {
   const r = await replay(t, kind, "tampered-download");
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /helper did not match its pinned digest/);
   assert.equal(r.publishedHead, "");
   assert.equal(r.handoff, "");
+  assert.deepEqual(r.calls, [""]);
 });

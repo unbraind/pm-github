@@ -209,11 +209,11 @@ case "$1 $2" in
   "api repos/acme/widgets/rules/branches/"*) printf '[[]]' ;;
   "api repos/acme/widgets/pulls/"*) curl --fail-with-body --silent --show-error -- "$PM_GITHUB_API_BASE/$2" ;;
   "auth setup-git") ;;
-  "pr list")
+  "api repos/acme/widgets/pulls")
     if [[ -f "$PR_STATE" ]]; then
       head="$(git rev-parse --verify "refs/remotes/origin/$SYNC_BRANCH" 2>/dev/null || git rev-parse HEAD)"
-      printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"headRefName":"%s","baseRefName":"%s","headRefOid":"%s","isCrossRepository":false,"autoMergeRequest":%s}]' "$SYNC_BRANCH" "\${API_BRANCH:-trunk}" "$head" "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
-    else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
+      printf '[{"number":7,"state":"open","head":{"repo":{"full_name":"acme/widgets"},"ref":"%s","sha":"%s"},"base":{"repo":{"full_name":"acme/widgets"},"ref":"%s"},"auto_merge":%s}]' "$SYNC_BRANCH" "$head" "\${API_BRANCH:-trunk}" "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
+    else printf '[{"number":99,"head":{"repo":{"full_name":"fork/widgets"}}}]'; fi ;;
   "pr create"|"pr edit")
     if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
     if [[ -n "\${PR_REFUSAL:-}" ]]; then
@@ -236,7 +236,7 @@ case "$1 $2" in
     printf 'https://github.com/acme/widgets/pull/7\\n' ;;
   "pr merge")
     if [[ "$*" == *--disable-auto* ]]; then
-      [[ "\${DISABLE_DENIED:-false}" != true ]] || exit 1
+      [[ "\${DISABLE_DENIED:-false}" != true ]] || { echo "HTTP 403: Forbidden" >&2; exit 1; }
       [[ -f "$AUTO_STATE" ]] || exit 1
       rm -f "$AUTO_STATE"
     else

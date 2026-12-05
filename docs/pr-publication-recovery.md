@@ -3,23 +3,29 @@
 Gated sync and closeout share the PR publication helper from the commit that
 defines the reusable workflow. Each privileged step downloads and verifies the
 helper against its pinned SHA-256 digest immediately before sourcing it. No
-downloaded shell file is shared with earlier caller code. This also covers stale-PR lookup and closure on
-no-op runs, and the closeout lookups and writes that disarm earlier auto-merge
-requests. The existing privacy gates and the branch push lease still apply.
+downloaded shell file is shared with earlier caller code. The helper also
+handles stale-PR closure on no-op runs and revocation of previous closeout
+auto-merge requests. The existing privacy gates and the branch push lease still apply.
 
 Each PR operation makes up to four attempts within 90 seconds, with a
-15-second ceiling per GitHub CLI call. Transient server failures and timeouts
-back off for 1, 2, then 4 seconds. Rate-limit responses can lengthen the wait.
-If GitHub's retry delay cannot fit, the attempt stops without sending another
-request. HTTP 4xx responses other than rate limits do not retry. The closeout
-finalizer can recover a transient early revocation failure or helper download
-failure, but does not repeat a definitive refusal or bypass a rate-limit wait.
+15-second ceiling per GitHub CLI call. HTTP 408, HTTP 5xx, recognized
+transport or transient GraphQL errors, and timeouts back off for 1, 2, then
+4 seconds. Rate limits can lengthen the wait, but a permission refusal is
+terminal even if rate-limit headers are present. An unrecognized error is
+reported without blindly resending. The closeout finalizer can recover a
+transient early revocation or helper load failure. A per-PR refusal does not
+prevent revoking other requests and is not retried during cleanup. An
+outstanding rate-limit wait stops cleanup for all PRs.
 
-A lost write response triggers a fresh lookup before another write. Publication
-checks the same repository, head branch, base branch and pushed revision. It
-does not create again if the intended PR already exists, or edit another PR
-when the original target changes. Caller CI receives the PR number only after
-the final lookup confirms ownership and the pushed revision.
+Open-PR inventories are filtered by the automation repo owner and head
+branch, paginated, and checked locally for the repository and branches. A
+short-lived difference between the PR head and the pushed revision uses the
+same bounded lookup budget. A lost write response triggers a fresh lookup
+before another write, and the last ambiguous attempt can still be reconciled.
+If a duplicate-create refusal follows a lost response, the workflow confirms
+the owned PR's intended title and body without another create. Caller CI
+receives a PR number only when the last lookup confirms ownership and the
+pushed revision.
 
 If the job reports exhausted retries, it names the failed operation and the
 attempt count. After a successful push it also names the retained revision.

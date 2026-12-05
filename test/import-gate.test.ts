@@ -1335,7 +1335,7 @@ test("the caller default branch drives checkout, reset, PR bases and permanent i
   assert.match(workflow, /"\$\{PM_SYNC_TRACKER\}\/"\*\/\*\.toon/);
   assert.match(workflowShell(["Commit gated sync changes and open review PR"]), /publish_owned_pr/);
   const publisher = fs.readFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), "utf8");
-  assert.match(publisher, /filters\+=\(--base "\$1"\)/);
+  assert.match(publisher, /filters\+=\(-f "base=\$pr_inventory_base"\)/);
   assert.match(publisher, /operands=\(--base "\$DEFAULT_BRANCH"/);
   assert.doesNotMatch(workflow, /\bmain\b/, "no operation or documentation in the reusable workflow hard-codes main");
   assert.match(workflow, /ref: \$\{\{ steps.caller_branch.outputs.branch \}\}/);
@@ -1446,17 +1446,17 @@ set -euo pipefail
 if [[ "$1" == "auth" && "$2" == "setup-git" ]]; then exit 0; fi
 if [[ "$1" == "--version" ]]; then printf 'gh fixture\\n'; exit 0; fi
 case "$1 $2" in
-  "pr list")
+  "api repos/acme/widgets/pulls")
     printf '%s\\n' "$*" >> "\${REVIEW_ACTIONS}.pr-args"
     entries=""
     if [[ -z "\${OWN_OPEN_PR:-}" && -s "\${REVIEW_RECEIPT}" ]]; then OWN_OPEN_PR=1; fi
     if [[ -n "\${OWN_OPEN_PR:-}" ]]; then
       head="$(git rev-parse --verify "refs/remotes/origin/\${SYNC_BRANCH}" 2>/dev/null || git rev-parse HEAD)"
-      entries+="{\\"number\\":\${OWN_OPEN_PR},\\"headRepository\\":{\\"name\\":\\"\${REPOSITORY#*/}\\"},\\"headRepositoryOwner\\":{\\"login\\":\\"\${REPOSITORY%%/*}\\"},\\"headRefName\\":\\"\${SYNC_BRANCH}\\",\\"baseRefName\\":\\"\${DEFAULT_BRANCH}\\",\\"headRefOid\\":\\"$head\\",\\"isCrossRepository\\":false},"
+      entries+="$(jq -nc --argjson number "\${OWN_OPEN_PR}" --arg branch "\${SYNC_BRANCH}" --arg base "\${DEFAULT_BRANCH}" --arg sha "$head" --arg repo "\${REPOSITORY}" '{number:$number,state:"open",head:{repo:{full_name:$repo},ref:$branch,sha:$sha},base:{repo:{full_name:$repo},ref:$base}}'),"
     fi
     # A fork can open a PR from a branch with the same name as the sync branch.
     if [[ -n "\${FORK_OPEN_PR:-}" ]]; then
-      entries+="{\\"number\\":\${FORK_OPEN_PR},\\"headRepository\\":{\\"name\\":\\"widgets-fork\\"},\\"headRepositoryOwner\\":{\\"login\\":\\"fixture-fork\\"},\\"isCrossRepository\\":true},"
+      entries+="$(jq -nc --argjson number "\${FORK_OPEN_PR}" --arg branch "\${SYNC_BRANCH}" --arg base "\${DEFAULT_BRANCH}" --arg repo "\${REPOSITORY}" '{number:$number,state:"open",head:{repo:{full_name:"fixture-fork/widgets"},ref:$branch},base:{repo:{full_name:$repo},ref:$base}}'),"
     fi
     printf '[%s]' "\${entries%,}"
     ;;
@@ -2015,10 +2015,10 @@ workflowTest("the caller default branch trunk flows from schedule guard through 
       assert.equal(result.code, 0, result.stdout + result.stderr);
       assert.deepEqual(remoteRefs(bare), ["refs/heads/" + SYNC_BRANCH, "refs/heads/trunk"].sort());
       const prArgs = fs.readFileSync(env.REVIEW_ACTIONS! + ".pr-args", "utf8").trim().split("\n");
-      for (const args of prArgs) assert.match(args, /--base trunk(?: |$)/);
-      assert.match(prArgs[0]!, /^pr list /);
+      for (const args of prArgs) assert.match(args, /(?:--base trunk|-f base=trunk)(?: |$)/);
+      assert.match(prArgs[0]!, /^api repos\/acme\/widgets\/pulls /);
       assert.equal(prArgs.filter(args => /^pr create /.test(args)).length, 1, "create only one proposal");
-      assert.match(prArgs.at(-1)!, /^pr list /, "retain the verified owned PR number after publication");
+      assert.match(prArgs.at(-1)!, /^api repos\/acme\/widgets\/pulls /, "retain the verified owned PR number after publication");
       const body = fs.readFileSync(env.REVIEW_RECEIPT!, "utf8");
       assert.match(body, /https:\/\/github\.com\/acme\/widgets\/blob\/trunk\/\.agents\/pm\/issues\/[^)]+\.toon/);
       assert.ok(body.includes("`trunk` is never pushed directly."));
@@ -2037,8 +2037,7 @@ workflowTest("the workflow never edits a fork PR sharing the sync branch name", 
       if (req.url === "/repos/acme/widgets") jsonResponse(res, 200, { private: false });
       else handle(req, res, url, server);
     }, async () => {
-      // gh pr list --head matches branch names, so the only listed PR is a
-      // fork PR opened from a branch with the same name as the sync branch.
+      // Even if the provider returns a fork with the same branch name, it is not owned.
       const result = await executeWorkflow(workflowShell(WORKFLOW_IMPORT_SEQUENCE), root, { ...env,
         PM_GITHUB_API_BASE: process.env.PM_GITHUB_API_BASE, FORK_OPEN_PR: "7" });
       assert.equal(result.code, 0, result.stderr + "\n" + result.stdout);
@@ -2055,7 +2054,7 @@ workflowTest("the workflow never edits a fork PR sharing the sync branch name", 
  * Replay the full import sequence on a fixture whose tracker already matches
  * GitHub, so the run proposes no change ("no PR is needed").
  *
- * @param prListOverrides - Environment shaping which open PRs `gh pr list` lists.
+ * @param prListOverrides - Environment shaping which open PRs the inventory returns.
  * @param changelogState - Optional caller changelog drift to regenerate after a no-op import.
  * @returns The exit code, output, recorded review-PR actions and remote refs.
  */

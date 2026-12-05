@@ -26,10 +26,59 @@ function fail(status: number, message: string, retryAfter?: number): never {
   process.exit(1);
 }
 
-if (group === "pr") {
+if (group === "api" && action === "repos/acme/widgets/pulls") {
+  assert.equal(flag("--method"), "GET");
+  assert.ok(args.includes("--paginate"));
+  assert.ok(args.includes(`head=acme:${branch}`));
+  assert.ok(args.includes("state=open"));
+  const early = !args.includes(`base=${base}`);
+  const lookup = early ? "early" : "list";
+  record(lookup);
+  const attempt = count(lookup);
+  if ((scenario === "first-504" && attempt === 1 && !early) ||
+      (scenario === "second-504" && attempt === 2 && !early) ||
+      (scenario === "no-op-504" && attempt === 1 && !early) ||
+      (scenario === "early-504" && attempt === 1 && early) ||
+      (scenario === "exhaust" && !early)) fail(504, "GraphQL: gateway timed out");
+  if (scenario === "first-408" && attempt === 1 && !early) fail(408, "Request Timeout");
+  if (scenario === "early-exhaust" && early && attempt <= 4) fail(504, "GraphQL: timeout");
+  if (scenario === "early-forbidden" && early) fail(403, "Forbidden");
+  if (scenario === "early-rate-wait" && early) fail(403, "Secondary rate limit", 120);
+  if (scenario === "wait-budget" && attempt === 1 && !early) fail(429, "Too Many Requests", 120);
+  if (scenario === "rate-message" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit");
+  if (scenario === "rate-header" && attempt === 1 && !early) fail(403, "Forbidden", 7);
+  if (scenario === "rate" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit", 7);
+  if (scenario === "timeout" && attempt === 2 && !early) {
+    process.stderr.write('Post "https://api.github.com/graphql": context deadline exceeded\n');
+    process.exit(124);
+  }
+  if (scenario === "early-transport" && early && attempt <= 4) {
+    process.stderr.write('Post "https://api.github.com/graphql": EOF\n');
+    process.exit(1);
+  }
+  const stale = scenario === "wrong-final" && attempt >= 2 || scenario === "edit-drift" && attempt >= 2 ||
+    scenario === "edit-lag" && attempt === 1 || scenario === "final-lag" && attempt === 2;
+  const repo = { full_name: "acme/widgets" };
+  const identity = { head: { repo, ref: branch, sha: stale ? "f".repeat(40) : remote() },
+    base: { repo, ref: base }, state: "open" };
+  const decoys = [
+    { ...identity, number: 31, head: { ...identity.head, repo: { full_name: "acme/widgets-fork" } } },
+    { ...identity, number: 32, base: { ...identity.base, ref: "other-base" }, head: { ...identity.head, ref: "other-head" } },
+    { ...identity, number: 33, base: { ...identity.base, repo: { full_name: "other/widgets" } } },
+  ];
+  const hidesCreated = scenario.startsWith("create-duplicate") && attempt === 2;
+  const owned = state?.open && !hidesCreated ? [{ ...state, ...identity, number: scenario === "replaced-final" && attempt === 2 ? 8 : 7,
+    auto_merge: state.armed ? {} : null }] : [];
+  if (scenario.startsWith("disarm-multiple") && !existsSync(key("disarmed-other"))) {
+    owned.push({ ...owned[0]!, number: 8, base: { ...identity.base, ref: "other-base" } });
+  }
+  if (scenario === "early-paginated") {
+    process.stdout.write(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({ ...decoys[0], number: index + 100 }))));
+    process.stdout.write(JSON.stringify([...decoys, ...owned]));
+  } else process.stdout.write(JSON.stringify([...decoys, ...owned]));
+} else if (group === "pr") {
   assert.equal(flag("-R"), "acme/widgets");
   assert.ok(action);
-  const fields = args.includes("--json") ? flag("--json") : "";
   if (action === "view") {
     assert.equal(args[2], "7");
     assert.ok(state);
@@ -38,42 +87,13 @@ if (group === "pr") {
       isCrossRepository: false, headRepositoryOwner: { login: "acme" }, headRepository: { name: "widgets" },
       headRefName: branch, headRefOid: remote(), baseRefName: scenario.endsWith("-retargeted") ? "new-base" : base,
       autoMergeRequest: state.armed ? {} : null, comments: state.comments }));
-  } else if (action === "list") {
-    assert.equal(flag("--head"), branch);
-    if (args.includes("--base")) assert.equal(flag("--base"), base);
-    const early = !args.includes("--base");
-    const lookup = early ? "early" : "list";
-    record(lookup);
-    const attempt = count(lookup);
-    if ((scenario === "first-504" && attempt === 1 && !early) ||
-        (scenario === "second-504" && attempt === 2 && !early) ||
-        (scenario === "no-op-504" && attempt === 1 && !early) ||
-        (scenario === "early-504" && attempt === 1 && early) ||
-        (scenario === "exhaust" && !early)) fail(504, "GraphQL: gateway timed out");
-    if (scenario === "early-exhaust" && early && attempt <= 4) fail(504, "GraphQL: timeout");
-    if (scenario === "early-forbidden" && early) fail(403, "Forbidden");
-    if (scenario === "wait-budget" && attempt === 1 && !early) fail(429, "Too Many Requests", 120);
-    if (scenario === "rate-message" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit");
-    if (scenario === "rate" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit", 7);
-    if (scenario === "timeout" && attempt === 2 && !early) {
-      process.stderr.write('Post "https://api.github.com/graphql": context deadline exceeded\n');
-      process.exit(124);
-    }
-    const identity = { headRepositoryOwner: { login: "acme" }, headRepository: { name: "widgets" },
-      headRefName: branch, headRefOid: (!early && ((scenario === "wrong-final" && attempt === 2) ||
-        (scenario === "edit-drift" && attempt === 2))) ? "f".repeat(40) : remote(), baseRefName: base, isCrossRepository: false };
-    const decoys = [
-      { ...identity, number: 31, isCrossRepository: true },
-      { ...identity, number: 32, baseRefName: "other-base", headRefName: "other-head" },
-      { ...identity, number: 33, headRepositoryOwner: { login: "different-owner" } },
-    ];
-    const owned = state?.open ? [{ ...identity, number: scenario === "replaced-final" && attempt === 2 ? 8 : 7, ...state, autoMergeRequest: state.armed ? {} : null }] : [];
-    // Like gh, return only the selected fields.
-    process.stdout.write(JSON.stringify([...decoys, ...owned].map(pr =>
-      Object.fromEntries(Object.entries(pr).filter(([field]) => fields.split(",").includes(field))))));
   } else {
-    record(action);
+    record(action === "merge" && args[2] === "8" ? "merge-other" : action);
     if (action === "create" || action === "edit") {
+      if (scenario.startsWith("create-duplicate") && count("create") === 2) {
+        assert.ok(state?.open, "an ambiguous create already applied");
+        fail(422, "A pull request already exists for this branch");
+      }
       assert.equal(state?.open ?? false, action === "edit", "never duplicate a create or edit an unowned PR");
       if (action === "create") {
         assert.equal(flag("--base"), base);
@@ -90,8 +110,11 @@ if (group === "pr") {
       assert.ok(remote(), "must push before PR mutation");
       save({ title: args.includes("--title") ? flag("--title") : state?.title,
         body: readFileSync(flag("--body-file"), "utf8"), open: true, armed: false, comments: [] });
-      if ((first && scenario === `${action}-applied`) || scenario === "create-last-applied") fail(504, "GraphQL: gateway timed out after commit");
-      process.stdout.write("https://github.com/acme/widgets/pull/7\n");
+      if (scenario === "create-duplicate-different") save({ ...JSON.parse(readFileSync(key("pr"), "utf8")), title: "Different proposal" });
+      if ((first && (scenario === `${action}-applied` || scenario.startsWith("create-duplicate"))) ||
+          scenario === "create-last-applied") fail(504, "GraphQL: gateway timed out after commit");
+      if (scenario === "create-delay-applied") fail(504, "Gateway timeout after commit", 120);
+      process.stdout.write(scenario === "numeric-receipt" ? "7\n" : "https://github.com/acme/widgets/pull/7\n");
     } else if (action === "close") {
       assert.ok(state?.open);
       assert.equal(args[2], "7");
@@ -104,9 +127,15 @@ if (group === "pr") {
     } else if (action === "merge") {
       assert.ok(args.includes("--disable-auto"));
       assert.ok(state?.armed);
-      assert.equal(args[2], "7");
       if (scenario === "disarm-retargeted") fail(504, "GraphQL: gateway timed out");
-      save({ ...state, armed: false });
+      if (scenario === "disarm-multiple-rate") fail(429, "Too Many Requests", 120);
+      if (scenario === "disarm-multiple") {
+        if (args[2] === "8") writeFileSync(key("disarmed-other"), "");
+        else fail(403, "Resource not accessible by integration");
+      } else {
+        assert.equal(args[2], "7");
+        save({ ...state, armed: false });
+      }
       if (scenario === "disarm-applied") fail(503, "GraphQL: service unavailable");
     } else assert.fail(`Unexpected PR operation: ${action}`);
   }
