@@ -121,18 +121,10 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
-          [[ "${publication_digest%% *}" == "81b0622206b7fecdf82a019d979c98887d20db9792bac80069521a33ef8be047" ]] ||
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
           source /dev/stdin <<< "${publication_library}"
-          if disarm_closeout_prs; then
-            exit 0
-          else
-            disarm_status=$?
-            if [[ "${disarm_status}" == 3 ]]; then
-              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "${GITHUB_ENV}"
-            fi
-            exit 1
-          fi
+          disarm_closeout_prs || exit 1
 
       - name: Require caller default branch
         id: caller_branch
@@ -1213,7 +1205,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
-          [[ "${publication_digest%% *}" == "81b0622206b7fecdf82a019d979c98887d20db9792bac80069521a33ef8be047" ]] ||
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
           source /dev/stdin <<< "${publication_library}"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
@@ -1527,7 +1519,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
-          [[ "${publication_digest%% *}" == "81b0622206b7fecdf82a019d979c98887d20db9792bac80069521a33ef8be047" ]] ||
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
           source /dev/stdin <<< "${publication_library}"
           disarm_closeout_prs

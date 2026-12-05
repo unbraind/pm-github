@@ -15,13 +15,15 @@ terminal even if rate-limit headers are present. An unrecognized error is
 reported without blindly resending. The closeout finalizer can recover a
 transient early revocation or helper load failure. A per-PR refusal does not
 prevent revoking other requests and is not retried during cleanup. An
-outstanding rate-limit wait stops cleanup for all PRs.
+outstanding provider wait stops cleanup for all PRs. If a valid numeric
+`Retry-After` cannot fit, no follow-up GitHub request is sent.
 
 Open-PR inventories are filtered by the automation repo owner and head
 branch, paginated, and checked locally for the repository and branches. A
 short-lived difference between the PR head and the pushed revision uses the
 same bounded lookup budget. A lost write response triggers a fresh lookup
-before another write, and the last ambiguous attempt can still be reconciled.
+before another write, and the last ambiguous attempt can still be reconciled once any required wait
+has elapsed.
 If a duplicate-create refusal follows a lost response, the workflow confirms
 the owned PR's intended title and body without another create. Caller CI
 receives a PR number only when the last lookup confirms ownership and the

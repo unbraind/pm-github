@@ -35,6 +35,9 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
   const lookup = early ? "early" : "list";
   record(lookup);
   const attempt = count(lookup);
+  if (scenario === "create-last-wait-applied" && !early && attempt === 5) {
+    assert.equal(readFileSync(key("sleeps"), "utf8").trim().split("\n").at(-1), "11", "wait before reconciliation");
+  }
   if ((scenario === "first-504" && attempt === 1 && !early) ||
       (scenario === "second-504" && attempt === 2 && !early) ||
       (scenario === "no-op-504" && attempt === 1 && !early) ||
@@ -92,7 +95,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     if (action === "create" || action === "edit") {
       if (scenario.startsWith("create-duplicate") && count("create") === 2) {
         assert.ok(state?.open, "an ambiguous create already applied");
-        fail(422, "A pull request already exists for this branch");
+        fail(422, "A pull request already exists for this branch", scenario === "create-duplicate-wait" ? 120 : undefined);
       }
       assert.equal(state?.open ?? false, action === "edit", "never duplicate a create or edit an unowned PR");
       if (action === "create") {
@@ -103,7 +106,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
       if (first && scenario === "edit-504") fail(504, "GraphQL: timeout");
       if (first && scenario === "edit-drift") fail(504, "GraphQL: timeout");
       if (first && scenario === "create-502") fail(502, "GraphQL: bad gateway");
-      if (scenario === "create-last-applied" && count("create") < 4) fail(504, "GraphQL: timeout");
+      if (scenario.startsWith("create-last-") && count("create") < 4) fail(504, "GraphQL: timeout");
       if (scenario === "permission-with-rate") fail(403, "Resource not accessible by integration; rate limit exceeded", 7);
       if (scenario === "forbidden") fail(403, "Forbidden (the operation did not time out)");
       if (scenario === "invalid") fail(422, "Unprocessable Entity: secondary rate limit");
@@ -113,7 +116,8 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
       if (scenario === "create-duplicate-different") save({ ...JSON.parse(readFileSync(key("pr"), "utf8")), title: "Different proposal" });
       if ((first && (scenario === `${action}-applied` || scenario.startsWith("create-duplicate"))) ||
           scenario === "create-last-applied") fail(504, "GraphQL: gateway timed out after commit");
-      if (scenario === "create-delay-applied") fail(504, "Gateway timeout after commit", 120);
+      if (scenario === "create-wait-budget-applied") fail(503, "Service unavailable after commit", 120);
+      if (scenario === "create-last-wait-applied") fail(503, "Service unavailable after commit", 11);
       process.stdout.write(scenario === "numeric-receipt" ? "7\n" : "https://github.com/acme/widgets/pull/7\n");
     } else if (action === "close") {
       assert.ok(state?.open);

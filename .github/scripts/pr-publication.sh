@@ -78,7 +78,7 @@ pr_retry() (
   shift 2
   local -a pr_args=("$@")
   local pr_deadline="${pr_deadline:-$((SECONDS + 90))}"
-  local trace delay time_left callback_status can_resend class=transient reason="no time remaining" ambiguous=0
+  local trace delay time_left callback_status can_resend wait_before_request class=transient reason="no time remaining" ambiguous=0
   trace="$(mktemp)" || return 1
   trap 'rm -f -- "$trace"' EXIT
   while (( attempt < 4 )); do
@@ -142,6 +142,11 @@ pr_retry() (
         # After an ambiguous create, a duplicate refusal may be the first
         # evidence that the earlier write applied. Read only; never resend.
         if [[ "$http" == 422 && "$operation" == "PR create" ]] && (( ambiguous )); then
+          if [[ -n "$after" ]]; then
+            reason="$reason. Retry-After prevents immediate reconciliation"
+            class=rate
+            break
+          fi
           callback_status=0
           reconcile_pr_write || callback_status=$?
           [[ "$callback_status" != 10 ]] || return 0
@@ -157,15 +162,30 @@ pr_retry() (
     if [[ "$after" =~ ^[0-9]{1,3}$ ]]; then
       delay=$((10#$after > delay ? 10#$after : delay))
     elif [[ -n "$after" ]]; then
-      # An unverified Retry-After never permits another GitHub request.
+      reason="$reason. Cannot verify Retry-After"
       class=rate
       break
     fi
     can_resend=0
+    wait_before_request=0
     if (( attempt < 4 && SECONDS + delay + 5 < pr_deadline )); then
-      sleep "$delay" || break
       can_resend=1
-    elif [[ "$class" == rate || -z "$reconcile" ]]; then
+      wait_before_request=1
+    elif [[ -n "$after" && -n "$reconcile" && "$class" != rate ]] && (( SECONDS + delay < pr_deadline )); then
+      # There is room for a read only, and the server's wait still applies.
+      wait_before_request=1
+    elif [[ "$class" == rate || -n "$after" || -z "$reconcile" ]]; then
+      if [[ -n "$after" ]]; then
+        reason="$reason. Retry-After prevents a follow-up within the retry budget"
+        class=rate
+      fi
+      break
+    fi
+    if (( wait_before_request )) && ! sleep "$delay"; then
+      if [[ -n "$after" || "$class" == rate ]]; then
+        reason="$reason. The required provider wait was interrupted"
+        class=rate
+      fi
       break
     fi
     if [[ -n "$reconcile" ]] && (( ambiguous || can_resend )); then
@@ -188,7 +208,14 @@ pr_retry() (
   fi
   printf '::error::%s failed after %s attempt(s) (%s). %s%s\n' \
     "$operation" "$attempt" "$reason" "${pr_recovery_note:-}" "$remedy" >&2
-  if [[ "$class" == rate ]]; then return 3; fi
+  if [[ "$class" == rate ]]; then
+    # Propagate the outstanding provider wait even when publication or a
+    # nested read, not the early disarm, was the operation that received it.
+    if [[ "$SYNC_BRANCH" == pm-github/closeout && -n "${GITHUB_ENV:-}" ]]; then
+      printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+    fi
+    return 3
+  fi
   if [[ "$class" == permission || "$class" == body || "$class" == refused ]]; then return 2; fi
   return 1
 )

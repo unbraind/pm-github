@@ -172,7 +172,7 @@ if [[ "${name}" == "${steps[0]}" || "\${SYNC_PUBLISHED:-false}" == true ]]; then
 ${shell(name, definition)}
 fi
 )`).join("\n"), root, loaderEnv);
-  if (["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario)) {
+  if ((kind === "closeout" && scenario === "create-wait-budget-applied") || ["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario)) {
     const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, loaderEnv);
     assert.equal(finalizer.code, 0, finalizer.out);
   }
@@ -194,8 +194,8 @@ const successes = [
   ["edit-applied", "list,edit,list,list,dispatch"],
   ["create-applied", "list,create,list,list,dispatch"],
   ["create-duplicate", "list,create,list,create,list,list,dispatch"],
-  ["create-delay-applied", "list,create,list,list,dispatch"],
   ["create-last-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
+  ["create-last-wait-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
   ["create-502", "list,create,list,create,list,dispatch"],
   ["second-504", "list,create,list,list,dispatch"],
   ["timeout", "list,create,list,list,dispatch"],
@@ -210,12 +210,24 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.publishedHead, r.head);
     assert.notEqual(r.publishedHead, r.baseline);
     assert.deepEqual(r.calls, calls.split(","));
-    assert.equal(r.sleeps, ({ rate: "7", "rate-header": "7", "rate-message": "60", "create-last-applied": "1\n2\n4", "create-delay-applied": "" } as Record<string, string>)[scenario] ?? "1");
+    assert.equal(r.sleeps, ({ rate: "7", "rate-header": "7", "rate-message": "60", "create-last-applied": "1\n2\n4", "create-last-wait-applied": "1\n2\n4\n11" } as Record<string, string>)[scenario] ?? "1");
     assert.equal(r.downloads, "load");
     assert.match(r.receipt, /SYNC_PR_NUMBER=7\nSYNC_PUBLISHED=true/);
     assert.match(r.handoff, /pr-url=https:\/\/github.com\/acme\/widgets\/pull\/7/);
     assert.match(r.handoff, /ci-confirmation=confirmed/);
     assert.match(r.handoff, /actions\/runs\/99/);
+  });
+  test(`PR retry replay: ${kind} honors an over-budget Retry-After even when create applied`, async t => {
+    const r = await replay(t, kind, "create-wait-budget-applied");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /PR create failed after 1 attempt\(s\).*HTTP 503.*Retry-After/);
+    assert.ok(r.out.includes(`Pushed head ${r.head} was left in place.`));
+    assert.deepEqual(r.calls, ["list", "create"]);
+    assert.equal(r.sleeps, "");
+    assert.equal(r.publishedHead, r.head);
+    assert.equal(r.pr?.open, true);
+    assert.equal(r.handoff, "");
+    assert.equal(r.receipt.includes("CLOSEOUT_DISARM_NO_RETRY=true"), kind === "closeout");
   });
   for (const [scenario, calls, error] of [
     ["exhaust", ["list", "list", "list", "list"], /Initial owned PR lookup failed after 4 attempt\(s\).*retry budget exhausted.*HTTP 504/],
@@ -224,6 +236,7 @@ for (const kind of ["sync", "closeout"] as const) {
     ["permission-with-rate", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 403.*token requires/],
     ["invalid", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 422.*Correct the refusal before rerunning/],
     ["numeric-receipt", ["list", "create"], /Cannot verify the created PR receipt/],
+    ["create-duplicate-wait", ["list", "create", "list", "create"], /HTTP 422.*Retry-After prevents immediate reconciliation/],
     ["create-duplicate-different", ["list", "create", "list", "create", "list"], /An owned PR exists with different publication metadata/],
     ["replaced-final", ["list", "create", "list"], /Cannot resolve the owned automation PR number/],
     ["wrong-final", ["list", "create", "list", "list", "list", "list"], /Cannot verify the owned automation PR at the expected head/],
@@ -238,8 +251,9 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.notEqual(r.publishedHead, r.baseline);
     assert.deepEqual(r.calls, calls);
     assert.equal(r.sleeps, ({ exhaust: "1\n2\n4", "wrong-final": "1\n2\n4", "edit-drift": "1\n1\n2\n4",
-      "create-duplicate-different": "1" } as Record<string, string>)[scenario] ?? "");
-    assert.equal(r.receipt, "");
+      "create-duplicate-different": "1", "create-duplicate-wait": "1" } as Record<string, string>)[scenario] ?? "");
+    const cleanupWait = kind === "closeout" && (scenario === "wait-budget" || scenario === "create-duplicate-wait");
+    assert.equal(r.receipt, cleanupWait ? "CLOSEOUT_DISARM_NO_RETRY=true" : "");
     assert.equal(r.handoff, "");
   });
   for (const scenario of ["no-op-504", "close-comment-applied"]) test(`PR retry replay: ${kind} ${scenario} closes once without dispatch`, async t => {
