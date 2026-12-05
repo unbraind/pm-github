@@ -1397,7 +1397,7 @@ test("searchDocumentToItem skips values matching neither shape", () => {
   }
 });
 
-test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and junk documents", () => {
+test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and junk documents", async () => {
   const wrapped = { id: "pm-1", title: "Wrapped", github_url: "https://github.com/acme/repo/issues/7", tags: ["gh:acme/repo#7"] };
   const raw = { id: "pm-2", title: "Raw", github_url: "https://github.com/acme/repo/issues/8", tags: ["gh:acme/repo#8"] };
   const documents = [{ metadata: wrapped, body: "" }, raw, undefined, null, {}];
@@ -1405,7 +1405,7 @@ test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and
   // This is the exact function the search provider calls, so reverting the guard
   // inside it fails this test — an inline expression at the call site could not be
   // reached without stubbing the provider's network I/O.
-  const docs = resolveSearchCorpus(documents, ".agents/pm");
+  const docs = await resolveSearchCorpus(documents, ".agents/pm");
   assert.equal(docs.length, 2, "junk entries must be skipped, not indexed as undefined");
 
   const index = indexByProvenance(docs);

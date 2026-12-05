@@ -9,11 +9,12 @@ import { spawnSync } from "node:child_process";
 import { init, create, get, getItemPath, getHistoryPath, listAllComplete, update, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionRegistrations, normalizeItemId, commitItemMutations, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import type { ExtensionApi } from "@unbrained/pm-cli/sdk/authoring";
-import { runImport, parseImportOptions, deriveAtomicItemId, importGithubAtomic, type GhIssue } from "../index.ts";
+import { runImport, readBlockerPmItems, parseImportOptions, deriveAtomicItemId, importGithubAtomic, type GhIssue } from "../index.ts";
 import { applyLocalIssueReferences, planLocalIssueReferences } from "../import-references.ts";
 import { selectRefreshTargets } from "../refresh.ts";
 import { buildGithubOwnershipIndex, ownershipStateOf } from "../import-ownership.ts";
 import { exploreGithubIdentities } from "../identity.ts";
+import { readGithubItemCorpus } from "../workspace.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
 
 const repo = "o/r";
@@ -286,6 +287,35 @@ for (const ambiguity of ["multiple mirrors", "inconsistent source kinds"]) {
     assert.deepEqual(await bytes(root, local.id), before);
   }));
 }
+
+test("host corpus, import and blockers see a runtime-only item type without read hooks", async t => tracker(true, async root => {
+  const harness = await createExtensionTestHarness({
+    manifest: { name: "investigation-fixture", version: "1.0.0", capabilities: ["schema"] },
+    activate(api: ExtensionApi) {
+      api.registerItemTypes([{ name: "Investigation", folder: "investigations", aliases: ["investigation"] }]);
+    },
+  }, { capabilities: ["schema"] });
+  await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+    setActiveExtensionRegistrations(harness.activation.registrations);
+    const { item } = await create({ title: "Runtime-only GitHub reference", type: "Investigation", tags: tag,
+      status: "blocked", blockedReason: "Waiting for GH-7" }, { pmRoot: root });
+    assert.ok(existsSync(join(root, "investigations", `${item.id}.toon`)));
+    let reads = 0;
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onWrite: [], onIndex: [], beforeMutation: [],
+      onRead: [{ name: "observe", layer: "project", run: () => { reads++; } }] });
+    const corpus = await readGithubItemCorpus(root);
+    const blocked = (await readBlockerPmItems(root)).find(row => row.id === item.id);
+    const preview = await sync(root, issue, true, true, true);
+    const result = {
+      corpus: corpus.items.some(row => row.id === item.id && row.type === "Investigation"),
+      blocker: blocked?.blockedReason === "Waiting for GH-7",
+      importReference: Array.isArray(preview.local_issue_references) && preview.local_issue_references.some(edge => edge.local_item === item.id && edge.kind === "related"),
+      readHooks: reads,
+    };
+    t.diagnostic(JSON.stringify({ ...result, importReceipt: preview.local_issue_references ?? null }));
+    assert.deepEqual(result, { corpus: true, blocker: true, importReference: true, readHooks: 0 });
+  });
+}));
 
 test("workspace-defined relationships coexist with builtin related edges in either direction", async () => tracker(false, async root => {
   await sync(root, issue, true, false);

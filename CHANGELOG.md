@@ -10,6 +10,7 @@
 - Recheck live GitHub comment markers after import planning ([pm-github-annotation-marker-recheck](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-marker-recheck.toon))
 - Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
 - Projects pull-only sync overwrites native Status edits made after planning ([pm-github-github-ee4d59c27b67-320](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-320.toon))
+- Upgrade the PM SDK and preserve importer policy and revision-bound closeout ([pm-github-github-ee4d59c27b67-317](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-317.toon))
 
 ## 2026.12.4 - 2026-12-04
 

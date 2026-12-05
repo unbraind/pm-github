@@ -579,8 +579,8 @@ test("an atomic import that meets a reserved item mid-transaction still refuses 
   const directory = mkdtempSync(join(tmpdir(), "pm-github-atomic-repair-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const pmRoot = join(directory, ".agents", "pm");
-  const client = { pmRoot, cwd: directory, author: "fixture", noExtensions: true };
-  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, client);
+  const client = { pmRoot, author: "fixture", noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { ...client, cwd: directory });
   // The item appears only after the import's own planning, inside its atomic
   // commit; the rethrow path must surface the repair refusal itself, not the
   // generic transaction-failure wrapper that would bury its typed code.
