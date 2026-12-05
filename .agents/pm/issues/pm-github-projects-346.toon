@@ -2,12 +2,17 @@ id: pm-github-projects-346
 title: Fix guarded Projects Status writes and receipts
 description: "Normalize board Status observations, guard planned tracker targets only, distinguish confirmed and unconfirmed writes, and verify Windows and Done coverage."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#346"
 created_at: "2026-12-05T06:56:59.730Z"
-updated_at: "2026-12-05T07:27:48.655Z"
+updated_at: "2026-12-05T11:31:58.746Z"
+closed_at: "2026-12-05T11:31:58.733Z"
+completed_at: "2026-12-05T11:31:58.733Z"
 author: codex-sol
+resolution: "Fixed by unbraind/pm-github#347, merged as e9dfc56."
+expected_result: "The fix for GitHub issue #346 lands with regressions that fail on revert, and exact-head CI passes."
+actual_result: unbraind/pm-github#347 merged as e9dfc56 with exact-head CI green and the evidence recorded on this item; issue #346 is closed.
 comments[10]{created_at,author,text}:
   "2026-12-05T06:57:03.460Z",codex-sol,"Plan: preserve fail-closed Status checks while scoping the tracker observation and making partial effects explicit. Prove each of the six changes with a targeted revert."
   "2026-12-05T07:02:06.947Z",codex-sol,"Implementation separates confirmed effects from failure receipts. Import computes actual writes before filtering history comparisons, including leaving linked no-op rows out. No remote request is retried when draft creation is unconfirmed."
@@ -32,4 +37,7 @@ docs[3]{path,scope}:
   CHANGELOG.md,project
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: Merged in unbraind/pm-github#347 (e9dfc56); GitHub issue #346 closed by that PR. github_url linked so the gated importer updates this item instead of creating a duplicate mirror.
+github_number: 346
+github_url: "https://github.com/unbraind/pm-github/issues/346"
 body: ""
