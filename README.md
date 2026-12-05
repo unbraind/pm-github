@@ -817,6 +817,17 @@ items. Ambiguity during planning stops preview and apply before writes.
 Native writes recheck the planned card against the current tracker links.
 If another item claims the card or the link moves after planning, the affected
 mutation stops and a fresh plan is required. Completed actions remain in place.
+Projects import and sync recheck the planned board Status and its field options
+in one GraphQL query before each guarded write. Imports and pulls check the board
+inside the native mutation guard, where they also compare tracker Status and
+check for intervening Status history under the native item lock. This includes edits that
+return Status to its starting value. A changed Status or missing item is
+reported as `conflict_newer_native_edit` in the summary and the receipt's
+`refusals`. A renamed or removed
+Status option is reported as `project_status_option_changed`. Import rechecks
+the board before closing after a content update or create. If that close is
+refused, the receipt records the prior write.
+In both cases, preview a fresh plan before applying again.
 An existing description that declares the item's verified issue or pull request
 is preserved. The Projects tag records the board-card link.
 
@@ -834,6 +845,15 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 - `--pull` (board → pm): updates each linked pm item's status from the board's Status column (status only — never touches title/body/tags).
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
+
+A push attempts to save one card's tracker link before starting the next. If a draft
+was created but its tracker tag could not be saved, rerun the push to recover
+the draft by its body marker. Keep that marker until the tracker link is saved.
+If another tracker item already claims the card, push refuses to change its Status.
+A Status refusal does not prevent saving a valid link, but lost tracker
+ownership does. A refusal receipt reports `board_item_added` only for confirmed
+creation. When GitHub returns an issue card without saying whether it created
+the card, the receipt reports `board_item_existing`.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

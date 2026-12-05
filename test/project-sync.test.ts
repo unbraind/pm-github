@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem } from "@unbrained/pm-cli/sdk";
+import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension from "../index.ts";
 import { projectItemTag } from "../projects.ts";
@@ -12,6 +13,7 @@ import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/
 import type { MockGithubHandler } from "./helpers/mock-github-server.ts";
 import { nodeScenario } from "./helpers/node-scenario.ts";
 import { appendedHistory } from "./helpers/history-assertions.ts";
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 
 const harness = createExtensionTestHarness(extension, {
   capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"],
@@ -81,15 +83,16 @@ async function own(root: string, id: string, githubUrl: string): Promise<void> {
 }
 
 /** Serve board discovery and inventory, handing actual mutations to the caller. */
-function board(nodes: BoardNode[], mutate?: MockGithubHandler, statusField = true): MockGithubHandler {
+function board(nodes: BoardNode[], mutate?: MockGithubHandler, statusField = true, added: string[] = []): MockGithubHandler {
+  const project = { id: "board", title: "Fixture board", statusField: statusField ? { id: "status", name: "Status", options: OPTIONS } : null };
   return (req, res, body, base) => {
     const call = JSON.parse(body) as GraphqlCall;
     if (call.query.includes("projectV2(number:")) {
-      jsonResponse(res, 200, { data: { organization: { projectV2: {
-        id: "board", title: "Fixture board", statusField: statusField ? { id: "status", name: "Status", options: OPTIONS } : null,
-      } } } });
+      jsonResponse(res, 200, { data: { organization: { projectV2: project } } });
     } else if (call.query.includes("items(first:")) {
       jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
+    } else if (call.query.includes("nodes(ids:")) {
+      jsonResponse(res, 200, projectStatusResponse(call.variables.ids as string[], project, [...nodes, ...added.map(id => ({ id }))]));
     } else if (mutate) {
       mutate(req, res, body, base);
     } else {
@@ -177,12 +180,14 @@ test("project sync applies draft and issue additions, status writes, and preserv
       : call.query.includes("addProjectV2ItemById") ? { addProjectV2ItemById: { item: { id: "new-issue" } } }
       : { updateProjectV2ItemFieldValue: { projectV2Item: { id: call.variables.i } } };
     jsonResponse(res, 200, { data });
-  }), async () => {
+  }, true, ["new-draft", "new-issue"]), async () => {
     const result = await sync(root, { apply: true });
     assert.deepEqual(result.result, { project: "acme/5", pushed: 3, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm" });
   });
   assert.equal(calls.filter(c => c.query.includes("updateProjectV2ItemFieldValue")).length, 3);
-  assert.deepEqual(calls.find(c => c.query.includes("addProjectV2DraftIssue"))?.variables, { p: "board", t: "Draft", b: "Local body" });
+  const draftRequest = calls.find(c => c.query.includes("addProjectV2DraftIssue"))?.variables;
+  assert.deepEqual({ ...draftRequest, b: undefined }, { p: "board", t: "Draft", b: undefined });
+  assert.match(String(draftRequest?.b), /^Local body\n\n<!-- pm-github-project-draft:v1:[a-f0-9]{64} -->$/);
   assert.deepEqual(calls.find(c => c.query.includes("issueOrPullRequest"))?.variables, { o: "acme", n: "widgets", num: 7 });
   assert.deepEqual(calls.find(c => c.query.includes("addProjectV2ItemById"))?.variables, { p: "board", c: "issue-node" });
   const after = items(root);
@@ -359,7 +364,7 @@ for (const prefer of ["pm", "github"]) {
     let mutations = 0;
     await withMockGithub(board([draft("linked")], (_req, res) => {
       mutations++;
-      jsonResponse(res, 200, { data: {} });
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "linked" } } } });
     }), async () => {
       const result = await sync(root, { push: true, pull: true, apply: true, prefer });
       assert.deepEqual(result.result, { project: "acme/5", pushed: prefer === "pm" ? 1 : 0, pushFailed: 0, pulled: prefer === "github" ? 1 : 0, pullFailed: 0, prefer });
@@ -399,8 +404,9 @@ test("project push continues after remote failures and fails when the entire bat
     if (call.query.includes("issueOrPullRequest")) jsonResponse(res, 200, { data: { repository: null } });
     else if (call.variables.t === "Rejected draft") jsonResponse(res, 200, { errors: [{ message: "Rejected by board" }] });
     else if (call.variables.t === "No id draft") jsonResponse(res, 200, { data: { addProjectV2DraftIssue: null } });
+    else if (call.query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "good" } } } });
     else jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "good" } } } });
-  }), async () => {
+  }, true, ["good"]), async () => {
     const { result, stderr } = await captureStderr(() => sync(root, { push: true, apply: true }));
     assert.deepEqual(result.result, { project: "acme/5", pushed: 1, pushFailed: 3, pulled: 0, pullFailed: 0, prefer: "pm" });
     assert.match(stderr.join("\n"), /could not resolve node id/);
@@ -441,22 +447,31 @@ test("empty project sync previews report nothing to push or pull", async t => {
   });
 });
 
-test("project sync reports a lost local item after a successful remote attachment", async t => {
-  const root = tracker(t);
-  const id = create(root, "Concurrent deletion");
-  await withMockGithub(board([], (_req, res, body) => {
-    const call = JSON.parse(body) as GraphqlCall;
-    if (call.query.includes("addProjectV2DraftIssue")) {
-      pm(root, ["delete", id, "--message", "Fixture concurrent deletion"]);
-      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "remote-created" } } } });
-    } else jsonResponse(res, 200, { data: {} });
-  }), async () => {
-    const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 1, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm" });
-    assert.match(stderr.join("\n"), /linked but tag write failed/);
+for (const statusField of [true, false]) {
+  test(`project sync reports a lost local item after attachment (${statusField ? "with" : "without"} board Status)`, async t => {
+    const root = tracker(t);
+    const id = create(root, "Concurrent deletion");
+    await withMockGithub(board([], (_req, res, body) => {
+      const call = JSON.parse(body) as GraphqlCall;
+      if (call.query.includes("addProjectV2DraftIssue")) {
+        pm(root, ["delete", id, "--message", "Fixture concurrent deletion"]);
+        jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "remote-created" } } } });
+      } else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "remote-created" } } } });
+    }, statusField, ["remote-created"]), async () => {
+      const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
+      const receipt = result.result as { pushed: number; pushFailed: number; refusals?: Array<{ outcome: string; priorWrite: string }> };
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], statusField ? [0, 1] : [1, 0]);
+      if (statusField) {
+        assert.equal(receipt.refusals?.[0]?.outcome, "conflict_newer_native_edit");
+        assert.equal(receipt.refusals?.[0]?.priorWrite, "board_item_added");
+      } else {
+        assert.equal(receipt.refusals, undefined);
+      }
+      assert.match(stderr.join("\n"), /linked but tag write failed/);
+    });
+    assert.deepEqual(items(root), []);
   });
-  assert.deepEqual(items(root), []);
-});
+}
 
 test("project sync validates the token and reference before contacting GitHub", async t => {
   const root = tracker(t);
@@ -563,31 +578,54 @@ test("project writers preserve 500 native comma atoms through import and sync wi
     } };
     const expected = new Map([[imported.id, beforeImport.tags!], [pushed.id, beforePush.tags!]]);
     const boundaries = new Map([[imported.id, 0], [pushed.id, 0]]);
-    /** Inject a peer's native mutation at every provider-response boundary, including after local planning. */
+    // Give the peer its own extension context, independent of the import's hook.
+    const applyPeerEdit = AsyncResource.bind(async (id: string, step: number) => {
+      await mutateItem({ pmRoot, settings, id, author: "peer", op: "update", mutate: document => {
+        document.metadata.tags = [...document.metadata.tags, `peer, step ${step}`];
+        return { changedFields: ["tags"] };
+      } });
+      expected.set(id, (await sdkGet(id, {}, { pmRoot })).item.tags!);
+    });
+    /** Inject peer edits at provider boundaries where the SDK has yet to lock the item. */
     function interleaved(id: string, handler: MockGithubHandler): MockGithubHandler {
       return async (...args) => {
         const step = boundaries.get(id)! + 1;
         boundaries.set(id, step);
-        await mutateItem({ pmRoot, settings, id, author: "peer", op: "update", mutate: document => {
-          document.metadata.tags = [...document.metadata.tags, `peer, step ${step}`];
-          return { changedFields: ["tags"] };
-        } });
-        expected.set(id, (await sdkGet(id, {}, { pmRoot })).item.tags!);
+        const { query } = JSON.parse(args[2]) as GraphqlCall;
+        if (id !== imported.id || !query.includes("nodes(ids:")) await applyPeerEdit(id, step);
         await handler(...args);
       };
     }
-    await withMockGithub(interleaved(imported.id, board([node])), async () => {
-      await (await harness).runCommand({ command: "github project import", args: ["acme/5"], options: {}, pmRoot, global: { json: true } });
+    // The import's Status query runs under the item lock. Inject the planned
+    // update's peer edit at SDK entry so it can commit before the lock is acquired.
+    const nativeUpdate = PmClient.prototype.update;
+    const updateBoundary = t.mock.method(PmClient.prototype, "update", async function (this: PmClient, ...args: Parameters<PmClient["update"]>) {
+      if (args[0] === imported.id) {
+        assert.equal(boundaries.get(imported.id), 2);
+        await applyPeerEdit(imported.id, 3);
+      }
+      return nativeUpdate.apply(this, args);
     });
+    try {
+      await withMockGithub(interleaved(imported.id, board([node])), async () => {
+        await (await harness).runCommand({ command: "github project import", args: ["acme/5"], options: {}, pmRoot, global: { json: true } });
+      });
+    } finally {
+      updateBoundary.mock.restore();
+    }
     const afterImport = (await sdkGet(imported.id, {}, { pmRoot })).item;
     assert.deepEqual(new Set(afterImport.tags), new Set([...expected.get(imported.id)!, projectItemTag(REF, "native-import")]));
-    await withMockGithub(interleaved(pushed.id, board([], (_req, res) => jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "native-push" } } } }))), async () => {
+    await withMockGithub(interleaved(pushed.id, board([], (_req, res, body) => {
+      const data = body.includes("addProjectV2DraftIssue") ? { addProjectV2DraftIssue: { projectItem: { id: "native-push" } } }
+        : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "native-push" } } };
+      jsonResponse(res, 200, { data });
+    }, true, ["native-push"])), async () => {
       const result = await sync(pmRoot, { apply: true, push: true, ids: pushed.id });
       assert.equal((result.result as { pushed: number }).pushed, 1);
     });
     const afterPush = (await sdkGet(pushed.id, {}, { pmRoot })).item;
     assert.deepEqual(new Set(afterPush.tags), new Set([...expected.get(pushed.id)!, projectItemTag(REF, "native-push")]));
-    assert.equal(boundaries.get(imported.id), 2);
-    assert.equal(boundaries.get(pushed.id), 4);
+    assert.equal(boundaries.get(imported.id), 3);
+    assert.equal(boundaries.get(pushed.id), 5);
   });
 });

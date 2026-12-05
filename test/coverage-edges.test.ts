@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 /** Behavior at optional-data boundaries, using real trackers and HTTP responses. */
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -192,11 +193,11 @@ test("Projects missing inventory connection returns an empty complete preview", 
 test("Projects existing issue import applies mapped open status", async t => {
   const root = tracker(t);
   const item = await sdk.create({ title: "Existing", type: "Task", tags: projectItemTag({ owner: "acme", number: 5 }, "linked") }, { pmRoot: root });
+  const nodes = [{ id: "linked", fieldValueByName: { name: "Todo", optionId: "todo" }, content: { __typename: "DraftIssue", title: "Updated" } }];
   await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
-    const query = (JSON.parse(body) as { query: string }).query;
-    jsonResponse(res, 200, { data: query.includes("projectV2(number:") ? { user: { projectV2: meta } } : { node: { items: { nodes: [
-      { id: "linked", fieldValueByName: { name: "Todo", optionId: "todo" }, content: { __typename: "DraftIssue", title: "Updated" } },
-    ], pageInfo: {} } } } });
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, nodes)
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: meta } } : { node: { items: { nodes } } } });
   }, async () => {
     await command(root, "github project import", {}, ["acme/5"]);
     const persisted = await sdk.get(item.item.id, {}, { pmRoot: root });

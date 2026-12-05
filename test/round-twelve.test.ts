@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 /** Complete review regressions use real SDK trackers, native writes and HTTP transport. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -160,10 +161,12 @@ for (const duplicate of [true, false]) test(`Round12 scoped project pull checks 
   const other = (await create({ title: "Peer", type: "Chore" }, { pmRoot: root })).item;
   await change(root, other.id, { external_ref: duplicate ? "gh:o/r#7" : "gh:o/r#8" });
   const before = await bytes(root, first.id);
+  const project = { id: "project", title: "Board", url: "https://example.test/board", statusField: { id: "status", name: "Status", options: [{ id: "progress", name: "In Progress" }] } };
+  const nodes = [{ id: "board", fieldValueByName: { name: "In Progress", optionId: "progress" }, content: { __typename: "Issue", title: "Board source", number: 7, repository: { nameWithOwner: repo } } }];
   await withMockGithub((_request, response, body) => {
-    const query = JSON.parse(body).query as string;
-    jsonResponse(response, 200, query.includes("projectV2(number:") ? { data: { user: { projectV2: { id: "project", title: "Board", url: "https://example.test/board", statusField: { id: "status", name: "Status", options: [{ id: "progress", name: "In Progress" }] } } } } }
-      : { data: { node: { items: { pageInfo: { hasNextPage: false }, nodes: [{ id: "board", fieldValueByName: { name: "In Progress", optionId: "progress" }, content: { __typename: "Issue", title: "Board source", number: 7, repository: { nameWithOwner: repo } } }] } } } });
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
   }, async () => {
     const action = () => harness.then(h => h.runCommand({ command: "github project sync", args: ["o/1"], options: { pull: true, apply: true, ids: first.id }, pmRoot: root, global: { json: true } }));
     if (duplicate) await assert.rejects(action, { code: "github_import_owner_conflict" });
@@ -205,7 +208,7 @@ for (const conflicting of [true, false]) test(`Round12 project pull rechecks pee
   const entry = buildProjectPullPlan(items, { owner: "o", number: 1 }, [{ id: "board", statusName: "In Progress", content: { typename: "Issue", title: "Board", repo, number: 7 } }]).entries[0]!;
   await change(root, peer.id, { external_ref: conflicting ? "gh:o/r#7" : "gh:o/r#8" });
   const before = await bytes(root, local.id);
-  const result = await applyPullEntry(entry, root);
+  const result = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(result.changed, !conflicting);
   if (conflicting) { assert.match(result.error!, /claimed by/); assert.deepEqual(await bytes(root, local.id), before); }
   else assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "in_progress");
@@ -221,7 +224,7 @@ for (const peerClaim of ["none", "moved", "competing"] as const) test(`Projects 
   if (peerClaim !== "none") await change(root, peer.id, { tags: [tag] });
   if (peerClaim === "moved") await change(root, local.id, { tags: [] });
   const before = await bytes(root, local.id);
-  const outcome = await applyPullEntry(entry, root);
+  const outcome = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(outcome.changed, peerClaim === "none", outcome.error ?? "Unexpected project result");
   if (peerClaim === "none") assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "closed");
   else {
@@ -245,11 +248,12 @@ for (const operation of ["create", "update"] as const) test(`Projects import rej
         await change(root, peer.id, { tags: [tag] });
       } },
     ] });
+    const project = { id: "board", title: "Fixture board" };
+    const nodes = [{ id: "card", content: { __typename: "DraftIssue", title: "Changed name" } }];
     await withMockGithub((_req, response, body) => {
-      const { query } = JSON.parse(body);
-      jsonResponse(response, 200, { data: query.includes("projectV2(number:") ? {
-        organization: { projectV2: { id: "board", title: "Fixture board" } },
-      } : { node: { items: { nodes: [{ id: "card", content: { __typename: "DraftIssue", title: "Changed name" } }], pageInfo: {} } } } });
+      const { query, variables } = JSON.parse(body);
+      jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+        : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
     }, async () => {
       const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
         command: "github project import", args: ["o/1"], pmRoot: root,
@@ -275,15 +279,16 @@ for (const shape of [
   if ("explicit" in shape) await change(root, local.id, { github_url: source.html_url });
   const initial = await bytes(root, local.id);
   const ext = await harness;
+  const project = { id: "board", title: "Fixture board" };
+  const nodes = [{
+    id: "card", fieldValueByName: { name: "Done" }, content: { __typename: shape.typename, title: "After board import", body: "New board body",
+      ...(shape.typename !== "DraftIssue" ? { number: 7, repository: { nameWithOwner: repo } } : {}),
+    },
+  }];
   await withMockGithub((_request, response, body) => {
-    const { query } = JSON.parse(body);
-    jsonResponse(response, 200, { data: query.includes("projectV2(number:") ? {
-      organization: { projectV2: { id: "board", title: "Fixture board" } },
-    } : { node: { items: { pageInfo: { hasNextPage: false }, nodes: [{
-      id: "card", fieldValueByName: { name: "Done" }, content: { __typename: shape.typename, title: "After board import", body: "New board body",
-        ...(shape.typename !== "DraftIssue" ? { number: 7, repository: { nameWithOwner: repo } } : {}),
-      },
-    }] } } } });
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+      : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
   }, async () => {
     const run = async (options: Record<string, boolean> = {}) => (await ext.runCommand({ command: "github project import", args: ["o/1"], pmRoot: root, options })).result;
     assert.deepEqual(await run({ "dry-run": true }), { dryRun: true, project: "o/1", wouldImport: 0, wouldUpdate: 1, planned: 1 });
@@ -340,7 +345,7 @@ test("Projects pull refuses a derived competing claim outside the selected items
   const updated = (await listAllComplete({}, { pmRoot: root })).items;
   const before = await bytes(root, selected.id);
   assert.throws(() => buildProjectPullPlan(scoped, ref, [card], undefined, undefined, updated), { code: "github_project_link_conflict" });
-  const outcome = await applyPullEntry(entry!, root);
+  const outcome = await applyPullEntry(entry!, root, { verifyBoard: async () => {} });
   assert.equal(outcome.changed, false);
   assert.match(outcome.error!, /claim the same project card/);
   assert.deepEqual(await bytes(root, selected.id), before);
