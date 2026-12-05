@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-05T05:10:59.878Z"
+updated_at: "2026-12-05T05:18:07.764Z"
 author: pm-github
-comments[33]{created_at,author,text}:
+comments[35]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -42,6 +42,8 @@ comments[33]{created_at,author,text}:
   "2026-12-05T05:07:20.984Z",codex-sol,"PRRT_kwDOTbN4pM7ABcUM revert proof: restoring only board_item_added for addProjectV2ItemById fails the reused-card receipt assertion, which expects board_item_existing and no Status mutation. GitHub returns the same card ID whether it created or reused the card."
   "2026-12-05T05:07:25.019Z",codex-sol,"PRRT_kwDOTbN4pM7ABcUQ revert proof: replacing the shared observation bracket with a single history capture before listing makes both pull and import report one successful transition instead of two. The edit committed before the list is already part of the planned-from Status. After-planning changes and cycles remain covered."
   "2026-12-05T05:10:54.661Z",codex-sol,"The four review classes fail on revert and pass their positive replays. Build, test compilation, types, docstrings, lint, duplication and ownership-inventory checks pass. Tracker validation reports no errors and eight existing advisories. The full linked command stays within the four-file budget, and the unchanged full-source coverage gate is checked on the pushed head."
+  "2026-12-05T05:15:36.639Z",codex-sol,"Greptile PRRT_kwDOTbN4pM7AB60m on f273b54 identifies a real recovery race. An intervening Projects import can claim an untagged draft for a second tracker item. The Status guard will check the proposed attachment against the current peer corpus before writing the board, reusing the association check already applied to the locked tag write."
+  "2026-12-05T05:18:01.160Z",codex-sol,"PRRT_kwDOTbN4pM7AB60m revert proof: disabling only the pre-Status peer association check while retaining the guarded tag write makes the create-with-lost-response, import, then retry replay issue one board Status mutation instead of zero. With the check in place the replay refuses the competing association, creates no duplicate draft and does not tag the original item. The ordinary attach and recovery controls still pass."
 files[14]{path,scope}:
   import-ownership.ts,project
   index.ts,project

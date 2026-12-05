@@ -617,6 +617,7 @@ const draftScenarios = [
   { name: "recovers a draft when the creation response never arrived", lostResponse: true, duplicateMarker: false },
   { name: "tags each draft before creating the next", lostResponse: false, duplicateMarker: false },
   { name: "refuses to recover an ambiguous draft marker", lostResponse: true, duplicateMarker: true },
+  { name: "does not change a recovered draft claimed by an intervening import", lostResponse: true, duplicateMarker: false, importBeforeReplay: true },
 ] as const;
 
 for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, async t => {
@@ -624,15 +625,18 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
   const first = (await create({ title: "First", type: "Task", status: "open", body: "Native draft body" }, sdk)).item;
   const second = (await create({ title: "Second", type: "Task", status: "open" }, sdk)).item;
   const lookalike = { id: "human-draft", content: { __typename: "DraftIssue", title: first.title, body: "Native draft body" } };
-  const nodes = [lookalike];
+  const importBeforeReplay = "importBeforeReplay" in scenario;
+  const board = importBeforeReplay ? project : { ...project, statusField: null };
+  const nodes: Array<typeof lookalike & { fieldValueByName?: { name: string; optionId: string } }> = [lookalike];
   const createdRows: Array<{ title: string; id: string }> = [];
   let earlierTagVisible = false;
+  let statusWrites = 0;
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: { ...project, statusField: null } } } });
+    if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: board } } });
     else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes } } } });
     else if (query.includes("nodes(ids:")) {
-      jsonResponse(res, 200, projectStatusResponse(variables.ids, { ...project, statusField: null }, nodes));
+      jsonResponse(res, 200, projectStatusResponse(variables.ids, board, nodes));
     } else if (query.includes("addProjectV2DraftIssue")) {
       if (createdRows.length && !scenario.lostResponse) {
         const earlier = createdRows[0]!;
@@ -640,7 +644,8 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
         earlierTagVisible = (await get(nativeId, {}, sdk)).item.tags!.includes(projectItemTag(ref, earlier.id));
       }
       const id = `remote-${createdRows.length + 1}`;
-      nodes.push({ id, content: { __typename: "DraftIssue", title: variables.t, body: variables.b } });
+      nodes.push({ id, content: { __typename: "DraftIssue", title: variables.t, body: variables.b },
+        ...(importBeforeReplay ? { fieldValueByName: { name: progress.name, optionId: progress.id } } : {}) });
       createdRows.push({ id, title: variables.t });
       if (scenario.lostResponse && createdRows.length === 1) {
         if (scenario.duplicateMarker) nodes.push({ ...nodes[1]!, id: "copied-marker" });
@@ -648,6 +653,9 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
       } else {
         jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id } } } });
       }
+    } else if (query.includes("updateProjectV2ItemFieldValue")) {
+      statusWrites++;
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: variables.i } } } });
     } else jsonResponse(res, 400, { errors: [{ message: "Unexpected request" }] });
   }, async () => {
     const ext = await harness;
@@ -664,6 +672,15 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
       assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
       if (scenario.duplicateMarker) {
         await assert.rejects(run({ ids: first.id }), /Multiple drafts carry the same tracker provenance/);
+        assert.equal(createdRows.length, 1);
+        assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
+      } else if (importBeforeReplay) {
+        const imported = await captureStderr(() => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot }));
+        assert.equal((imported.result.result as { imported: number }).imported, 2);
+        const { result, stderr } = await captureStderr(() => run({ ids: first.id }).catch(error => error));
+        assert.equal(statusWrites, 0, "a recovered card owned by a tracker peer must not have its Status changed");
+        assert.match(String(result), /Sync wrote nothing/);
+        assert.match(stderr.join("\n"), /Multiple tracker items claim the same project card/);
         assert.equal(createdRows.length, 1);
         assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
       } else {

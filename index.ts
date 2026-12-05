@@ -8221,7 +8221,12 @@ export async function applyPushEntry(
   pmRoot: string, token: string | undefined, projectItems: ProjectItem[], statuses?: GithubStatusRegistry,
 ): Promise<ProjectWriteResult> {
   const draft = entry.action === "add-draft" || entry.action === "recover-draft";
-  const validate = async (expected?: NativeProjectStatus) => {
+  const assertAttachment = (id: string, item: PmItem, peers: readonly PmItem[]) => {
+    const content: ProjectItemContent = draft ? { typename: "DraftIssue", title: entry.title }
+      : { typename: "Issue", title: entry.title, repo: entry.issueRepo, number: entry.issueNumber };
+    assertProjectWriteBinding({ ref, cards: [{ id, content }] }, id, item, peers);
+  };
+  const validate = async (expected?: NativeProjectStatus, attachingId?: string) => {
     const content = projectItems.find(item => item.id === entry.itemId)?.content;
     const repo = entry.issueRepo ?? content?.repo;
     const number = entry.issueNumber ?? content?.number;
@@ -8235,6 +8240,11 @@ export async function applyPushEntry(
     } else if (draft ? keys.length !== 0 : keys.length === 0 && !current.tags?.includes(projectItemTag(ref, entry.itemId!))) {
       throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing current board tag or draft authorization"]);
     } else if (repo && number && keys.length) assertGithubOwnershipConsistency(current, { id: current.id!, repo, number }, ownership);
+    if (attachingId) {
+      // A recovered or reused card may have acquired a tracker owner before the tag exists.
+      const tags = [...new Set(current.tags).add(projectItemTag(ref, attachingId))];
+      assertAttachment(attachingId, { ...current, tags }, ownership.items);
+    }
   };
   let itemId = entry.itemId;
   let priorWrite: ProjectRefusalReceipt["priorWrite"];
@@ -8264,7 +8274,7 @@ export async function applyPushEntry(
       const planned = getProjectPushStatus(entry);
       if (!planned) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
       await guardedProjectFieldWrite(meta, projectStatusReader(meta, token), id, planned.board,
-        { id: entry.targetOptionId, name: entry.targetOptionName! }, token, () => validate(planned.native));
+        { id: entry.targetOptionId, name: entry.targetOptionName! }, token, () => validate(planned.native, priorWrite ? id : undefined));
       statusWritten = true;
     }
   } catch (error) {
@@ -8276,13 +8286,11 @@ export async function applyPushEntry(
     const tag = projectItemTag(ref, id);
     const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
     const owners = draft ? [] : [`${entry.issueRepo}#${entry.issueNumber}`];
-    const content: ProjectItemContent = draft ? { typename: "DraftIssue", title: entry.title }
-      : { typename: "Issue", title: entry.title, repo: entry.issueRepo, number: entry.issueNumber };
     try {
       await withGithubItemConsistency(pmRoot, entry.pmId, owners, () => client.update(entry.pmId, {
         addTags: [tag], message: `Linked to GitHub project ${ref.owner}/${ref.number}`,
       }), (item, peers, phase) => {
-        if (phase === "after") assertProjectWriteBinding({ ref, cards: [{ id, content }] }, id, item, peers);
+        if (phase === "after") assertAttachment(id, item, peers);
       });
     } catch (failure) {
       const error = `linked but tag write failed — ${errorMessage(failure)}`;
