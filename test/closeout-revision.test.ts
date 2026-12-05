@@ -172,7 +172,7 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
+async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "competing_owner" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -188,14 +188,15 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
     await update(blocker, { status: "in_progress" }, sdk);
     if (mode !== "new_dependent") await addDependent();
     /** Apply a real peer ownership edit without changing the dependent’s blocker. */
-    const setOwner = async (repo: string) => mutateItem({
-      pmRoot: root, id: dependent, settings: await readSettings(root), author: "fixture", op: "update",
+    const setOwner = async (repo: string, id = dependent) => mutateItem({
+      pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update",
       mutate: document => {
         document.metadata.github_url = `https://github.com/${repo}/issues/7`;
         return { changedFields: ["github_url"] };
       },
     });
     if (mode === "foreign") await setOwner("other/project");
+    if (mode === "competing_owner") await setOwner(repo);
     const files = [getItemPath(root, "Issue", dependent), getHistoryPath(root, dependent)];
     let before = mode === "new_dependent" ? [] : files.map(file => readFileSync(file, "utf8"));
     const ownerCorrected = mode === "owner_corrected";
@@ -211,7 +212,7 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
       const number = Number(/\/pulls\/(\d+)/.exec(endpoint)?.[1]);
       const link = (id: string) => `Closes https://github.com/${repo}/blob/main/.agents/pm/issues/${id}.toon`;
       const body = number === 3 ? link(dependent) : number === 2 ? link(revisionThenForeign || directAfterRefusal ? other : dependent)
-        : [link(blocker), ...(!separatePr && !directAfterRefusal && (separatelyAuthorized || mode === "foreign_race") ? [link(dependent)] : [])].join("\n");
+        : [link(blocker), ...(!separatePr && !directAfterRefusal && (separatelyAuthorized || mode === "foreign_race" || mode === "competing_owner") ? [link(dependent)] : [])].join("\n");
       const value = endpoint.includes("/commits?") ? [] : endpoint.includes("/pulls/") ? { number,
         body, merged: true, commits: 0,
         merged_at: "2099-10-08T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: prUrl(number),
@@ -224,6 +225,11 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
       if (point === "selection" && (mode === "foreign_race" || directAfterRefusal && attempts === 0)) {
         await setOwner("other/project");
         before = files.map(file => readFileSync(file, "utf8"));
+      }
+      if (point === "selection" && mode === "competing_owner") {
+        // The target hash still matches. Both the unblock and the direct close must
+        // detect the new competing item at the ownership hook and retain its receipt.
+        await setOwner(repo, other);
       }
       if (point === "before_close") {
         attempts++;
@@ -277,7 +283,7 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
       assert.equal(held.candidates, undefined);
       assert.deepEqual(held.missing_evidence, [{ pr: 1, code: mode === "retry_changed" ? "item_revision_conflict" : "needs_review", reason: held.reason }]);
     }
-    if (mode === "foreign" || mode === "foreign_race" || revisionThenForeign) {
+    if (mode === "foreign" || mode === "foreign_race" || mode === "competing_owner" || revisionThenForeign) {
       const triggerPr = revisionThenForeign ? 2 : 1;
       const compact = compactCloseoutReport(report);
       const rows = compact.plan.filter(entry => entry.item === dependent);
@@ -313,7 +319,7 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "new_dependent", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "new_dependent", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "competing_owner", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 
