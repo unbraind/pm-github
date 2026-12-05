@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-05T01:51:20.104Z"
+updated_at: "2026-12-05T02:08:34.250Z"
 author: pm-github
-comments[12]{created_at,author,text}:
+comments[16]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
   "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
@@ -21,7 +21,11 @@ comments[12]{created_at,author,text}:
   "2026-12-05T01:42:24.490Z",codex-sol,"The shared Status comparison covers native pull update and close, import update and both close stages, and board writes for linked cards, draft additions and issue attachments. The table injects peer edits after planning and also replays deleted cards, deleted tracker items and changed field options. Board reads check bounded groups through one GraphQL nodes query."
   "2026-12-05T01:48:04.706Z",codex-sol,"The revert replay restored the base versions of index.ts, import-ownership.ts and projects.ts while retaining the generated table. All 24 tests failed, including both unchanged cases because the required batched re-read was missing. The native edit, deletion and option drift cases failed their receipt checks. A separate raw field mutation outside the restored guard failed the structural assertion."
   "2026-12-05T01:51:17.276Z",codex-sol,"The linked PM test command passed 90 tests across the three named Projects files. The final table passed 26 tests directly, including partial attachment provenance, missing mutation confirmation, retryable HTTP mutation failure and a failed re-read. The two added regressions also failed against the base runtime. Typecheck, package build, test compilation, lint, docstrings, duplication, ownership inventory and tracker validation passed."
-files[12]{path,scope}:
+  "2026-12-05T02:00:18.386Z",codex-sol,"Review on the first pushed head reproduced the Status-cycle gap. Capture each history stream position before reading the native planning corpus. Under the same item lock, inspect only later history records and refuse Status changes or stream replacement. An unrelated title edit is still allowed."
+  "2026-12-05T02:07:57.799Z",codex-sol,"The cycle review proof failed all six cycle and stream replacement cases on the first pushed runtime. Both independent title edit controls passed. The focused run passed those six cases with native history verification. Separate test reverts failed the push source Status check, the conflict-free content-only SDK argument check, and the second board check before a separate close. The mixed all-failed path now keeps its typed refusals in the error receipt."
+  "2026-12-05T02:08:02.104Z",codex-sol,The separate import close uses a new board observation after a create or content update. The remaining GraphQL batch-to-write interval is tracked in pm-github-project-board-read-window. Native Status and history are checked under the item lock.
+  "2026-12-05T02:08:28.625Z",codex-sol,"The focused review command passed 12 tests for native history, push sources, import argument boundaries, separate closes and existing sync selection. The complete named PM run is also being checked. Push source verification uses the complete native SDK snapshot."
+files[13]{path,scope}:
   import-ownership.ts,project
   index.ts,project
   projects.ts,project
@@ -33,6 +37,7 @@ files[12]{path,scope}:
   test/project-status-guard.test.ts,project
   test/project-sync.test.ts,project
   test/round-eighteen.test.ts,project
+  test/round-seventeen.test.ts,project
   test/round-twelve.test.ts,project
 tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/project-sync.test.ts test/projects.test.ts test/project-status-guard.test.ts,project,900,codex-sol,"2026-12-05T01:43:40.144Z",local_mutation,fix/projects-guard-planned-status

@@ -459,9 +459,12 @@ export interface PushPlanEntry {
   reason?: string;
 }
 
-const pushStatusObservations = new WeakMap<PushPlanEntry, Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">>();
+const pushStatusObservations = new WeakMap<PushPlanEntry, {
+  board: Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">;
+  native: NativeProjectStatus;
+}>();
 
-/** Read the immutable board Status observed when planning a push. */
+/** Read both Status values observed when planning a push. */
 export function getProjectPushStatus(entry: PushPlanEntry) {
   return pushStatusObservations.get(entry);
 }
@@ -570,7 +573,8 @@ export function buildProjectPushPlan(
         targetOptionName: targetOption.name,
       };
       pushStatusObservations.set(entry, {
-        statusOptionId: linked.statusOptionId, statusName: linked.statusName, updatedAt: linked.updatedAt,
+        board: { statusOptionId: linked.statusOptionId, statusName: linked.statusName, updatedAt: linked.updatedAt },
+        native: nativeProjectStatus(item, opts.statuses),
       });
       entries.push(entry);
       continue;
@@ -586,26 +590,16 @@ export function buildProjectPushPlan(
       });
       continue;
     }
-    if (issueKey) {
-      // Attach the existing issue rather than creating a duplicate draft.
-      entries.push({
-        action: "add-issue",
-        pmId: item.id,
-        title,
-        issueRepo: issueKey.repo,
-        issueNumber: issueKey.number,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    } else {
-      entries.push({
-        action: "add-draft",
-        pmId: item.id,
-        title,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    }
+    const entry: PushPlanEntry = {
+      action: issueKey ? "add-issue" : "add-draft",
+      pmId: item.id,
+      title,
+      ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}),
+      targetOptionId: targetOption?.id,
+      targetOptionName: targetOption?.name,
+    };
+    pushStatusObservations.set(entry, { board: {}, native: nativeProjectStatus(item, opts.statuses) });
+    entries.push(entry);
   }
 
   return { entries, statusSkipped };

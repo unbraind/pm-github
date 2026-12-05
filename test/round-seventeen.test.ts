@@ -441,11 +441,11 @@ test("markdown export renders owners and project pull needs the authority behind
     id: "board-item", statusName: "In Progress", content: { typename: "DraftIssue", title: "Native local item" },
   }]).entries;
   assert.ok(entry);
-  const detached = await applyPullEntry(structuredClone(entry), root);
+  const detached = await applyPullEntry(structuredClone(entry), root, { verifyBoard: async () => {} });
   assert.equal(detached.changed, false);
   assert.match(detached.error!, /Missing Projects pull authority/);
   assert.equal((await get(unowned.id!, {}, { pmRoot: root })).item.status, "open");
-  const pulled = await applyPullEntry(entry, root);
+  const pulled = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(pulled.changed, true);
   assert.equal((await get(unowned.id!, {}, { pmRoot: root })).item.status, "in_progress");
 }));

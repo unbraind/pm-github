@@ -455,7 +455,10 @@ test("project sync reports a lost local item after a successful remote attachmen
     } else jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "remote-created" } } } });
   }, true, ["remote-created"]), async () => {
     const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 1, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm" });
+    const receipt = result.result as { pushed: number; pushFailed: number; refusals: Array<{ outcome: string; priorWrite: string }> };
+    assert.deepEqual([receipt.pushed, receipt.pushFailed], [0, 1]);
+    assert.equal(receipt.refusals[0]!.outcome, "conflict_newer_native_edit");
+    assert.equal(receipt.refusals[0]!.priorWrite, "board_item_added");
     assert.match(stderr.join("\n"), /linked but tag write failed/);
   });
   assert.deepEqual(items(root), []);

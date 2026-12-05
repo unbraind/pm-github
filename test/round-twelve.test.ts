@@ -208,7 +208,7 @@ for (const conflicting of [true, false]) test(`Round12 project pull rechecks pee
   const entry = buildProjectPullPlan(items, { owner: "o", number: 1 }, [{ id: "board", statusName: "In Progress", content: { typename: "Issue", title: "Board", repo, number: 7 } }]).entries[0]!;
   await change(root, peer.id, { external_ref: conflicting ? "gh:o/r#7" : "gh:o/r#8" });
   const before = await bytes(root, local.id);
-  const result = await applyPullEntry(entry, root);
+  const result = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(result.changed, !conflicting);
   if (conflicting) { assert.match(result.error!, /claimed by/); assert.deepEqual(await bytes(root, local.id), before); }
   else assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "in_progress");
@@ -224,7 +224,7 @@ for (const peerClaim of ["none", "moved", "competing"] as const) test(`Projects 
   if (peerClaim !== "none") await change(root, peer.id, { tags: [tag] });
   if (peerClaim === "moved") await change(root, local.id, { tags: [] });
   const before = await bytes(root, local.id);
-  const outcome = await applyPullEntry(entry, root);
+  const outcome = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(outcome.changed, peerClaim === "none", outcome.error ?? "Unexpected project result");
   if (peerClaim === "none") assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "closed");
   else {
@@ -345,7 +345,7 @@ test("Projects pull refuses a derived competing claim outside the selected items
   const updated = (await listAllComplete({}, { pmRoot: root })).items;
   const before = await bytes(root, selected.id);
   assert.throws(() => buildProjectPullPlan(scoped, ref, [card], undefined, undefined, updated), { code: "github_project_link_conflict" });
-  const outcome = await applyPullEntry(entry!, root);
+  const outcome = await applyPullEntry(entry!, root, { verifyBoard: async () => {} });
   assert.equal(outcome.changed, false);
   assert.match(outcome.error!, /claim the same project card/);
   assert.deepEqual(await bytes(root, selected.id), before);
