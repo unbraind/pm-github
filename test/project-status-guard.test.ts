@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import fs, { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,6 +41,21 @@ async function tracker(t: TestContext) {
   await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, sdk);
   return sdk;
 }
+
+type PeerRunner = (file: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
+
+function runPeerStatusUpdate(root: string, id: string, platform = process.platform, run: PeerRunner = spawnSync) {
+  const win = platform === "win32";
+  return run(win ? "pm.cmd" : "pm", ["--path", root, "update", id, "--status", "open"], { encoding: "utf8", shell: win });
+}
+
+test("Projects early-Status peer starts the Windows pm.cmd shim through a shell", t => {
+  const fixture = { status: 0 } as SpawnSyncReturns<string>;
+  const run = t.mock.fn<PeerRunner>(() => fixture);
+  assert.equal(runPeerStatusUpdate("tracker", "fixture-id", "win32", run), fixture);
+  assert.deepEqual(run.mock.calls[0]!.arguments, ["pm.cmd", ["--path", "tracker", "update", "fixture-id", "--status", "open"],
+    { encoding: "utf8", shell: true }]);
+});
 
 const scenarios = [
   { name: "unchanged Status writes", expected: "in_progress" },
@@ -101,8 +116,7 @@ for (const mode of ["sync", "import"] as const) {
         const stat = Reflect.apply(statSync, fs, [file, options]);
         if (file === historyPath && !edited) {
           edited = true;
-          const peer = spawnSync(process.platform === "win32" ? "pm.cmd" : "pm",
-            ["--path", sdk.pmRoot, "update", linked.id, "--status", "open"], { encoding: "utf8" });
+          const peer = runPeerStatusUpdate(sdk.pmRoot, linked.id);
           assert.equal(peer.status, 0, peer.stderr);
         }
         return stat;
@@ -245,6 +259,38 @@ test("Projects import reports content committed before a native Status conflict 
   assert.equal(persisted.status, "open");
 });
 
+test("Projects push treats nullable Status fields as absent but still guards changed ids and names", async t => {
+  const sdk = await tracker(t);
+  const cases = [
+    { id: "null-option", planned: { name: todo.name }, live: { name: todo.name, optionId: null } },
+    { id: "null-name", planned: { optionId: todo.id }, live: { optionId: todo.id, name: null } },
+    { id: "id-changed", planned: { name: todo.name, optionId: todo.id }, live: { name: todo.name, optionId: done.id } },
+    { id: "name-changed", planned: { name: todo.name, optionId: todo.id }, live: { name: done.name, optionId: todo.id } },
+  ];
+  const inventory = cases.map(({ id, planned }) => ({ ...card(id), fieldValueByName: planned }));
+  const liveCards = cases.map(({ id, live }) => ({ ...card(id), fieldValueByName: live }));
+  for (const { id } of cases) await create({ title: id, type: "Task", status: "in_progress", tags: projectItemTag(ref, id) }, sdk);
+  const writes: string[] = [];
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, liveCards));
+    else if (query.includes("updateProjectV2ItemFieldValue")) {
+      writes.push(variables.i);
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: variables.i } } } });
+    } else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
+      ? { user: { projectV2: project } } : { node: { items: { nodes: inventory } } } });
+  }, async () => {
+    const ext = await harness;
+    const { result } = await captureStderr(() => ext.runCommand({
+      command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot,
+    }));
+    const receipt = result.result as { pushed: number; refusals: Array<{ outcome: string; itemId: string }> };
+    assert.deepEqual(writes.sort(), ["null-name", "null-option"]);
+    assert.equal(receipt.pushed, 2);
+    assert.deepEqual(receipt.refusals.map(row => [row.itemId, row.outcome]).sort(), [["id-changed", conflict], ["name-changed", conflict]]);
+  }));
+});
+
 test("Projects push refreshes each write group and sends an ambiguous field write once", async t => {
   const sdk = await tracker(t);
   const cases = ["unchanged", "changed", "deleted", "rename-target", "retryable-error", "missing-receipt", "partial-errors", "native-source-changed", "board-changed-during-apply"];
@@ -305,11 +351,12 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
       command: "github project sync", args: ["acme/5"], pmRoot: sdk.pmRoot, global: { json: true },
       options: { push: true, apply: true, ids: `${locals.get("changed")},${locals.get("missing-receipt")}` },
     }), error => {
-      assert.match(String(error), /Sync wrote nothing/);
+      assert.match(String(error), /Sync confirmed no writes.*1 unconfirmed.*build a fresh plan/);
       const { context } = error as { context?: { code?: string; verification_errors?: string[] } };
       assert.equal(context?.code, "project_apply_failed");
       assert.deepEqual(context?.verification_errors, [
         `${conflict} (changed, ${locals.get("changed")}): Board item Status changed after planning. Build a fresh plan.`,
+        `unconfirmed (missing-receipt, ${locals.get("missing-receipt")}): Projects Status write is unconfirmed: GitHub did not confirm the Projects Status write. Verify the board and build a fresh plan.`,
       ]);
       return true;
     }));
@@ -342,6 +389,40 @@ test("Projects push retains an attachment when automation sets Status before the
     assert.ok(server.requests.every(request => !request.body.includes("updateProjectV2ItemFieldValue")));
   }));
   assert.ok((await get(local.id, {}, sdk)).item.tags?.includes(projectItemTag(ref, attached.id)));
+});
+
+for (const status of [429, 503]) test(`Projects one-row sync keeps a confirmed draft and tag when its Status request receives HTTP ${status}`, async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
+  const draft = { id: "created", content: { __typename: "DraftIssue", title: local.title } };
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [draft]));
+    else if (query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, status, { errors: [{ message: "Status write failed" }] });
+    else if (query.includes("addProjectV2DraftIssue")) jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: draft.id } } } });
+    else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
+      ? { user: { projectV2: project } } : { node: { items: { nodes: [] } } } });
+  }, async server => {
+    const ext = await harness;
+    const { result, stderr } = await captureStderr(() => ext.runCommand({
+      command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot, global: { json: true },
+    }));
+    const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ pmId: string; itemId: string; outcome: string; confirmedEffects: boolean; message: string; priorWrite: string }> };
+    assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
+    const [failure] = receipt.writeFailures;
+    assert.equal(failure!.pmId, local.id);
+    assert.equal(failure!.itemId, draft.id);
+    assert.equal(failure!.outcome, status === 429 ? "confirmed" : "unconfirmed");
+    assert.equal(failure!.confirmedEffects, true);
+    assert.equal(failure!.priorWrite, "board_item_added");
+    assert.ok(failure!.message.includes(`HTTP ${status}`), failure!.message);
+    if (status === 503) assert.match(stderr.join("\n"), /1 unconfirmed.*build a fresh plan/);
+    else assert.doesNotMatch(stderr.join("\n"), /unconfirmed/);
+    assert.match(stderr.join("\n"), /pushed 1 \(1 failed\)/);
+    assert.doesNotMatch(stderr.join("\n"), /wrote nothing/);
+    assert.equal(server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue")).length, 1);
+  }));
+  assert.ok((await get(local.id, {}, sdk)).item.tags?.includes(projectItemTag(ref, draft.id)));
 });
 
 test("Projects pull fails closed when the batch re-read cannot verify the board", async t => {
@@ -592,7 +673,12 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
     });
     const isTagged = async () => (await get(local.id, {}, sdk)).item.tags!.includes(projectItemTag(ref, attached.id));
     if (loses === "after-attachment") {
-      const { stderr } = await captureStderr(() => assert.rejects(run, /Sync wrote nothing/));
+      const { result, stderr } = await captureStderr(run);
+      const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ outcome: string; confirmedEffects: boolean; priorWrite: string }> };
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
+      assert.equal(receipt.writeFailures[0]!.outcome, "confirmed");
+      assert.equal(receipt.writeFailures[0]!.confirmedEffects, true);
+      assert.equal(receipt.writeFailures[0]!.priorWrite, "board_item_existing");
       assert.equal(await isTagged(), false, "refused ownership must not create tracker provenance");
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else if (loses === "after-status") {
@@ -667,7 +753,13 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
       assert.equal(earlierTagVisible, true);
       assert.equal(createdRows.length, 2);
     } else {
-      await assert.rejects(run({ ids: first.id }), /Sync wrote nothing/);
+      await assert.rejects(run({ ids: first.id }), error => {
+        assert.match(String(error), /1 unconfirmed.*build a fresh plan/);
+        assert.doesNotMatch(String(error), /wrote nothing/);
+        assert.ok(error instanceof PmCliError);
+        assert.match(error.context?.verification_errors?.[0] ?? "", /draft creation is unconfirmed.*503/);
+        return true;
+      });
       assert.equal(createdRows.length, 1, "an ambiguous draft create must not retry in place");
       assert.deepEqual((await get(first.id, {}, sdk)).item.tags, []);
       if (scenario.duplicateMarker) {
@@ -725,6 +817,46 @@ test("Projects apply stops when history will not stabilize around the tracker ob
   assert.equal((await get(local.id, {}, sdk)).item.status, "open");
 });
 
+for (const churnTarget of ["unlinked", "unchanged", "written"] as const) test(`Projects import checks history only for tracker writes (${churnTarget})`, async t => {
+  const sdk = await tracker(t);
+  const local = (await create({ title: "Native", type: "Task", status: "open", tags: projectItemTag(ref, "linked") }, sdk)).item;
+  const unchanged = (await create({ title: "Already current", description: "GH project item acme/5 · draft issue",
+    type: "Task", status: "open", tags: projectItemTag(ref, "noop") }, sdk)).item;
+  const unlinked = (await create({ title: "Unlinked", type: "Task" }, sdk)).item;
+  const file = getHistoryPath(sdk.pmRoot, { unlinked, unchanged, written: local }[churnTarget].id);
+  const statSync = fs.statSync;
+  let appends = 0;
+  const churn = t.mock.method(fs, "statSync", (candidate: Parameters<typeof statSync>[0], options: Parameters<typeof statSync>[1]) => {
+    const stat = Reflect.apply(statSync, fs, [candidate, options]);
+    if (candidate === file) {
+      appends++;
+      fs.appendFileSync(file, '{"op":"update","patch":[{"path":"/metadata/title"}]}\n');
+    }
+    return stat;
+  });
+  const nodes = [card("linked", done, "New title"), card("noop", todo, unchanged.title)];
+  try {
+    await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+      const { query, variables } = JSON.parse(body);
+      jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+        : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+    }, async server => {
+      const ext = await harness;
+      const run = () => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
+      if (churnTarget === "written") {
+        await assert.rejects(run, /Tracker history changed while observing Projects Status/);
+        assert.equal(server.requests.length, 2);
+        assert.equal(appends, 4, "the written item changed on every observation attempt");
+      } else {
+        const { result } = await captureStderr(run);
+        assert.deepEqual(result.result, { imported: 0, updated: 1, skipped: 0, project: "acme/5", planned: 2 });
+        assert.ok(appends > 0);
+      }
+    }));
+  } finally { churn.mock.restore(); }
+  assert.equal((await get(local.id, {}, sdk)).item.status, churnTarget === "written" ? "open" : "closed");
+});
+
 test("Projects push does not treat a newly issue-owned item as an authorized draft", async t => {
   const sdk = await tracker(t);
   const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
@@ -745,9 +877,13 @@ test("Projects push does not treat a newly issue-owned item as an authorized dra
     } else jsonResponse(res, 400, { errors: [{ message: "Unexpected request" }] });
   }, async server => {
     const ext = await harness;
-    const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
+    const { result, stderr } = await captureStderr(() => ext.runCommand({
       command: "github project sync", args: ["acme/5"], options: { push: true, apply: true }, pmRoot: sdk.pmRoot,
-    }), /Sync wrote nothing/));
+    }));
+    const receipt = result.result as { pushed: number; pushFailed: number; writeFailures: Array<{ outcome: string; priorWrite: string }> };
+    assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
+    assert.equal(receipt.writeFailures[0]!.outcome, "confirmed");
+    assert.equal(receipt.writeFailures[0]!.priorWrite, "board_item_added");
     assert.match(stderr.join("\n"), /missing current board tag or draft authorization/);
     assert.ok(server.requests.every(request => !request.body.includes("updateProjectV2ItemFieldValue")));
   }));

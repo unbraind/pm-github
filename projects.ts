@@ -83,15 +83,18 @@ export interface ProjectItemContent {
   repo?: string;
 }
 
-export interface ProjectItem {
-  /** ProjectV2Item node id — the stable idempotency key. */
-  id: string;
+export interface BoardStatus {
   /** Board item modification time, when available. */
   updatedAt?: string;
   /** Selected Status option id, if any. */
   statusOptionId?: string;
   /** Selected Status option name, if any. */
   statusName?: string;
+}
+
+export interface ProjectItem extends BoardStatus {
+  /** ProjectV2Item node id — the stable idempotency key. */
+  id: string;
   content: ProjectItemContent;
 }
 
@@ -474,7 +477,7 @@ export function projectDraftBody(ref: ProjectRef, item: PmItemLike): string {
 }
 
 const pushStatusObservations = new WeakMap<PushPlanEntry, {
-  board: Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">;
+  board: BoardStatus;
   native: NativeProjectStatus;
 }>();
 
@@ -736,7 +739,7 @@ export function nativeProjectStatus(item: PmItemLike, statuses?: GithubStatusReg
 
 interface ProjectWriteBinding {
   scope: ProjectWriteScope;
-  board: Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">;
+  board: BoardStatus;
   owners: readonly string[];
   status?: NativeProjectStatus;
 }

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmClient } from "@unbrained/pm-cli/sdk";
+import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmCliError, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension from "../index.ts";
 import { projectItemTag } from "../projects.ts";
@@ -384,7 +384,9 @@ test("project pull preserves canceled lifecycle metadata and reports a failed te
   pm(root, ["update", closedId, "--status", "canceled", "--close-reason", "Fixture cancellation"]);
   await withMockGithub(board([draft("cancel", "Canceled", "cancel"), draft("terminal")]), async () => {
     const { stderr, result } = await captureStderr(() => sync(root, { pull: true, apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 1, prefer: "pm" });
+    const { writeFailures, ...summary } = result.result as { writeFailures: Array<{ outcome: string }> };
+    assert.deepEqual(summary, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 1, prefer: "pm" });
+    assert.deepEqual(writeFailures.map(row => row.outcome), ["not_attempted"]);
     assert.match(stderr.join("\n"), /1 failed/);
   });
   const local = items(root).find(i => i.title === "Cancel");
@@ -396,8 +398,8 @@ test("project push continues after remote failures and fails when the entire bat
   const root = tracker(t);
   const missing = create(root, "Missing issue", ["gh:acme/widgets#99"]);
   await own(root, missing, "https://github.com/acme/widgets/issues/99");
-  create(root, "Rejected draft");
-  create(root, "No id draft");
+  const rejected = create(root, "Rejected draft");
+  const noId = create(root, "No id draft");
   const ok = create(root, "Good draft");
   await withMockGithub(board([], (_req, res, body) => {
     const call = JSON.parse(body) as GraphqlCall;
@@ -408,10 +410,22 @@ test("project push continues after remote failures and fails when the entire bat
     else jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "good" } } } });
   }, true, ["good"]), async () => {
     const { result, stderr } = await captureStderr(() => sync(root, { push: true, apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 1, pushFailed: 3, pulled: 0, pullFailed: 0, prefer: "pm" });
+    const { writeFailures, ...summary } = result.result as { writeFailures: Array<{ outcome: string }> };
+    assert.deepEqual(summary, { project: "acme/5", pushed: 1, pushFailed: 3, pulled: 0, pullFailed: 0, prefer: "pm" });
+    assert.deepEqual(writeFailures.map(row => row.outcome).sort(), ["not_attempted", "unconfirmed", "unconfirmed"]);
     assert.match(stderr.join("\n"), /could not resolve node id/);
     assert.match(stderr.join("\n"), /returned no item id/);
-    await assert.rejects(sync(root, { push: true, apply: true, ids: missing }), /Sync wrote nothing; 1 operation/);
+    await assert.rejects(sync(root, { push: true, apply: true, ids: [missing, rejected, noId].join(",") }), error => {
+      assert.ok(error instanceof PmCliError);
+      assert.match(error.message, /Sync confirmed no writes; 3 operation.*2 unconfirmed/);
+      const failures = error.context.details?.writeFailures as Array<{ pmId: string; outcome: string; confirmedEffects: boolean; message: string }>;
+      const outcomes = new Map(failures.map(row => [row.pmId, row.outcome]));
+      assert.deepEqual(outcomes, new Map([[missing, "not_attempted"], [rejected, "unconfirmed"], [noId, "unconfirmed"]]));
+      assert.ok(failures.every(row => !row.confirmedEffects));
+      assert.match(failures.find(row => row.pmId === missing)!.message, /could not resolve node id/);
+      assert.ok(error.context.verification_errors?.some(message => message.includes(missing) && message.includes("could not resolve node id")));
+      return true;
+    });
   });
   assert.ok(items(root).find(i => i.id === ok)?.tags?.includes(projectItemTag(REF, "good")));
   assert.deepEqual(items(root).find(i => i.id === missing)?.tags, ["gh:acme/widgets#99"]);
@@ -428,7 +442,7 @@ test("project push attaches an issue without a Status field and rejects a missin
       : { addProjectV2ItemById: omitId ? {} : { item: { id: "attached" } } };
     jsonResponse(res, 200, { data });
   }, false), async server => {
-    await assert.rejects(sync(root, { apply: true, push: true }), /Sync wrote nothing/);
+    await assert.rejects(sync(root, { apply: true, push: true }), /Sync confirmed no writes.*1 unconfirmed/);
     omitId = false;
     const result = await sync(root, { apply: true, push: true });
     assert.equal((result.result as { pushed: number }).pushed, 1);
@@ -460,7 +474,7 @@ for (const statusField of [true, false]) {
     }, statusField, ["remote-created"]), async () => {
       const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
       const receipt = result.result as { pushed: number; pushFailed: number; refusals?: Array<{ outcome: string; priorWrite: string }> };
-      assert.deepEqual([receipt.pushed, receipt.pushFailed], statusField ? [0, 1] : [1, 0]);
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
       if (statusField) {
         assert.equal(receipt.refusals?.[0]?.outcome, "conflict_newer_native_edit");
         assert.equal(receipt.refusals?.[0]?.priorWrite, "board_item_added");

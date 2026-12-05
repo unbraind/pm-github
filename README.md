@@ -851,9 +851,17 @@ was created but its tracker tag could not be saved, rerun the push to recover
 the draft by its body marker. Keep that marker until the tracker link is saved.
 If another tracker item already claims the card, push refuses to change its Status.
 A Status refusal does not prevent saving a valid link, but lost tracker
-ownership does. A refusal receipt reports `board_item_added` only for confirmed
-creation. When GitHub returns an issue card without saying whether it created
-the card, the receipt reports `board_item_existing`.
+ownership does. The `writeFailures` receipt distinguishes confirmed side effects,
+unconfirmed remote writes, and rows stopped before a write. A row can count as
+both pushed and failed if, for example, draft creation succeeded but the Status
+write did not. A failed row's `confirmedEffects` flag is independent of its
+`outcome`, so an unconfirmed Status write stays visible even after a confirmed
+creation. The receipt reports `board_item_added` only for confirmed creation, or
+`board_item_existing` when GitHub confirmed an association without confirming
+creation. If a remote write is unconfirmed, verify the board and build a fresh plan. A fresh
+push plan can recover a draft by its body marker without creating it again.
+The Status re-read is not atomic with the GitHub mutation. The recovery marker
+also does not serialize two applies that both start before either draft exists.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

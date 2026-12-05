@@ -224,6 +224,12 @@ for (const peerClaim of ["none", "moved", "competing"] as const) test(`Projects 
   if (peerClaim !== "none") await change(root, peer.id, { tags: [tag] });
   if (peerClaim === "moved") await change(root, local.id, { tags: [] });
   const before = await bytes(root, local.id);
+  if (peerClaim === "none") {
+    const detached = await applyPullEntry(structuredClone(entry), root, { verifyBoard: async () => assert.fail("Detached plan cannot reach GitHub") });
+    assert.equal(detached.outcome, "not_attempted");
+    assert.match(detached.error!, /Missing Projects pull authority/);
+    assert.deepEqual(await bytes(root, local.id), before);
+  }
   const outcome = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(outcome.changed, peerClaim === "none", outcome.error ?? "Unexpected project result");
   if (peerClaim === "none") assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "closed");
@@ -279,20 +285,31 @@ for (const shape of [
   if ("explicit" in shape) await change(root, local.id, { github_url: source.html_url });
   const initial = await bytes(root, local.id);
   const ext = await harness;
-  const project = { id: "board", title: "Fixture board" };
+  const done = { id: "done", name: "Done" };
+  const project = { id: "board", title: "Fixture board", statusField: { id: "status", name: "Status", options: [done] } };
+  const renameOnClose = shape.typename === "DraftIssue";
+  let statusReads = 0;
   const nodes = [{
-    id: "card", fieldValueByName: { name: "Done" }, content: { __typename: shape.typename, title: "After board import", body: "New board body",
+    id: "card", fieldValueByName: { name: done.name, optionId: done.id }, content: { __typename: shape.typename, title: "After board import", body: "New board body",
       ...(shape.typename !== "DraftIssue" ? { number: 7, repository: { nameWithOwner: repo } } : {}),
     },
   }];
   await withMockGithub((_request, response, body) => {
     const { query, variables } = JSON.parse(body);
-    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+    const liveProject = query.includes("nodes(ids:") && renameOnClose && ++statusReads === 2
+      ? { ...project, statusField: { ...project.statusField, options: [{ ...done, name: "Shipped" }] } } : project;
+    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, liveProject, nodes)
       : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
   }, async () => {
     const run = async (options: Record<string, boolean> = {}) => (await ext.runCommand({ command: "github project import", args: ["o/1"], pmRoot: root, options })).result;
     assert.deepEqual(await run({ "dry-run": true }), { dryRun: true, project: "o/1", wouldImport: 0, wouldUpdate: 1, planned: 1 });
     assert.deepEqual(await bytes(root, local.id), initial);
+    if (renameOnClose) {
+      const refused = await run() as { refusals: Array<{ outcome: string; priorWrite: string }> };
+      assert.equal(refused.refusals?.[0]?.outcome, "project_status_option_changed");
+      assert.equal(refused.refusals[0]!.priorWrite, "tracker_content_updated");
+      assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "open");
+    }
     assert.deepEqual(await run(), { imported: 0, updated: 1, skipped: 0, project: "o/1", planned: 1 });
     const item = (await get(local.id, {}, { pmRoot: root })).item;
     assert.equal(item.title, "After board import");
