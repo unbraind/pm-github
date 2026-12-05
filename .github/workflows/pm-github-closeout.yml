@@ -110,21 +110,21 @@ jobs:
       # Revoke a previous run's request before guards, installs, evidence reads or pushes.
       - name: Disarm previous closeout auto-merge
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           printf 'CLOSEOUT_AUTOMERGE_ALLOWED=false\n' >> "${GITHUB_ENV}"
-          # Use the caller identity and fixed branch, even when input validation fails.
-          # Filter same-repository heads; a fork using the same branch is never ours.
-          numbers="$(gh pr list -R "${CALLING_REPOSITORY}" --head pm-github/closeout --state open \
-            --json number,headRepository,headRepositoryOwner,isCrossRepository,autoMergeRequest \
-            | jq -r --arg repository "${CALLING_REPOSITORY}" \
-              '.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository and .autoMergeRequest != null) | .number')"
-          while IFS= read -r number; do
-            [[ -n "${number}" ]] || continue
-            gh pr merge "${number}" -R "${CALLING_REPOSITORY}" --disable-auto
-          done <<< "${numbers}"
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
+          disarm_closeout_prs || exit 1
 
       - name: Require caller default branch
         id: caller_branch
@@ -1192,6 +1192,7 @@ jobs:
 
       - name: Commit gated closeout changes and open review PR
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
@@ -1199,22 +1200,14 @@ jobs:
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           verify_changelog_policy
           gate_sync_change
-          # gh pr list --head matches branch names, and a fork can open a PR
-          # from a branch with the same name, so filter the results to PRs whose
-          # head repository is this repository (never trust .[0] alone).
-          own_open_pr() {
-            gh pr list -R "${REPOSITORY}" --head "${SYNC_BRANCH}" --base "${DEFAULT_BRANCH}" --state open \
-              --json number,headRepository,headRepositoryOwner,isCrossRepository \
-              | jq -r --arg repository "${REPOSITORY}" \
-                '[ .[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository) | .number ][0] // empty'
-          }
-          close_own_open_pr() {
-            local number
-            number="$(own_open_pr)"
-            if [[ -n "${number}" ]]; then
-              gh pr close "${number}" -R "${REPOSITORY}" --comment "No delivered tracker items remain to close; closing this review PR."
-            fi
-          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;
             # publish regenerated output only alongside tracker changes.
@@ -1226,7 +1219,7 @@ jobs:
             echo "No delivered tracker items closed; no branch or PR is needed."
             # A stale own review PR would still look actionable although this
             # run has no change to propose, so close it before returning.
-            close_own_open_pr
+            close_own_open_pr "No delivered tracker items remain to close; closing this review PR."
             exit 0
           fi
           git diff --cached --check
@@ -1278,31 +1271,7 @@ jobs:
             echo "::error::Closeout branch push failed. Check the branch lease. If the remote denies write access, the token requires contents:write access."
             exit 1
           fi
-          pr_number="$(own_open_pr)"
-          if [[ -z "${pr_number}" ]]; then
-            pr_command=(create --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}")
-          else
-            pr_command=(edit "${pr_number}")
-          fi
-          pr_error="${RUNNER_TEMP}/pm-github-closeout-pr.err"
-          if ! gh pr "${pr_command[@]}" -R "${REPOSITORY}" --title "${closeout_title}" --body-file "${body_file}" > /dev/null 2> "${pr_error}"; then
-            # Recognize known GitHub errors without disclosing arbitrary response text.
-            if grep -qiF 'Body is too long' "${pr_error}"; then
-              refusal_reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)."
-            elif grep -qiE 'rate[- ]limit (exceeded|reached)|secondary rate limit|too many requests|HTTP 429' "${pr_error}"; then
-              refusal_reason="GitHub rate-limited the closeout PR operation. Wait for the rate limit to reset before retrying."
-            elif grep -qiE 'resource not accessible by integration|not permitted to create or approve pull requests' "${pr_error}"; then
-              refusal_reason="Closeout PR publication refused. The token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs."
-            else
-              refusal_reason="GitHub refused to create or update the closeout PR. Review the GitHub PR operation and retry."
-            fi
-            # The fixed message is safe even if a legacy extension cannot render it.
-            printf 'error: %s\n' "${refusal_reason}" > "${pr_error}"
-            report_workflow_failure /dev/null "${pr_error}" /dev/null "The closeout branch was pushed. Rerun closeout to retry publication." "${refusal_reason}"
-            exit 1
-          fi
-          pr_number="$(own_open_pr)"
-          [[ "${pr_number}" =~ ^[0-9]+$ ]] || { echo "::error::Cannot resolve the owned automation PR number."; exit 1; }
+          pr_number="$(publish_owned_pr "${closeout_title}" "${body_file}" "${closeout_title}" "$(git rev-parse HEAD)" "The closeout branch was pushed. Rerun closeout to retry publication.")"
           export SYNC_PR_NUMBER="${pr_number}"
           printf 'SYNC_PR_NUMBER=%s\n' "${pr_number}" >> "${GITHUB_ENV}"
           export SYNC_PUBLISHED=true
@@ -1535,17 +1504,22 @@ jobs:
       - name: Disarm closeout auto-merge on unsuccessful landing
         if: ${{ always() && (failure() || cancelled() || env.CLOSEOUT_AUTOMERGE_ALLOWED != 'true') }}
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          # Use the caller identity and fixed branch, even when input validation fails.
-          # Filter same-repository heads; a fork using the same branch is never ours.
-          numbers="$(gh pr list -R "${CALLING_REPOSITORY}" --head pm-github/closeout --state open \
-            --json number,headRepository,headRepositoryOwner,isCrossRepository,autoMergeRequest \
-            | jq -r --arg repository "${CALLING_REPOSITORY}" \
-              '.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository and .autoMergeRequest != null) | .number')"
-          while IFS= read -r number; do
-            [[ -n "${number}" ]] || continue
-            gh pr merge "${number}" -R "${CALLING_REPOSITORY}" --disable-auto
-          done <<< "${numbers}"
+          # Retry transient early failures (including an unavailable helper),
+          # but never bypass a rate-limit wait or redo a refused inventory.
+          # The helper skips only the individual PRs it already refused.
+          [[ "${CLOSEOUT_DISARM_NO_RETRY:-false}" != true ]] || exit 0
+          [[ "${CLOSEOUT_DISARM_LOOKUP_REFUSED:-false}" != true ]] || exit 0
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
+          disarm_closeout_prs

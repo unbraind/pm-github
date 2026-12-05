@@ -898,6 +898,7 @@ jobs:
 
       - name: Commit gated sync changes and open review PR
         env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
@@ -905,22 +906,14 @@ jobs:
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           verify_changelog_policy
           gate_sync_change
-          # gh pr list --head matches branch names, and a fork can open a PR
-          # from a branch with the same name, so filter the results to PRs whose
-          # head repository is this repository (never trust .[0] alone).
-          own_open_pr() {
-            gh pr list -R "${REPOSITORY}" --head "${SYNC_BRANCH}" --base "${DEFAULT_BRANCH}" --state open \
-              --json number,headRepository,headRepositoryOwner,isCrossRepository \
-              | jq -r --arg repository "${REPOSITORY}" \
-                '[ .[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository) | .number ][0] // empty'
-          }
-          close_own_open_pr() {
-            local number
-            number="$(own_open_pr)"
-            if [[ -n "${number}" ]]; then
-              gh pr close "${number}" -R "${REPOSITORY}" --comment "The tracker already matches GitHub, so this sync no longer proposes a change; closing this review PR."
-            fi
-          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;
             # publish regenerated output only alongside tracker changes.
@@ -938,7 +931,7 @@ jobs:
             fi
             # A stale own review PR would still look actionable although this
             # run has no change to propose, so close it before returning.
-            close_own_open_pr
+            close_own_open_pr "The tracker already matches GitHub, so this sync no longer proposes a change; closing this review PR."
             exit 0
           fi
           git diff --cached --check
@@ -993,17 +986,10 @@ jobs:
               cat "${curation_file}"
             fi
           } > "${body_file}"
-          pr_number="$(own_open_pr)"
-          if [[ -z "${pr_number}" ]]; then
-            gh pr create -R "${REPOSITORY}" --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}" --title "chore(pm): sync GitHub issues (gated)" --body-file "${body_file}"
-          else
-            gh pr edit "${pr_number}" -R "${REPOSITORY}" --body-file "${body_file}"
-          fi
+          pr_number="$(publish_owned_pr "chore(pm): sync GitHub issues (gated)" "${body_file}" "" "$(git rev-parse HEAD)" "The sync branch was pushed. Rerun sync to retry publication.")"
           if [[ -s "${curation_file}" ]]; then
             cat "${curation_file}" >> "${GITHUB_STEP_SUMMARY}"
           fi
-          pr_number="$(own_open_pr)"
-          [[ "${pr_number}" =~ ^[0-9]+$ ]] || { echo "::error::Cannot resolve the owned automation PR number."; exit 1; }
           export SYNC_PR_NUMBER="${pr_number}"
           printf 'SYNC_PR_NUMBER=%s\n' "${pr_number}" >> "${GITHUB_ENV}"
           export SYNC_PUBLISHED=true
