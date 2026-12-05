@@ -1,0 +1,11 @@
+id: pm-github-publication-step-isolation
+title: Isolate caller processing from credential-bearing workflow steps
+description: Follow up separately from PR publication retry work. Review isolation of caller-side npm steps and verify that credential-bearing steps consume only trusted workflow code and validated data.
+type: Task
+status: open
+priority: 2
+tags[2]: hardening,workflow
+created_at: "2026-12-05T10:56:23.452Z"
+updated_at: "2026-12-05T10:56:23.452Z"
+author: codex-sol
+body: ""

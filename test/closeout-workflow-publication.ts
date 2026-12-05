@@ -395,13 +395,17 @@ publicationTest("a no-op closeout skips a failing caller check, discards changel
   const changelog = join(f.root, "CHANGELOG.md");
   const original = readFileSync(changelog);
   f.env.NO_DELIVERY = "true";
+  const staleHead = f.git("rev-parse", "HEAD");
+  f.git("push", "origin", `HEAD:refs/heads/${branch}`);
   writeFileSync(f.env.PR_STATE!, "");
   const result = await f.run([...setup, ...finish]);
   assert.equal(result.code, 0, result.out);
   assert.doesNotMatch(result.out, /^> (?:\S+ )?changelog:check$/m);
   assert.match(result.out, /no branch or PR/);
   assert.match(result.out, /changelog differs from a fresh regeneration/);
-  unpublished(f.git);
+  const lease = readFileSync(f.env.GITHUB_ENV!, "utf8").split("\n").find(line => line.startsWith("SYNC_LEASE="));
+  assert.equal(lease, `SYNC_LEASE=${staleHead}`, "the workflow tracked the real stale PR revision");
+  assert.equal(f.git("ls-remote", "--exit-code", "origin", `refs/heads/${branch}`), `${staleHead}\trefs/heads/${branch}`);
   assert.equal(existsSync(f.env.PR_STATE!), false);
   const calls = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.match(calls, /^pr close 7 /m);
@@ -537,7 +541,7 @@ publicationTest("behavioural revert: removing the publication no-op guards opens
   const prepared = await f.run(setup);
   assert.equal(prepared.code, 0, prepared.out);
   await update(f.id, { title: "Caller observation without delivery" }, { pmRoot: f.pmRoot, noExtensions: true });
-  const guard = 'if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then';
+  const guard = '\n          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then';
   const prepare = workflow.indexOf("      - name: " + preparePublication);
   const policy = workflow.indexOf("      - name: Check caller changelog policy");
   const publish = workflow.indexOf("      - name: Commit gated closeout changes and open review PR");
@@ -545,9 +549,11 @@ publicationTest("behavioural revert: removing the publication no-op guards opens
   // Removing the publication guard also needs to let the prepare step render.
   const preparation = workflow.slice(prepare, policy);
   const publication = workflow.slice(publish);
-  assert.ok(preparation.includes(guard) && publication.includes(guard));
-  const mutant = workflow.slice(0, prepare) + preparation.replace(guard, "if false; then") +
-    workflow.slice(policy, publish) + publication.replace(guard, "if false; then");
+  // The equivalent helper-failure predicate is nested and must stay intact.
+  assert.equal(preparation.split(guard).length, 2, "one top-level preparation guard");
+  assert.equal(publication.split(guard).length, 2, "one top-level publication guard");
+  const mutant = workflow.slice(0, prepare) + preparation.replace(guard, "\n          if false; then") +
+    workflow.slice(policy, publish) + publication.replace(guard, "\n          if false; then");
   const result = await f.run(finish, mutant);
   assert.equal(result.code, 0, result.out);
   assert.equal(existsSync(f.env.PR_STATE!), true);

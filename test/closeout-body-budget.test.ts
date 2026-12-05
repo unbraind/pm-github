@@ -601,6 +601,7 @@ test("closeout diagnoses PR refusal causes from evidence beyond the HTTP status"
     { error: "HTTP 403: Forbidden", advice: /refused to create or update/, excluded: /token requires|rate-limited/ },
     { error: "HTTP 403: Resource not accessible by integration", advice: /token requires/, excluded: /rate-limited/ },
   ];
+  writeFileSync(join(f.base, "commands/sleep"), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   for (const [index, cell] of cases.entries()) {
     f.env.PR_REFUSAL = cell.error + "\nprivate response detail";
     const result = await f.run([...(index === 0 ? setup : [rebuild]), ...finish]);
