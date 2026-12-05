@@ -1195,7 +1195,7 @@ test("the reusable sync workflow is a workflow_call with an optional legacy vers
 test("the caller default branch guard is first and preserves the remaining step order", () => {
   const steps = workflow.split(/\n      - name: /).slice(1);
   assert.deepEqual(steps.map(step => step.split("\n")[0]), [
-    "Require caller default branch", "Resolve pm-github release version", "Validate sync inputs", "Checkout caller default branch",
+    "Require caller default branch", "Resolve pm-github release version", "Load PR publication helper", "Validate sync inputs", "Checkout caller default branch",
     "Validate npm project directory", "Setup Node.js", "Prepare sync branch from default branch",
     "Install dependencies", "Check pm CLI host compatibility", "Resolve sync commit scope", "Require clean setup artifacts", "Install pinned pm-github extension",
     "Configure PM merge drivers", "Isolate workflow setup artifacts", "Verify gate is available", "Validate GitHub access",
@@ -1333,12 +1333,13 @@ test("the caller default branch drives checkout, reset, PR bases and permanent i
     "the link template accepts the resolved default branch",
   );
   assert.match(workflow, /"\$\{PM_SYNC_TRACKER\}\/"\*\/\*\.toon/);
-  assert.match(workflow, /gh pr create/);
-  assert.match(workflow, /gh pr edit/);
+  assert.match(workflowShell(["Commit gated sync changes and open review PR"]), /publish_owned_pr/);
+  const publisher = fs.readFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), "utf8");
+  assert.match(publisher, /filters\+=\(--base "\$1"\)/);
+  assert.match(publisher, /operands=\(--base "\$DEFAULT_BRANCH"/);
   assert.doesNotMatch(workflow, /\bmain\b/, "no operation or documentation in the reusable workflow hard-codes main");
   assert.match(workflow, /ref: \$\{\{ steps.caller_branch.outputs.branch \}\}/);
   assert.match(workflowShell(["Prepare sync branch from default branch"]), /git switch --force-create "\$\{SYNC_BRANCH\}" "origin\/\$\{DEFAULT_BRANCH\}"/);
-  assert.equal((workflow.match(/--base "\$\{DEFAULT_BRANCH\}"/g) ?? []).length, 2);
   // The push is explicit and force-resets only the automation branch.
   assert.match(workflow, /git push --force-with-lease=/);
 });
@@ -1440,6 +1441,7 @@ async function prepareWorkflowFixture(root: string, base: string, inspectSetup?:
   fs.symlinkSync(path.join(repoRoot, "node_modules/@unbrained/pm-cli"), path.join(root, "node_modules/@unbrained/pm-cli"));
   const tools = path.join(base, "tools");
   fs.mkdirSync(tools, { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), path.join(base, "pm-github-pr-publication.sh"));
   fs.writeFileSync(path.join(tools, "gh"), `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == "auth" && "$2" == "setup-git" ]]; then exit 0; fi
@@ -1450,7 +1452,8 @@ case "$1 $2" in
     entries=""
     if [[ -z "\${OWN_OPEN_PR:-}" && -s "\${REVIEW_RECEIPT}" ]]; then OWN_OPEN_PR=1; fi
     if [[ -n "\${OWN_OPEN_PR:-}" ]]; then
-      entries+="{\\"number\\":\${OWN_OPEN_PR},\\"headRepository\\":{\\"name\\":\\"\${REPOSITORY#*/}\\"},\\"headRepositoryOwner\\":{\\"login\\":\\"\${REPOSITORY%%/*}\\"},\\"isCrossRepository\\":false},"
+      head="$(git rev-parse --verify "refs/remotes/origin/\${SYNC_BRANCH}" 2>/dev/null || git rev-parse HEAD)"
+      entries+="{\\"number\\":\${OWN_OPEN_PR},\\"headRepository\\":{\\"name\\":\\"\${REPOSITORY#*/}\\"},\\"headRepositoryOwner\\":{\\"login\\":\\"\${REPOSITORY%%/*}\\"},\\"headRefName\\":\\"\${SYNC_BRANCH}\\",\\"baseRefName\\":\\"\${DEFAULT_BRANCH}\\",\\"headRefOid\\":\\"$head\\",\\"isCrossRepository\\":false},"
     fi
     # A fork can open a PR from a branch with the same name as the sync branch.
     if [[ -n "\${FORK_OPEN_PR:-}" ]]; then
@@ -1465,7 +1468,7 @@ case "$1 $2" in
       if [[ "$1" == "--body-file" ]]; then cp "$2" "\${REVIEW_RECEIPT}"; break; fi
       shift
     done
-    printf 'https://example.invalid/review/1\\n'
+    printf 'https://github.com/acme/widgets/pull/1\\n'
     ;;
   "pr merge") exit "\${AUTO_MERGE_STATUS:-0}" ;;
   "pr view") printf '{"state":"MERGED"}\\n' ;;
@@ -1491,7 +1494,7 @@ esac
 `, { mode: 0o755 });
   const env = { ...process.env, ...workflowChangelogProbe(tools, bin + path.delimiter + process.env.PATH),
     GH_TOKEN: "synthetic-test-token", GITHUB_TOKEN: "synthetic-test-token", PM_AUTHOR: "codex-sol",
-    PM_GLOBAL_PATH: fixtureGlobalRoot, PM_TELEMETRY_INLINE_FLUSH: "1", PM_PATH: path.join(root, ".agents", "pm"), REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
+    PM_GLOBAL_PATH: fixtureGlobalRoot, PM_TELEMETRY_INLINE_FLUSH: "1", PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1", PM_PATH: path.join(root, ".agents", "pm"), REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
     NPM_PROJECT_PATH: root, GITHUB_WORKSPACE: root,
     POST_IMPORT_SCRIPT: "changelog:full", CI_WORKFLOWS: "ci.yml", SYNC_PR_NUMBER: "1",
     PM_SYNC_TRACKER: ".agents/pm", PM_GITHUB_VERSION: "2026.10.4", DEFAULT_BRANCH: "main", SYNC_BRANCH, SYNC_LEASE: "", RUNNER_TEMP: base,

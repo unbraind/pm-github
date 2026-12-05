@@ -1,0 +1,32 @@
+id: pm-github-pr-publication-retry
+title: Recover gated sync and closeout PR publication after transient GitHub GraphQL failures
+description: "Recover transient pull-request publication failures without losing the verified pushed head or CI handoff. Tracks https://github.com/unbraind/pm-github/issues/315."
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#315"
+created_at: "2026-12-05T08:30:25.081Z"
+updated_at: "2026-12-05T08:50:11.178Z"
+author: codex-sol
+comments[3]{created_at,author,text}:
+  "2026-12-05T08:30:29.407Z",codex-sol,"Scope: shared retry and reconciliation for sync and closeout PR publication, including no-op and early closeout lookup. Keep privacy staging, ownership checks and the push lease intact. Replay actual workflow steps against a bare remote and scripted GitHub CLI."
+  "2026-12-05T08:40:52.001Z",codex-sol,The helper reads GitHub CLI HTTP status and Retry-After without printing private API traffic. Reads and mutations share one bounded retry implementation. A lost write is reconciled at the expected head before resend; the final lookup also matches the PR number. Scope and lease checks remain in the workflows.
+  "2026-12-05T08:50:08.821Z",codex-sol,"Validation: 38 new replay and structural tests, 8 named sync tests and 11 named closeout tests passed through linked PM commands. Reverting only both workflow implementations to origin/main failed all 38 new cases. On the fixed workflows an injected bare gh pr list in sync and an injected gh api graphql in closeout each failed the structural guard independently. Both workflow files were restored byte-for-byte, and all 38 tests passed again. Typecheck, test compilation, lint, docstrings, duplication, YAML and Bash syntax, production audit and release attestation passed. The local object-store privacy scan reported seven pre-existing identity findings across four objects unreachable from any ref. Existing follow-up: pm-github-local-identity-followup. All-source coverage is left to exact-head CI under the focused local test budget."
+files[10]{path,scope}:
+  .github/scripts/pr-publication.sh,project
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/closeout-body-budget.test.ts,project
+  test/helpers/closeout-workflow.ts,project
+  test/helpers/scripted-publication-gh.ts,project
+  test/helpers/workflow-changelog-probe.ts,project
+  test/import-conflict-report.test.ts,project
+  test/import-gate.test.ts,project
+  test/pr-publication-retry.test.ts,project
+tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  "PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^PR retry (replay|structural):' test/pr-publication-retry.test.ts",project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
+  PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^(the caller default branch guard is first|the caller default branch drives checkout|workflow credentials stay out|the workflow never edits a fork PR|a no-change run|a no-op import skips a failing caller check|No-diff sync reports)' test/import-gate.test.ts test/import-conflict-report.test.ts,project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
+  "PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --test-concurrency=2 --test-name-pattern='^(sync and closeout commit only|schedule without repository payload|a no-op closeout skips a failing caller check|PR-write and dispatch restrictions|earlier armed auto-merge is disabled|an explicit lease refuses|previous auto-merge is revoked on workflow exit: (guard|no-op|disable-denied)$|closeout diagnoses PR refusal causes|closeout body budget retains the fixed size diagnostic)' test/closeout-workflow.test.ts test/closeout-body-budget.test.ts",project,codex-sol,"2026-12-05T08:40:50.449Z",local_mutation,fix/pr-publication-retry-315
+docs[1]{path,scope}:
+  docs/pr-publication-recovery.md,project
+body: ""

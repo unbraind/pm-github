@@ -211,11 +211,15 @@ case "$1 $2" in
   "auth setup-git") ;;
   "pr list")
     if [[ -f "$PR_STATE" ]]; then
-      printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"isCrossRepository":false,"autoMergeRequest":%s}]' "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
+      head="$(git rev-parse --verify "refs/remotes/origin/$SYNC_BRANCH" 2>/dev/null || git rev-parse HEAD)"
+      printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"headRefName":"%s","baseRefName":"%s","headRefOid":"%s","isCrossRepository":false,"autoMergeRequest":%s}]' "$SYNC_BRANCH" "\${API_BRANCH:-trunk}" "$head" "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
     else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
   "pr create"|"pr edit")
     if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
     if [[ -n "\${PR_REFUSAL:-}" ]]; then
+      if [[ -n "\${PR_RETRY_AFTER:-}" ]]; then
+        printf '< HTTP/2.0 %s Refused\\n< Retry-After: %s\\n' "$(cut -d' ' -f2 <<< "$PR_REFUSAL" | head -n 1 | tr -d :)" "$PR_RETRY_AFTER" >&2
+      fi
       printf '%s\\n' "$PR_REFUSAL" >&2
       exit 1
     fi
@@ -231,7 +235,8 @@ case "$1 $2" in
     fi
     cp -- "$2" "$PR_BODY"
     touch "$PR_STATE"
-    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi ;;
+    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi
+    printf 'https://github.com/acme/widgets/pull/7\\n' ;;
   "pr merge")
     if [[ "$*" == *--disable-auto* ]]; then
       [[ "\${DISABLE_DENIED:-false}" != true ]] || exit 1
