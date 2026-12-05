@@ -384,7 +384,9 @@ test("project pull preserves canceled lifecycle metadata and reports a failed te
   pm(root, ["update", closedId, "--status", "canceled", "--close-reason", "Fixture cancellation"]);
   await withMockGithub(board([draft("cancel", "Canceled", "cancel"), draft("terminal")]), async () => {
     const { stderr, result } = await captureStderr(() => sync(root, { pull: true, apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 1, prefer: "pm" });
+    const { writeFailures, ...summary } = result.result as { writeFailures: Array<{ outcome: string }> };
+    assert.deepEqual(summary, { project: "acme/5", pushed: 0, pushFailed: 0, pulled: 1, pullFailed: 1, prefer: "pm" });
+    assert.deepEqual(writeFailures.map(row => row.outcome), ["not_attempted"]);
     assert.match(stderr.join("\n"), /1 failed/);
   });
   const local = items(root).find(i => i.title === "Cancel");
@@ -408,7 +410,9 @@ test("project push continues after remote failures and fails when the entire bat
     else jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "good" } } } });
   }, true, ["good"]), async () => {
     const { result, stderr } = await captureStderr(() => sync(root, { push: true, apply: true }));
-    assert.deepEqual(result.result, { project: "acme/5", pushed: 1, pushFailed: 3, pulled: 0, pullFailed: 0, prefer: "pm" });
+    const { writeFailures, ...summary } = result.result as { writeFailures: Array<{ outcome: string }> };
+    assert.deepEqual(summary, { project: "acme/5", pushed: 1, pushFailed: 3, pulled: 0, pullFailed: 0, prefer: "pm" });
+    assert.deepEqual(writeFailures.map(row => row.outcome).sort(), ["not_attempted", "unconfirmed", "unconfirmed"]);
     assert.match(stderr.join("\n"), /could not resolve node id/);
     assert.match(stderr.join("\n"), /returned no item id/);
     await assert.rejects(sync(root, { push: true, apply: true, ids: missing }), /Sync wrote nothing; 1 operation/);
@@ -428,7 +432,7 @@ test("project push attaches an issue without a Status field and rejects a missin
       : { addProjectV2ItemById: omitId ? {} : { item: { id: "attached" } } };
     jsonResponse(res, 200, { data });
   }, false), async server => {
-    await assert.rejects(sync(root, { apply: true, push: true }), /Sync wrote nothing/);
+    await assert.rejects(sync(root, { apply: true, push: true }), /Sync confirmed no writes.*1 unconfirmed/);
     omitId = false;
     const result = await sync(root, { apply: true, push: true });
     assert.equal((result.result as { pushed: number }).pushed, 1);
@@ -460,7 +464,7 @@ for (const statusField of [true, false]) {
     }, statusField, ["remote-created"]), async () => {
       const { stderr, result } = await captureStderr(() => sync(root, { apply: true }));
       const receipt = result.result as { pushed: number; pushFailed: number; refusals?: Array<{ outcome: string; priorWrite: string }> };
-      assert.deepEqual([receipt.pushed, receipt.pushFailed], statusField ? [0, 1] : [1, 0]);
+      assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
       if (statusField) {
         assert.equal(receipt.refusals?.[0]?.outcome, "conflict_newer_native_edit");
         assert.equal(receipt.refusals?.[0]?.priorWrite, "board_item_added");

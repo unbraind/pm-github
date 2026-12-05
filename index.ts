@@ -117,6 +117,8 @@ import {
 export { resolvePmDataDir } from "./gate.ts";
 
 import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus, nativeProjectStatus,
+  type BoardStatus,
+  type ImportPlanEntry,
   type NativeProjectStatus,
   type ProjectItem,
   type ProjectItemContent,
@@ -7283,8 +7285,8 @@ interface GraphqlProjectItemContent {
 /** The `fieldValueByName("Status")` single-select value on a project item
  * node. Both fields are optional (an item may have no Status set). */
 interface GraphqlFieldValueByName {
-  name?: string;
-  optionId?: string;
+  name?: string | null;
+  optionId?: string | null;
 }
 
 /** One node in the project-items connection. The id is the stable idempotency
@@ -7494,14 +7496,12 @@ function normalizeProjectItemNode(n: GraphqlProjectItemNode): ProjectItem {
     // counted but never mutated.
     content = { typename: "Unknown", title: "" };
   }
-  const sv = n?.fieldValueByName;
-  return {
-    id: n?.id ?? "",
-    updatedAt: n.updatedAt,
-    statusOptionId: sv?.optionId ?? undefined,
-    statusName: sv?.name ?? undefined,
-    content,
-  };
+  return { id: n?.id ?? "", ...normalizeBoardStatus(n), content };
+}
+
+/** GitHub can omit nullable Status fields or return them as null. */
+function normalizeBoardStatus({ fieldValueByName, updatedAt }: GraphqlProjectItemNode): BoardStatus {
+  return { statusOptionId: fieldValueByName?.optionId ?? undefined, statusName: fieldValueByName?.name ?? undefined, updatedAt };
 }
 
 /**
@@ -7616,7 +7616,6 @@ function assertProjectStatusUnchanged(side: "Tracker item" | "Board item", plann
   }
 }
 
-type BoardStatus = Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">;
 interface ProjectStatusBatch {
   field: GraphqlStatusField | null | undefined;
   items: Map<string, GraphqlProjectItemNode>;
@@ -7660,17 +7659,15 @@ function assertProjectOption(meta: ProjectMeta, live: ProjectStatusBatch, option
 /** Check the board side of a Status plan before either a GitHub or native write. */
 async function checkProjectBoardStatus(meta: ProjectMeta, read: ReadProjectStatus, id: string, planned: BoardStatus, target?: ProjectStatusOption): Promise<void> {
   const live = await read(id);
-  const current = live.items.get(id);
-  const observed = current ? {
-    value: [current.fieldValueByName?.optionId, current.fieldValueByName?.name],
-    updatedAt: current.updatedAt,
-  } : undefined;
+  const node = live.items.get(id);
+  const current = node && normalizeBoardStatus(node);
   if (current) {
     const source = meta.statusField?.options.find(option => option.id === planned.statusOptionId);
     if (source) assertProjectOption(meta, live, source);
     if (target) assertProjectOption(meta, live, target);
   }
-  assertProjectStatusUnchanged("Board item", { value: [planned.statusOptionId, planned.statusName], updatedAt: planned.updatedAt }, observed);
+  const observation = ({ statusOptionId, statusName, updatedAt }: BoardStatus) => ({ value: [statusOptionId, statusName], updatedAt });
+  assertProjectStatusUnchanged("Board item", observation(planned), current && observation(current));
 }
 
 /** Apply a single-select change using a fresh board observation and send the mutation at most once. */
@@ -7678,10 +7675,12 @@ async function guardedProjectFieldWrite(meta: ProjectMeta, read: ReadProjectStat
   await checkProjectBoardStatus(meta, read, itemId, planned, target);
   await verifySource();
   const q = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){ projectV2Item{ id } } }`;
-  const { data, errors } = await githubGraphQLResponse<GraphqlSetStatusData>(token, q, { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id }, 0);
-  if (errors?.length || data?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== itemId) {
-    throw new CommandError("GitHub did not confirm the Projects Status write. Verify the board before applying a fresh plan.");
-  }
+  await confirmProjectMutation("Status write", async () => {
+    const { data, errors } = await githubGraphQLResponse<GraphqlSetStatusData>(token, q, { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id }, 0);
+    if (errors?.length || data?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== itemId) {
+      throw new CommandError("GitHub did not confirm the Projects Status write.");
+    }
+  });
 }
 
 interface ProjectRefusalReceipt {
@@ -7692,25 +7691,48 @@ interface ProjectRefusalReceipt {
   priorWrite?: "tracker_content_updated" | "tracker_item_created" | "board_item_added" | "board_item_existing";
 }
 
+type ProjectWriteOutcome = "confirmed" | "unconfirmed" | "not_attempted";
+
 interface ProjectWriteResult {
+  outcome: ProjectWriteOutcome;
   changed: boolean;
   error?: string;
+  itemId?: string;
+  priorWrite?: ProjectRefusalReceipt["priorWrite"];
   refusal?: ProjectRefusalReceipt;
 }
 
-/** Convert the guard error to the same typed outcome for both command receipts. */
-function projectWriteFailure(error: unknown, itemId: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"]): ProjectWriteResult {
+class ProjectWriteUnconfirmed extends Error {}
+
+/** A sent mutation without a usable receipt may have reached GitHub. */
+async function confirmProjectMutation<T>(operation: string, send: () => Promise<T>): Promise<T> {
+  try { return await send(); }
+  catch (error) {
+    throw new ProjectWriteUnconfirmed(`Projects ${operation} is unconfirmed: ${errorMessage(error)} Verify the board and build a fresh plan.`);
+  }
+}
+
+/** A row may confirm an effect and still fail to complete. */
+function projectWriteResult(outcome: ProjectWriteOutcome, details: Omit<Partial<ProjectWriteResult>, "outcome" | "changed"> = {}): ProjectWriteResult {
+  return { ...details, outcome, changed: outcome === "confirmed" };
+}
+
+/** Preserve known side effects even when a later failure is not a guard refusal. */
+function projectWriteFailure(error: unknown, itemId: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"], confirmed = false): ProjectWriteResult {
   const message = errorMessage(error);
-  if (!(error instanceof ProjectWriteRefusal)) return { changed: false, error: message };
-  return { changed: false, error: `${error.outcome}: ${message}`, refusal: { outcome: error.outcome, itemId, pmId, message, ...(priorWrite ? { priorWrite } : {}) } };
+  const outcome = confirmed || priorWrite === "board_item_added" ? "confirmed"
+    : error instanceof ProjectWriteUnconfirmed ? "unconfirmed" : "not_attempted";
+  const prior = priorWrite ? { priorWrite } : {};
+  if (!(error instanceof ProjectWriteRefusal)) return projectWriteResult(outcome, { error: message, itemId, ...prior });
+  return projectWriteResult(outcome, { error: `${error.outcome}: ${message}`, itemId, ...prior, refusal: { outcome: error.outcome, itemId, pmId, message, ...prior } });
 }
 
 /** Preserve typed refusals if a separate failure gives the batch a nonzero exit. */
-function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[]): PmCliError {
+function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], unconfirmed: string[] = []): PmCliError {
   return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, {
     code: "project_apply_failed",
-    verification_errors: refusals.map(({ outcome, itemId, pmId, message, priorWrite }) =>
-      `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`),
+    verification_errors: [...refusals.map(({ outcome, itemId, pmId, message, priorWrite }) =>
+      `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`), ...unconfirmed],
   });
 }
 
@@ -7971,16 +7993,19 @@ export function captureProjectHistory(pmRoot: string, ids?: string[]): ProjectHi
   return { pmRoot, streams: baseline };
 }
 
-/** Observe the corpus between matching history baselines so included edits are not mistaken for later appends. */
-function observeProjectTracker(pmRoot: string, historyRoot?: string, ids?: string[]) {
-  if (!historyRoot) return { items: readPmItems(pmRoot) };
+/** Plan against one corpus read, checking history positions only for selected targets when supplied. */
+function observeProjectTracker<T>(pmRoot: string, historyRoot: string | undefined,
+  prepare: (items: PmItem[]) => { data: T; targets?: ReadonlySet<string> }, ids?: string[]) {
+  const plan = () => prepare(readPmItems(pmRoot));
+  if (!historyRoot) return { data: plan().data };
   let before = captureProjectHistory(historyRoot, ids);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const items = readPmItems(pmRoot);
+    const { data, targets } = plan();
     const after = captureProjectHistory(historyRoot, ids);
     const revision = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
-    const stamps = (baseline: ProjectHistoryBaseline) => new Map([...baseline.streams].map(([id, stat]) => [id, revision(stat)]));
-    if (isDeepStrictEqual(stamps(before), stamps(after))) return { items, history: after };
+    const stamps = (baseline: ProjectHistoryBaseline) => new Map([...baseline.streams]
+      .filter(([id]) => !targets || targets.has(id)).map(([id, stat]) => [id, revision(stat)]));
+    if (isDeepStrictEqual(stamps(before), stamps(after))) return { data, history: after };
     before = after;
   }
   throw new CommandError("Tracker history changed while observing Projects Status. Build a fresh plan when the tracker is stable.");
@@ -8069,6 +8094,29 @@ async function guardedProjectNativeWrite<T extends { item: PmItem }>(
   return result;
 }
 
+/** Derive actual import writes once, both for the history scope and for execution. */
+function planProjectImportUpdate(entry: ImportPlanEntry, current: PmItem, description: string, closeReason: string, statuses: GithubStatusRegistry) {
+  const binding = getProjectWriteBinding(entry)!;
+  const declaration = legacyGithubDescriptionIdentity(current);
+  // A native legacy declaration can be the only issue ownership or issue/PR
+  // kind evidence. Keep it and use the Projects tag for board provenance.
+  const replacesDescription = !(declaration && binding.owners.includes(declaration.key));
+  const addedTags = nativeTagAdditions(current.tags, entry.tags);
+  const mappedStatus = entry.mappedStatus;
+  const mapsToClose = mappedStatus === statuses.close_status;
+  const statusChanged = mappedStatus !== undefined && mappedStatus !== binding.status!.value;
+  const closeAfterUpdate = mapsToClose && statusChanged;
+  const writesCloseReason = mappedStatus !== undefined && !mapsToClose && githubStatusIsTerminal(mappedStatus, statuses);
+  const updatesContent = current.title !== entry.title || (replacesDescription && current.description !== description) ||
+    addedTags.length !== 0 || Boolean(entry.body && normalizeImportValue("body", current.body) !== normalizeImportValue("body", entry.body));
+  // Native create can omit the reason on a custom terminal status even when
+  // given one. Preserve that omission on repeat and repair recorded reasons.
+  const changesCloseReason = writesCloseReason && typeof current.close_reason === "string" && current.close_reason !== closeReason;
+  const needsUpdate = updatesContent || (!mapsToClose && statusChanged) || changesCloseReason;
+  if (!needsUpdate && !closeAfterUpdate) return undefined;
+  return { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate };
+}
+
 /**
  * Command handler for `pm github project import`: import board items as pm items.
  *
@@ -8093,12 +8141,21 @@ async function runProjectImport(ctx: CommandHandlerContext) {
   // Reading the local store is non-mutating and keeps dry-run faithful: linked
   // project items must preview as updates, not misleading duplicate creates.
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const { items: pmItems, history } = observeProjectTracker(ctx.pm_root, dryRun ? undefined : workspace.pmRoot);
-  const plan = buildProjectImportPlan(projectItems, ref, pmItems, statusMap, workspace.statuses);
-  const currentItems = new Map(pmItems.map(item => [item.id, item]));
+  const { data: plan, history } = observeProjectTracker(ctx.pm_root, dryRun ? undefined : workspace.pmRoot, items => {
+    const currentItems = new Map(items.map(item => [item.id, item]));
+    const targets = new Set<string>();
+    const data = buildProjectImportPlan(projectItems, ref, items, statusMap, workspace.statuses).map(entry => {
+      const description = projectItemDescription(ref, entry.content);
+      const closeReason = projectImportCloseReason(ref, entry.content);
+      const update = entry.pmId && planProjectImportUpdate(entry, currentItems.get(entry.pmId)!, description, closeReason, workspace.statuses);
+      if (update) targets.add(entry.pmId!);
+      return { entry, description, closeReason, update };
+    });
+    return { data, targets };
+  });
   const readStatus = projectStatusReader(meta, token);
   const refusals: ProjectRefusalReceipt[] = [];
-  const refuse = (entry: typeof plan[number], error: unknown, detail: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"]) => {
+  const refuse = (entry: ImportPlanEntry, error: unknown, detail: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"]) => {
     const result = projectWriteFailure(error, entry.itemId, pmId, priorWrite);
     if (result.refusal) refusals.push(result.refusal);
     console.error(`  ${entry.title}: ${detail} — ${result.error}`);
@@ -8107,32 +8164,14 @@ async function runProjectImport(ctx: CommandHandlerContext) {
   let imported = 0;
   let updated = 0;
   let skipped = 0;
-  for (const entry of plan) {
-    const description = projectItemDescription(ref, entry.content);
-    const closeReason = projectImportCloseReason(ref, entry.content);
+  for (const { entry, description, closeReason, update } of plan) {
     const binding = getProjectWriteBinding(entry)!;
     const verifyBoard = () => checkProjectBoardStatus(meta, readStatus, entry.itemId, binding.board);
 
     const client = PmClient.forActiveExtensionHost({ pmRoot: ctx.pm_root, noExtensions: true });
     if (entry.action === "update" && entry.pmId) {
-      const current = currentItems.get(entry.pmId)!;
-      const declaration = legacyGithubDescriptionIdentity(current);
-      // A native legacy declaration can be the only issue ownership or issue/PR
-      // kind evidence. Keep it and use the Projects tag for board provenance.
-      const replacesDescription = !(declaration && binding.owners.includes(declaration.key));
-      const addedTags = nativeTagAdditions(current.tags, entry.tags);
-      const mappedStatus = entry.mappedStatus;
-      const mapsToClose = mappedStatus === workspace.statuses.close_status;
-      const statusChanged = mappedStatus !== undefined && mappedStatus !== binding.status!.value;
-      const closeAfterUpdate = mapsToClose && statusChanged;
-      const writesCloseReason = mappedStatus !== undefined && !mapsToClose && githubStatusIsTerminal(mappedStatus, workspace.statuses);
-      const updatesContent = current.title !== entry.title || (replacesDescription && current.description !== description) ||
-        addedTags.length !== 0 || Boolean(entry.body && normalizeImportValue("body", current.body) !== normalizeImportValue("body", entry.body));
-      // Native create can omit the reason on a custom terminal status even when
-      // given one. Preserve that omission on repeat and repair recorded reasons.
-      const changesCloseReason = writesCloseReason && typeof current.close_reason === "string" && current.close_reason !== closeReason;
-      const needsUpdate = updatesContent || (!mapsToClose && statusChanged) || changesCloseReason;
-      if (!needsUpdate && !closeAfterUpdate) continue;
+      if (!update) continue;
+      const { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate } = update;
       if (dryRun) {
         console.error(`  [dry-run] update "${entry.title}" (${entry.status})`);
         updated++;
@@ -8251,14 +8290,15 @@ export async function applyPushEntry(
   try {
     await validate();
     if (entry.action === "add-draft") {
-      itemId = await gqlAddDraft(meta.id, entry.title, projectDraftBody(ref, pmById.get(entry.pmId)!), token);
+      const body = projectDraftBody(ref, pmById.get(entry.pmId)!);
+      itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, entry.title, body, token));
       priorWrite = "board_item_added";
     } else if (entry.action === "add-issue") {
       const contentId = await gqlResolveIssueNodeId(entry.issueRepo!, entry.issueNumber!, token);
       if (!contentId) throw new CommandError(`could not resolve node id for ${entry.issueRepo}#${entry.issueNumber}`);
       await validate();
       // The response also returns an existing card's ID. It cannot confirm creation.
-      itemId = await gqlAddIssue(meta.id, contentId, token);
+      itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, contentId, token));
       priorWrite = "board_item_existing";
     } else if (entry.action === "recover-draft") {
       priorWrite = "board_item_existing";
@@ -8267,18 +8307,18 @@ export async function applyPushEntry(
     return projectWriteFailure(error, itemId ?? "", entry.pmId);
   }
   const id = itemId!;
-  let statusFailure: ProjectWriteResult | undefined;
-  let statusWritten = false;
+  let statusFailure: { error: unknown } | undefined;
+  let confirmed = false;
   try {
     if (entry.targetOptionId && meta.statusField) {
       const planned = getProjectPushStatus(entry);
       if (!planned) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
       await guardedProjectFieldWrite(meta, projectStatusReader(meta, token), id, planned.board,
         { id: entry.targetOptionId, name: entry.targetOptionName! }, token, () => validate(planned.native, priorWrite ? id : undefined));
-      statusWritten = true;
+      confirmed = true;
     }
   } catch (error) {
-    statusFailure = projectWriteFailure(error, id, entry.pmId, priorWrite);
+    statusFailure = { error };
   }
   if (priorWrite) {
     // A Status refusal alone does not invalidate provenance. Recheck ownership
@@ -8292,13 +8332,17 @@ export async function applyPushEntry(
       }), (item, peers, phase) => {
         if (phase === "after") assertAttachment(id, item, peers);
       });
+      confirmed = true;
     } catch (failure) {
       const error = `linked but tag write failed — ${errorMessage(failure)}`;
-      return statusFailure ? { ...statusFailure, error: `${statusFailure.error}. ${error}` }
-        : { changed: statusWritten || priorWrite === "board_item_added", error };
+      if (!statusFailure) return projectWriteFailure(new Error(error), id, entry.pmId, priorWrite, confirmed);
+      const failed = projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed);
+      return { ...failed, error: `${failed.error}. ${error}` };
     }
   }
-  return statusFailure ?? { changed: true };
+  return statusFailure
+    ? projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed)
+    : projectWriteResult("confirmed");
 }
 
 // Build the pm CLI argv that applies one pull (project → pm) status transition.
@@ -8362,7 +8406,7 @@ export async function applyPullEntry(
 ): Promise<ProjectWriteResult> {
   try {
     const binding = getProjectWriteBinding(entry);
-    if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
+    if (!binding) return projectWriteResult("not_attempted", { error: "Missing Projects pull authority. Build a fresh pull plan before applying." });
     const reason = `GitHub project status → ${entry.toStatus}`;
     const status = canonicalGithubStatus(entry.toStatus, statuses);
     const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
@@ -8372,7 +8416,7 @@ export async function applyPullEntry(
       : client.update(entry.pmId, { status, message: reason,
         ...(githubStatusIsTerminal(status, statuses) ? { closeReason: reason } : {}),
       }), { statuses, planned: binding.status, history, verifyBoard });
-    return { changed: true };
+    return projectWriteResult("confirmed");
   } catch (error) { return projectWriteFailure(error, entry.itemId, entry.pmId); }
 }
 
@@ -8430,7 +8474,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const { items: allPm, history } = observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, scopedIds);
+  const { data: allPm, history } = observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, data => ({ data }), scopedIds);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
     throw new CommandError(`--ids included unknown pm item id(s): ${scoped.missing.join(", ")}`, EXIT_CODE.NOT_FOUND);
@@ -8490,15 +8534,23 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   const readStatus = projectStatusReader(meta, token);
   const refusals: ProjectRefusalReceipt[] = [];
+  const writeFailures: Array<{ direction: "push" | "pull"; pmId: string; itemId?: string; outcome: ProjectWriteOutcome; message: string; priorWrite?: ProjectRefusalReceipt["priorWrite"] }> = [];
+  const recordWrite = (direction: "push" | "pull", entry: { pmId: string; title: string }, result: ProjectWriteResult) => {
+    if (result.refusal) refusals.push(result.refusal);
+    if (!result.error) return 0;
+    const { outcome, priorWrite, itemId, error: message } = result;
+    writeFailures.push({ direction, pmId: entry.pmId, itemId: itemId || undefined, outcome, message, ...(priorWrite ? { priorWrite } : {}) });
+    console.error(`  ${direction} ${entry.pmId} "${entry.title}": ${message}${priorWrite ? ` (${priorWrite})` : ""}`);
+    return 1;
+  };
   let pushed = 0;
   let pushFailed = 0;
   if (applyPush && pushPlan) {
     const entries = pushActionable.filter(e => !(prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)));
     for (const entry of entries) {
       const r = await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses);
-      if (r.refusal) refusals.push(r.refusal);
-      if (r.error) console.error(`  push ${entry.pmId} "${entry.title}": ${r.error}`);
-      if (r.changed) pushed++; else pushFailed++;
+      if (r.outcome === "confirmed") pushed++;
+      pushFailed += recordWrite("push", entry, r);
     }
   }
 
@@ -8511,20 +8563,24 @@ async function runProjectSync(ctx: CommandHandlerContext) {
         statuses: workspace.statuses, history,
         verifyBoard: () => checkProjectBoardStatus(meta, readStatus, e.itemId, getProjectWriteBinding(e)!.board),
       });
-      if (r.refusal) refusals.push(r.refusal);
-      if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
-      pulled++;
+      if (r.outcome === "confirmed") pulled++;
+      pullFailed += recordWrite("pull", e, r);
     }
   }
 
+  const unconfirmed = writeFailures.filter(row => row.outcome === "unconfirmed");
+  const notAttempted = writeFailures.filter(row => row.outcome === "not_attempted").length;
+  const uncertain = unconfirmed.length ? ` ${unconfirmed.length} unconfirmed. Verify the board and build a fresh plan.` : "";
   console.error(
     `Sync complete on ${ref.owner}/${ref.number}: pushed ${pushed}${pushFailed ? ` (${pushFailed} failed)` : ""}, ` +
-      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.${projectRefusalSummary(refusals)}`,
+      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.${projectRefusalSummary(refusals)}${uncertain}${notAttempted ? ` ${notAttempted} not attempted.` : ""}`,
   );
   const result = { project: `${ref.owner}/${ref.number}`, pushed, pushFailed, pulled, pullFailed, prefer,
-    ...(refusals.length ? { refusals } : {}) };
+    ...(refusals.length ? { refusals } : {}), ...(writeFailures.length ? { writeFailures } : {}) };
   if (pushed + pulled === 0 && pushFailed + pullFailed > refusals.length) {
-    throw projectApplyFailure(`Sync wrote nothing; ${pushFailed + pullFailed} operation(s) failed.`, refusals);
+    const failed = `${pushFailed + pullFailed} operation(s) failed.`;
+    throw projectApplyFailure(unconfirmed.length ? `Sync confirmed no writes; ${failed}${uncertain}` : `Sync wrote nothing; ${failed}`,
+      refusals, unconfirmed.map(({ pmId, message }) => `unconfirmed (${pmId}): ${message}`));
   }
   return result;
 }
