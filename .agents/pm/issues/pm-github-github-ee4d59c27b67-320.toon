@@ -1,0 +1,53 @@
+id: pm-github-github-ee4d59c27b67-320
+title: Projects pull-only sync overwrites native Status edits made after planning
+description: "GH issue #320: https://github.com/unbraind/pm-github/issues/320 · author @unbraind · created 2026-11-30T18:46:27Z · updated 2026-11-30T18:46:27Z"
+type: Issue
+status: open
+priority: 2
+tags[3]: changelog-unreleased,"gh:unbraind/pm-github#320","github_author:unbraind"
+created_at: "2026-11-30T18:46:27Z"
+updated_at: "2026-12-05T01:51:20.104Z"
+author: pm-github
+comments[12]{created_at,author,text}:
+  "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
+  "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
+  "2026-11-30T22:05:20.377Z",codex-agent,"The separate Projects import planner also overwrote native Status on its update and close paths in a packed non-git replay. A native history stream recorded waiting, open, in_progress while the import receipt reported updated=5 and skipped=0. Follow-up: https://github.com/unbraind/pm-github/issues/322."
+  "2026-11-30T22:09:03.065Z",codex-agent,"An additional replay found that a native update to the exact board target can bypass beforeMutation on an SDK no-op. Pull now counts success only when the native close/update receipt includes a Status change. The packed matrix adds this fourth refusal, alongside two stale transitions and a Status cycle; the valid close and title-only peer edit still proceed."
+  "2026-11-30T22:15:06.186Z",codex-agent,Six isolated behavioral reverts failed the named Status regression after rebuilding. Restoring the original apply function gave 6 pulled / 0 refused instead of 2 / 4 across the registered command and all four packed host/format combinations. Removing only the persisted-value comparison allowed an open item to be overwritten. Removing workspace alias normalization rejected an equivalent starting Status. Comparing the proposed document also rejected a valid transition. Disabling Status-history checks gave 3 / 3 because a cycle was overwritten. Ignoring the native changed-fields receipt counted an SDK no-op as a write. The working implementation preserves native ownership and lifecycle checks for update and close.
+  "2026-11-30T22:16:07.226Z",codex-agent,"The restored named regression passed 7 Node cases, including the registered source command and packed npx/bunx JSON and TOON. The isolated pinned pm test runner also passed its linked command. Typecheck, test compilation, lint and the ownership inventory passed. The tracker diff gate found no privacy findings. The shared Git object store contains 7 identity findings from 4 commits outside origin/main; the branch delivery is being checked in a fresh single-branch clone."
+  "2026-11-30T22:45:40.596Z",codex-agent,"The final native Bun run exposed a nested node:test API that Bun lacks. The regression now executes the same five launcher and format variants sequentially inside one test. Native Bun and the pinned PM runner each pass both top-level tests, including all six rows in every command variant. Test compilation and lint also passed after this test-only change."
+  "2026-11-30T22:51:39.327Z",codex-agent,"The 65 named dependency test files passed 1,855 of 1,855 cases with zero skips, failures or cancellations at quick depth. The additional named pull regression passed both cases on Node and on Bun. Typecheck, build, test compilation, lint, docstrings, duplication, native identity inventory, tracker validation and isolated strict health also passed. Full coverage and release validation belong to CI."
+  "2026-12-05T01:31:31.991Z",codex-sol,The combined fix also covers #322. Reusing the imported issue records and keeping the prior investigation in history. Current work will check native Status under the existing SDK lock and verify board cards and options with batched GraphQL reads.
+  "2026-12-05T01:42:24.490Z",codex-sol,"The shared Status comparison covers native pull update and close, import update and both close stages, and board writes for linked cards, draft additions and issue attachments. The table injects peer edits after planning and also replays deleted cards, deleted tracker items and changed field options. Board reads check bounded groups through one GraphQL nodes query."
+  "2026-12-05T01:48:04.706Z",codex-sol,"The revert replay restored the base versions of index.ts, import-ownership.ts and projects.ts while retaining the generated table. All 24 tests failed, including both unchanged cases because the required batched re-read was missing. The native edit, deletion and option drift cases failed their receipt checks. A separate raw field mutation outside the restored guard failed the structural assertion."
+  "2026-12-05T01:51:17.276Z",codex-sol,"The linked PM test command passed 90 tests across the three named Projects files. The final table passed 26 tests directly, including partial attachment provenance, missing mutation confirmation, retryable HTTP mutation failure and a failed re-read. The two added regressions also failed against the base runtime. Typecheck, package build, test compilation, lint, docstrings, duplication, ownership inventory and tracker validation passed."
+files[12]{path,scope}:
+  import-ownership.ts,project
+  index.ts,project
+  projects.ts,project
+  scripts/identity-inventory.ts,project
+  test/coverage-edges.test.ts,project
+  test/coverage-remainder.test.ts,project
+  test/handler-failures.test.ts,project
+  test/helpers/project-status-response.ts,project
+  test/project-status-guard.test.ts,project
+  test/project-sync.test.ts,project
+  test/round-eighteen.test.ts,project
+  test/round-twelve.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/project-sync.test.ts test/projects.test.ts test/project-status-guard.test.ts,project,900,codex-sol,"2026-12-05T01:43:40.144Z",local_mutation,fix/projects-guard-planned-status
+docs[3]{path,scope}:
+  CHANGELOG.md,project
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-30T18:46:27Z"
+github_link_only: false
+github_number: 320
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-30T18:46:27Z"
+github_url: "https://github.com/unbraind/pm-github/issues/320"
+body: "A Projects pull can overwrite a native Status edit made after the board-to-tracker plan was built. This also happens with pull as the only requested direction. PR #305 covers the interaction with Projects push under #303.\n\nIn a non-git tracker, link two items to project cards. Both items start blocked. Set the first card to Done and the second to In Progress. Run `pm github project sync acme/5 --apply --pull` against a synthetic board. While applying the first transition, update the second item to open using the native SDK. The pull currently counts both rows as successful and overwrites the second edit.\n\nFor pull-only sync, compare the pre-write native Status with the plan’s starting Status under the item lock, using the workspace status aliases. Route mismatches through the existing per-row refusal accounting. Cover close and update, a valid transition, and an unrelated item that can still proceed. Preserve ownership and lifecycle checks."

@@ -85,6 +85,8 @@ export interface ProjectItemContent {
 export interface ProjectItem {
   /** ProjectV2Item node id — the stable idempotency key. */
   id: string;
+  /** Board item modification time, when available. */
+  updatedAt?: string;
   /** Selected Status option id, if any. */
   statusOptionId?: string;
   /** Selected Status option name, if any. */
@@ -457,6 +459,14 @@ export interface PushPlanEntry {
   reason?: string;
 }
 
+const pushStatusObservations = new WeakMap<PushPlanEntry, Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">>();
+
+/** Read the immutable board Status observed when planning a push. */
+export function getProjectPushStatus(entry: PushPlanEntry) {
+  return pushStatusObservations.get(entry);
+}
+
+/** Planned board changes and the tracker rows with unmapped Status values. */
 export interface PushPlan {
   entries: PushPlanEntry[];
   /** pm items whose status could not be mapped to any board option. */
@@ -550,7 +560,7 @@ export function buildProjectPushPlan(
         });
         continue;
       }
-      entries.push({
+      const entry: PushPlanEntry = {
         action: "set-status",
         pmId: item.id,
         title,
@@ -558,7 +568,11 @@ export function buildProjectPushPlan(
         currentOptionName: linked.statusName,
         targetOptionId: targetOption.id,
         targetOptionName: targetOption.name,
+      };
+      pushStatusObservations.set(entry, {
+        statusOptionId: linked.statusOptionId, statusName: linked.statusName, updatedAt: linked.updatedAt,
       });
+      entries.push(entry);
       continue;
     }
 
@@ -687,7 +701,28 @@ export interface ProjectWriteScope {
   writeTargets?: Set<string>;
 }
 
-const projectWriteBindings = new WeakMap<object, { scope: ProjectWriteScope; owners: readonly string[] }>();
+/** A Status value captured from a tracker item at planning time. */
+export interface NativeProjectStatus {
+  value: string;
+  updatedAt?: string;
+}
+
+/** Record a native Status using the workspace's canonical spelling. */
+export function nativeProjectStatus(item: PmItemLike, statuses?: GithubStatusRegistry): NativeProjectStatus {
+  return {
+    value: canonicalGithubStatus(item.status ?? "open", statuses),
+    updatedAt: typeof item.updated_at === "string" ? item.updated_at : undefined,
+  };
+}
+
+interface ProjectWriteBinding {
+  scope: ProjectWriteScope;
+  board: Pick<ProjectItem, "statusOptionId" | "statusName" | "updatedAt">;
+  owners: readonly string[];
+  status?: NativeProjectStatus;
+}
+
+const projectWriteBindings = new WeakMap<object, ProjectWriteBinding>();
 
 /** Copy the provider identities so later edits to caller-owned objects cannot change a plan's authority. */
 function projectWriteScope(ref: ProjectRef, cards: ProjectItem[], writeTargets?: Set<string>): ProjectWriteScope {
@@ -695,7 +730,7 @@ function projectWriteScope(ref: ProjectRef, cards: ProjectItem[], writeTargets?:
 }
 
 /** Retain private mutation authority without adding fields to public plan receipts. */
-export function getProjectWriteBinding(entry: object): { scope: ProjectWriteScope; owners: readonly string[] } | undefined {
+export function getProjectWriteBinding(entry: object): ProjectWriteBinding | undefined {
   return projectWriteBindings.get(entry);
 }
 
@@ -741,10 +776,10 @@ export function buildProjectPullPlan(
     if (pi.content.repo && pi.content.number && ownershipStateOf(ownership, pm).evidence) {
       assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
     }
-    const fromStatus = canonicalGithubStatus(pm.status ?? "open", statuses);
-    if (fromStatus === toStatus) continue;
-    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus, toStatus };
-    projectWriteBindings.set(entry, { scope, owners: githubOwnedIdentityKeys(pm, ownership) });
+    const status = nativeProjectStatus(pm, statuses);
+    if (status.value === toStatus) continue;
+    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
+    projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
   }
 
@@ -839,7 +874,12 @@ export function buildProjectImportPlan(
       pmId: existing?.id,
       content: c,
     };
-    projectWriteBindings.set(entry, { scope, owners: existing ? githubOwnedIdentityKeys(existing, ownership) : [] });
+    projectWriteBindings.set(entry, {
+      scope,
+      board: { ...pi },
+      owners: existing ? githubOwnedIdentityKeys(existing, ownership) : [],
+      status: existing ? nativeProjectStatus(existing, statuses) : undefined,
+    });
     plan.push(entry);
   }
   return plan;

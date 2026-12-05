@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 /**
  * Remaining reachable command, import, and planner paths.
  *
@@ -720,14 +721,12 @@ test("project import dry-run counts an update and apply fails closed when every 
       })));
       assert.match(preview.stderr.join("\n"), /dry-run/);
 
-      await withMockGithub((_req, res) => {
-        jsonResponse(res, 200, { data: {
-          user: { projectV2: { id: "PVT", title: "Board", url: "https://example.test/board", statusField: null } },
-          organization: null,
-          node: { items: { pageInfo: { hasNextPage: false }, nodes: [
-            { id: "PVTI_new", content: { __typename: "DraftIssue", title: "New", body: "b" } },
-          ] } },
-        } });
+      const project = { id: "PVT", title: "Board", url: "https://example.test/board", statusField: null };
+      const nodes = [{ id: "PVTI_new", content: { __typename: "DraftIssue", title: "New", body: "b" } }];
+      await withMockGithub((_req, res, body) => {
+        const { query, variables } = JSON.parse(body);
+        jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+          : { data: { user: { projectV2: project }, node: { items: { nodes } } } });
       }, async () => {
         await withNativeRefusal(root, before => !before, async () => {
           await assert.rejects(ext.runCommand({
@@ -890,11 +889,12 @@ test("Projects import fails closed at each local mutation boundary", async () =>
       { id: "new", fail: "create", diagnostic: /create failed/ },
       { id: "new", fail: "close", diagnostic: /close failed after creating tracker item/ },
     ]) {
+      const project = { id: "board", title: "Board", statusField: { id: "status", name: "Status", options: [{ id: "done", name: "Done" }] } };
+      const nodes = [{ id: fixture.id, fieldValueByName: { name: "Done", optionId: "done" }, content: { __typename: "DraftIssue", title: "Closed candidate" } }];
       await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
-        const query = (JSON.parse(body) as { query: string }).query;
-        jsonResponse(res, 200, { data: query.includes("projectV2(number:") ? { user: { projectV2: {
-          id: "board", title: "Board", statusField: { id: "status", name: "Status", options: [{ id: "done", name: "Done" }] },
-        } } } : { node: { items: { nodes: [{ id: fixture.id, fieldValueByName: { name: "Done", optionId: "done" }, content: { __typename: "DraftIssue", title: "Closed candidate" } }], pageInfo: {} } } } });
+        const { query, variables } = JSON.parse(body);
+        jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+          : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
       }, () => withNativeRefusal(root, (before, after) => fixture.fail === "create" ? !before
         : Boolean(before) && (fixture.fail === "close") === (after?.status === "closed"), async () => {
         const { stderr } = await captureStderr(() => assert.rejects((harnessPromise.then(ext => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: root }))), /Imported 0 project item/));
