@@ -4,13 +4,13 @@ import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
-  PmClient, acquireLockLease, listAllComplete, certifyCompleteListResult, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
+  PmClient, acquireLockLease, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
   setActiveExtensionRegistrations, runActiveBeforeMutationHooks, runActiveOnReadHooks,
   runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr,
 } from "@unbrained/pm-cli/sdk";
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
 import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem, GithubIdentityConflictError } from "./import-fidelity.ts";
-import { readGithubWorkspace } from "./workspace.ts";
+import { readGithubItemCorpus, readGithubWorkspace } from "./workspace.ts";
 import { syncGithubImportPlanDirectory } from "./durable-state.ts";
 import { listUnfinishedGithubImports, type PmItem } from "./index.ts";
 
@@ -113,9 +113,7 @@ export function withGithubOwnershipWork<T>(work: GithubOwnershipWork, run: () =>
 
 /** Certify the complete native corpus before any owner index can authorize a write. */
 async function readGithubOwnerItems(pmRoot: string): Promise<PmItem[]> {
-  const listed = await listAllComplete({ includeBody: true }, { pmRoot, noExtensions: true });
-  certifyCompleteListResult(listed);
-  return listed.items;
+  return (await readGithubItemCorpus(pmRoot)).items;
 }
 
 /** Read one complete native metadata snapshot for a batch or a fresh write check. */

@@ -1,12 +1,12 @@
 import { stat } from "node:fs/promises";
 import { redactWorkflowFailure } from "./workflow-diagnostic.ts";
 import { githubUrlHasUnsafePath, parseGithubUrl, parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
-import { readGithubWorkspace, githubStatusIsTerminal } from "./workspace.ts";
+import { readGithubItemCorpus, readGithubWorkspace, withGithubTrackerSchema, githubStatusIsTerminal } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { GithubIdentityConflictError, normalizeImportValue } from "./import-fidelity.ts";
 import { buildGithubOwnershipIndex, type GithubOwnershipIndex, withGithubOwnershipLock, assertGithubOwnershipConsistency, ownershipStateOf, GithubImportOwnershipError, GithubMutationGuardError, preserveGithubMutationGuardFailure } from "./import-ownership.ts";
 /** Close delivered tracker items using merged pull requests and head-check evidence. */
-import { PmClient, hashDocument, locateItem, readLocatedItem, runWithActiveExtensions, setActiveExtensionHooks, listAllComplete, certifyCompleteListResult, getHistoryPath, readHistoryEntries, verifyHistoryEntries, PmCliError, EXIT_CODE, type ItemDocument } from "@unbrained/pm-cli/sdk";
+import { PmClient, hashDocument, locateItem, readLocatedItem, setActiveExtensionHooks, getHistoryPath, readHistoryEntries, verifyHistoryEntries, PmCliError, EXIT_CODE, type ItemDocument } from "@unbrained/pm-cli/sdk";
 import { isGithubHttpRefusal } from "./github-http-error.ts";
 /** Existing GitHub REST transport, supplied by the extension entry point. */
 export interface CloseoutApi {
@@ -599,7 +599,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
-  const corpus = certifyCompleteListResult(await listAllComplete({}, { pmRoot, noExtensions: true }));
+  const corpus = await readGithubItemCorpus(pmRoot, false);
   await observer?.("listed");
   const { settings, types: registry } = workspace;
   const types = registry.type_to_folder;
@@ -785,7 +785,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
       try {
         await observer?.("before_close");
         // Dispatch in the scope that owns the guard, including each implicit dependent write.
-        await withGithubOwnershipLock(pmRoot, () => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+        await withGithubOwnershipLock(pmRoot, () => withGithubTrackerSchema(pmRoot, async () => {
           const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
           setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
             beforeMutation: [{ layer: "project", name: "closeout-revision", run: preserveGithubMutationGuardFailure("closeout-revision", async context => {

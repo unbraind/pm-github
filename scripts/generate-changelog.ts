@@ -1,9 +1,8 @@
-import { readGithubWorkspace, canonicalGithubStatus } from "../workspace.ts";
+import { readGithubItemCorpus, readGithubWorkspace, canonicalGithubStatus } from "../workspace.ts";
 /** Generate canonical PM release history plus explicitly tagged pending work. */
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
-import { listAllComplete } from "@unbrained/pm-cli/sdk";
 import { isMainInvocation } from "./main-invocation.ts";
 
 /** Subprocess boundary for deterministic generator startup and signal diagnostics. */
@@ -24,7 +23,7 @@ export type ChangelogRunner = (command: string, args: readonly string[], options
 export async function generateChangelog(root: string, args: readonly string[], runner: ChangelogRunner = spawnSync): Promise<number> {
   try {
     const workspace = await readGithubWorkspace(root);
-    const corpus = await listAllComplete({}, { cwd: root, pmRoot: workspace.pmRoot, noExtensions: true });
+    const corpus = await readGithubItemCorpus(workspace.pmRoot, false);
     const items = corpus.items.filter(item => workspace.statuses.terminal_done_statuses.has(canonicalGithubStatus(item.status, workspace.statuses)) || item.tags?.includes("changelog-unreleased"));
     const cli = resolve(dirname(createRequire(import.meta.url).resolve("pm-changelog/package.json")), "dist/cli.js");
     // Pending entries from the tracker are part of this repository's canonical file.

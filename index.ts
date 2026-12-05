@@ -73,9 +73,6 @@ import {
   comments as pmCommentsFn,
   commitItemMutations as sdkCommitItemMutations,
   isExternalDependencyReference,
-  listAllComplete,
-  certifyCompleteListResult,
-  listAllItemMetadata as sdkListAllItemMetadata,
   normalizeItemId as sdkNormalizeItemId,
   locateItem as sdkLocateItem,
   readLocatedItem as sdkReadLocatedItem,
@@ -1267,6 +1264,11 @@ export function readPmItems(
   return decodeCompletePmItems(parsed);
 }
 
+/** Decode the SDK's certified tracker snapshot for GitHub callers. */
+async function readGithubItems(pmRoot: string): Promise<PmItem[]> {
+  return decodeCompletePmItems(await readGithubItemCorpus(pmRoot));
+}
+
 // Associate remote search hits with uniquely owned local issue identities.
 /**
  * Narrow one runtime search document to a {@link PmItem}.
@@ -1297,9 +1299,9 @@ export function searchDocumentToItem(document: ItemDocument | PmItem | null | un
  * network I/O first, so an end-to-end test cannot reach the mapping without
  * stubbing internals, and an inline expression would be untestable in practice.
  */
-export function resolveSearchCorpus(documents: unknown, pmRootValue: unknown): PmItem[] {
+export async function resolveSearchCorpus(documents: unknown, pmRootValue: unknown): Promise<PmItem[]> {
   const pmRoot = typeof pmRootValue === "string" && pmRootValue ? pmRootValue : ".agents/pm";
-  if (!Array.isArray(documents)) return readPmItems(pmRoot);
+  if (!Array.isArray(documents)) return readGithubItems(pmRoot);
   return documents
     .map((document) => searchDocumentToItem(document as ItemDocument | PmItem | null | undefined))
     .filter((item): item is PmItem => item !== undefined);
@@ -3833,22 +3835,14 @@ interface DepLinkSdk {
 /**
  * Build the default SDK-backed dependency-link collaborators.
  *
- * Wires the `--link-deps` second pass to the top-level SDK imports so it never
- * needs a dynamic import. `listAllItemMetadata` returns full `ItemMetadata`
- * objects, projected here to the {@link DepLinkSnapshotItem} structural subset
- * the link pass reads; the SDK cycle detector reads only id/tags/dependencies,
- * so the cast on `collectNewOrderingCycleWarnings` is sound.
+ * Use the shared certified corpus for dependency ownership and the SDK cycle
+ * detector for the structural id, tags and dependency fields it consumes.
  *
  * @returns The default SDK collaborators.
  */
 function defaultDepLinkSdk(): DepLinkSdk {
   return {
-    listAllItemMetadata: async (pmRoot: string) => {
-      const raw = await sdkListAllItemMetadata(pmRoot);
-      return raw.map((i) => ({
-        ...i,
-      }));
-    },
+    listAllItemMetadata: async pmRoot => (await readGithubItemCorpus(pmRoot, false)).items,
     collectNewOrderingCycleWarnings:
       sdkCollectNewOrderingCycleWarnings as DepLinkSdk["collectNewOrderingCycleWarnings"],
   };
@@ -4595,7 +4589,7 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
       const ambiguous = new Map<string, string[]>();
       let metadata: DepLinkSnapshotItem[] | undefined;
       try {
-        metadata = await (input.listItemMetadata ?? sdkListAllItemMetadata)(pmRoot);
+        metadata = await (input.listItemMetadata ?? defaultDepLinkSdk().listAllItemMetadata)(pmRoot);
       } catch (error: unknown) {
         if (classifyImportError(error, dependencyReadFailures) !== "recoverable-skip") throwImportError(error);
         dependencySnapshotWarning = `dependency linking skipped: ${errorMessage(error)}`;
@@ -4949,8 +4943,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   /** Read the complete raw corpus in-process, retaining all provider metadata and bodies. */
   const readImportItems = async (): Promise<PmItem[]> => {
     if (dependencies.readItems) return dependencies.readItems(pmRoot);
-    const corpus = await readGithubItemCorpus(pmRoot);
-    return decodeCompletePmItems(corpus);
+    return readGithubItems(pmRoot);
   };
   const existingItems = await readImportItems();
   const identityConflictFields: { identity_conflicts?: LegacyGithubIdentityConflict[] } = {};
@@ -5558,8 +5551,8 @@ function upstreamTargets(items: readonly PmItem[], repo: string, ownership: Gith
 }
 
 /** Re-resolve current ownership immediately before sending an upstream write. */
-export function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): void {
-  const corpus = readPmItems(pmRoot);
+export async function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): Promise<void> {
+  const corpus = await readGithubItems(pmRoot);
   const item = corpus.find(item => item.id === entry.id);
   if (!item) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", `${repo.toLowerCase()}#${entry.number ?? "new"}`, ["missing tracker item"]);
   const ownership = buildGithubOwnershipIndex(corpus, [repo]);
@@ -5614,7 +5607,7 @@ async function runSync(ctx: CommandHandlerContext) {
     );
   }
 
-  const corpus = readPmItems(ctx.pm_root);
+  const corpus = await readGithubItems(ctx.pm_root);
   const conflictFields: { identity_conflicts?: LegacyGithubIdentityConflict[] } = {};
   const selected = requireRequestedItems(corpus, scopedIds);
   const workspace = await readGithubWorkspace(ctx.pm_root);
@@ -5661,7 +5654,7 @@ async function runSync(ctx: CommandHandlerContext) {
       synced++;
       continue;
     }
-    assertCurrentUpstreamTarget(ctx.pm_root, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
+    await assertCurrentUpstreamTarget(ctx.pm_root, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
     try {
       await request(
         "PATCH",
@@ -5950,9 +5943,7 @@ async function runExport(ctx: CommandHandlerContext) {
     );
   }
 
-  const items = optionProvided(options, "form")
-    ? decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: ctx.pm_root })))
-    : readPmItems(ctx.pm_root);
+  const items = await readGithubItems(ctx.pm_root);
   const selected = requireRequestedItems(items, scopedIds);
   const completions: IssueFormCompletion[] = [];
   if (optionProvided(options, "form")) {
@@ -8008,13 +7999,13 @@ export function captureProjectHistory(pmRoot: string, ids?: string[]): ProjectHi
 }
 
 /** Plan against one corpus read, checking history positions only for selected targets when supplied. */
-function observeProjectTracker<T>(pmRoot: string, historyRoot: string | undefined,
+async function observeProjectTracker<T>(pmRoot: string, historyRoot: string | undefined,
   prepare: (items: PmItem[]) => { data: T; targets?: ReadonlySet<string> }, ids?: string[]) {
-  const plan = () => prepare(readPmItems(pmRoot));
-  if (!historyRoot) return { data: plan().data };
+  const plan = async () => prepare(await readGithubItems(pmRoot));
+  if (!historyRoot) return { data: (await plan()).data };
   let before = captureProjectHistory(historyRoot, ids);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { data, targets } = plan();
+    const { data, targets } = await plan();
     const after = captureProjectHistory(historyRoot, ids);
     const revision = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
     const stamps = (baseline: ProjectHistoryBaseline) => new Map([...baseline.streams]
@@ -8155,7 +8146,7 @@ async function runProjectImport(ctx: CommandHandlerContext) {
   // Reading the local store is non-mutating and keeps dry-run faithful: linked
   // project items must preview as updates, not misleading duplicate creates.
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const { data: plan, history } = observeProjectTracker(ctx.pm_root, dryRun ? undefined : workspace.pmRoot, items => {
+  const { data: plan, history } = await observeProjectTracker(ctx.pm_root, dryRun ? undefined : workspace.pmRoot, items => {
     const currentItems = new Map(items.map(item => [item.id, item]));
     const targets = new Set<string>();
     const data = buildProjectImportPlan(projectItems, ref, items, statusMap, workspace.statuses).map(entry => {
@@ -8489,7 +8480,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const { data: allPm, history } = observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, data => ({ data }), scopedIds);
+  const { data: allPm, history } = await observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, data => ({ data }), scopedIds);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
     throw new CommandError(`--ids included unknown pm item id(s): ${scoped.missing.join(", ")}`, EXIT_CODE.NOT_FOUND);
@@ -8895,7 +8886,7 @@ export default defineExtension({
           // Map remote matches back through shared unique ownership. Prefer
           // the runtime-provided documents (already the current corpus); fall
           // back to a fresh read if absent.
-          const docs = resolveSearchCorpus(qctx.documents, qctx.pm_root);
+          const docs = await resolveSearchCorpus(qctx.documents, qctx.pm_root);
           const index = indexByProvenance(docs, new Set(matchedNumbers.map(number => `${repo.toLowerCase()}#${number}`)));
           return mapSearchHits(matchedNumbers, repo, index);
         },
@@ -8908,23 +8899,16 @@ export default defineExtension({
     // the exact command to run. Triggers only when a github-linked item (one
     // carrying authoritative GitHub provenance) is closed/reopened.
     // -----------------------------------------------------------------------
-    api.hooks.afterCommand((ctx: AfterCommandHookContext) => {
+    api.hooks.afterCommand(async (ctx: AfterCommandHookContext) => {
       if (!process.env.PM_GITHUB_SYNC) return;
       if (!ctx.ok) return;
       if (ctx.command !== "close" && ctx.command !== "update") return;
       // Only nudge for items that are actually linked to GitHub.
       const id = ctx.args[0];
       if (!id || !ctx.pm_root) return;
-      const res = spawnSync(
-        "pm",
-        ["--path", ctx.pm_root, "--json", "show", id],
-        { encoding: "utf-8", maxBuffer: pmJsonMaxBuffer(), env: { ...process.env } },
-      );
-      if (res.status !== 0) return;
       let repo: string | undefined;
       try {
-        JSON.parse(res.stdout); // Compact show output is not ownership evidence.
-        const corpus = readPmItems(ctx.pm_root);
+        const corpus = await readGithubItems(ctx.pm_root);
         const item = corpus.find(item => item.id === id);
         if (!item) return;
         const owners = githubOwnedIdentityKeys(item, corpus);

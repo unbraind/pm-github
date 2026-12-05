@@ -31,9 +31,15 @@ The complete Node 22 candidate run also exercised Projects Status sync/import, a
 
 With pm-ops 2026.12.4, the release auditor refused the existing main-only release contract. Its new caller policy requires an optional publication-commit input and a tag-compatible publication gate. The SDK and patched dependency tree work with pm-ops 2026.11.22, whose attestation gate verified the pinned release delegation. The publisher migration is tracked separately. [Release caller item](../.agents/pm/tasks/pm-github-release-caller-rollout.toon)
 
+## Runtime type review
+
+The fixture creates a real `Investigation` under `investigations/` using a schema registered only in the active host. It checks the certified corpus, the blocker record, and the staged import preview's typed reference receipt. The observational SDK scope retains the host registry and clears the hooks while leaving the working directory alone. Import ownership rechecks, closeout, refresh, blocker, dependency, export, sync, Projects and search corpus reads use that same certified adapter.
+
+On SDK 2026.12.5, reverting only the adapter to the direct extension-disabled list call makes all three observations false while certification still succeeds. The fixed fixture sees all three and invokes zero read hooks on 2026.12.5, 2026.11.22 and 2026.10.23. The packed consumer also checks the runtime-only type on the declared floor.
+
 ## Installed dependencies and audit
 
-Both trees come from clean installs. The first line of each tree uses `.` for the checkout directory. The targeted glob override applies to the development coverage tool's `test-exclude` dependency. Its declared glob 13 range has no release fixing all three audit advisories. The existing minimatch override moves to the patched 11.x series. The remaining cross-spawn finding has a separate [dependency PR](https://github.com/unbraind/pm-github/pull/330).
+The trees come from clean installs. The first line of each tree uses `.` for the checkout directory. The targeted glob override applies to the development coverage tool's `test-exclude` dependency. Its declared glob 13 range has no release fixing all three audit advisories. The existing minimatch override moves to the patched 11.x series. The first upgraded graph retained a cross-spawn finding. The final lockfile resolves cross-spawn 7.1.2.
 
 ### Before
 
@@ -123,7 +129,7 @@ To address all issues, run:
   npm audit fix --force
 ```
 
-### After
+### After the SDK and cross-spawn updates
 
 `npm ls tar glob minimatch --all` exited 0.
 
@@ -143,21 +149,8 @@ pm-github@2026.12.4 .
 
 ```
 
-`npm audit --include=dev` exited 1.
+`npm audit --include=dev` exited 0 after the cross-spawn lockfile update.
 
 ```text
-# npm audit report
-
-cross-spawn  7.0.0 - 7.1.0
-Severity: critical
-cross-spawn: Command injection on Windows when spawning batch files - https://github.com/advisories/GHSA-ghv9-86vm-4v8m
-cross-spawn: Argument injection on Windows via backslashes before a double quote - https://github.com/advisories/GHSA-m6qr-m48x-3xhh
-cross-spawn: Command injection on Windows when the command is not a plain program name or path - https://github.com/advisories/GHSA-w3gc-668g-rf8f
-fix available via `npm audit fix`
-node_modules/cross-spawn
-
-1 critical severity vulnerability
-
-To address all issues, run:
-  npm audit fix
+found 0 vulnerabilities
 ```

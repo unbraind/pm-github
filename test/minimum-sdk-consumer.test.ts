@@ -113,10 +113,26 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import extension, { planGithubLabelMigration, validateGithubLabelMigrationReport, buildAtomicImportMutations } from "pm-github";
 import { readGithubImportOwner, mutateGithubOwnedItem } from "pm-github/dist/import-ownership.js";
-import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease, getItemPath, getHistoryPath } from "@unbrained/pm-cli/sdk";
+import { readGithubItemCorpus } from "pm-github/dist/workspace.js";
+import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionRegistrations } from "@unbrained/pm-cli/sdk";
 assert.ok(extension);
 const root = join(process.cwd(), "tracker");
 await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, cwd: process.cwd(), noExtensions: true });
+const host = await createExtensionTestHarness({
+  manifest: { name: "floor-corpus", version: "1.0.0", capabilities: ["schema"] },
+  activate(api) { api.registerItemTypes([{ name: "Investigation", folder: "investigations", aliases: ["investigation"] }]); },
+}, { capabilities: ["schema"] });
+await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+  setActiveExtensionRegistrations(host.activation.registrations);
+  const { item } = await create({ title: "Runtime-only item on the floor SDK", type: "Investigation" }, { pmRoot: root });
+  let readHooks = 0;
+  setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onWrite: [], onIndex: [], beforeMutation: [],
+    onRead: [{ name: "observe", layer: "project", run: () => { readHooks++; } }] });
+  const result = await readGithubItemCorpus(root);
+  assert.ok(result.items.some(row => row.id === item.id && row.type === "Investigation"));
+  assert.equal(readHooks, 0);
+});
 const lease = await acquireLockLease(root, "minimum-fence", 30, "fixture", false, false, 0);
 let fenced = 0;
 await lease.fence(async () => { fenced++; });
