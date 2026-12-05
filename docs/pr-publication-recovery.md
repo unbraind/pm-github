@@ -7,6 +7,13 @@ downloaded shell file is shared with earlier caller code. The helper also
 handles stale-PR closure on no-op runs and revocation of previous closeout
 auto-merge requests. The existing privacy gates and the branch push lease still apply.
 
+If the helper cannot be downloaded or verified, the workflow uses its own
+inline cleanup. It reads only the calling repository's automation PRs, checks
+ownership, and disarms existing auto-merge requests. A no-op publication may
+also close the single stale PR at the tracked head on the default base. The
+fallback cannot publish, push, or dispatch CI. The step still fails after
+cleanup and reports a typed annotation if it cannot verify the cleanup.
+
 Each PR operation makes up to four attempts within 90 seconds, with a
 15-second ceiling per GitHub CLI call. HTTP 408, HTTP 5xx, recognized
 transport or transient GraphQL errors, and timeouts back off for 1, 2, then

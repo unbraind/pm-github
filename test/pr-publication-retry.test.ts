@@ -13,12 +13,15 @@ const disarm = "Disarm previous closeout auto-merge";
 const cleanup = "Disarm closeout auto-merge on unsuccessful landing";
 const sourceFor = { sync, closeout: workflow } as const;
 
+const inlineCleanup = /# BEGIN inline PR cleanup[\s\S]*?# END inline PR cleanup\./;
+
 test("PR retry structural: every publication and closeout revocation uses the pinned shared wrapper", () => {
   for (const [kind, definition] of Object.entries(sourceFor)) {
     const steps = kind === "sync" ? [publication(kind)] : [publication(kind), disarm, cleanup];
     const helperSources = definition.split("\n").filter(line =>
       /^\s*source\s/.test(line) && /publication[_-]library|pr-publication|\/dev\/stdin/.test(line));
-    assert.deepEqual(helperSources.map(line => line.trim()), steps.map(() => 'source /dev/stdin <<< "${publication_library}"'));
+    const sharedAliases = definition.split("\n").filter(line => line.trim() === "run: *closeout_disarm");
+    assert.deepEqual(helperSources.map(line => line.trim()), steps.slice(sharedAliases.length).map(() => 'source /dev/stdin <<< "${publication_library}"'));
     for (const name of steps) {
       const rawStep = definition.split("      - name: ").find(part => part.startsWith(name + "\n"));
       assert.ok(rawStep, name);
@@ -30,12 +33,12 @@ test("PR retry structural: every publication and closeout revocation uses the pi
       const source = lines.indexOf('source /dev/stdin <<< "${publication_library}"');
       assert.ok(source >= 3, name);
       assert.deepEqual(lines.slice(source - 3, source), [
-        "publication_digest=\"$(printf '%s\\n' \"${publication_library}\" | command -p sha256sum)\"",
+        "publication_digest=\"$(printf '%s\\n' \"${publication_library}\" | command -p sha256sum)\" || helper_cleanup_fallback",
         `[[ "\${publication_digest%% *}" == "${digest}" ]] ||`,
-        '  { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }',
+        '  { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }',
       ], name);
-      // The sole direct gh call allowed in these steps configures Git, not PRs.
-      assert.doesNotMatch(script.replace(/^gh auth setup-git$/m, ""), /\bgh\b/g, name);
+      // Git setup and the inline emergency path do not publish or edit PRs.
+      assert.doesNotMatch(script.replace(inlineCleanup, "").replace(/^gh auth setup-git$/m, ""), /\bgh\b/g, name);
       if (name === publication(kind)) {
         assert.match(script, /publish_owned_pr/);
         assert.match(script, /close_own_open_pr/);
@@ -49,6 +52,33 @@ test("PR retry structural: every publication and closeout revocation uses the pi
   for (const operation of [/pr_retry .* api "repos\/\$REPOSITORY\/pulls" --method GET --paginate/, /pr_retry .* pr view/, /pr_retry .* pr "\$pr_action"/, /pr_retry .* pr close/, /pr_retry .* pr merge/]) {
     assert.match(shared, operation);
   }
+});
+
+test("PR retry structural: all helper-loading cleanup paths keep a local fallback on download and digest failure", () => {
+  const fallbacks = new Set<string>();
+  let count = 0;
+  for (const [kind, definition] of Object.entries(sourceFor)) {
+    const steps = kind === "sync" ? [publication(kind)] : [publication(kind), disarm, cleanup];
+    for (const name of steps) {
+      const script = shell(name, definition);
+      const fallback = inlineCleanup.exec(script)?.[0];
+      assert.ok(fallback, name);
+      fallbacks.add(fallback.split("\n").filter(Boolean).join("\n"));
+      count++;
+      assert.doesNotMatch(fallback, /\b(?:curl|wget|source)\b/);
+      assert.match(fallback, /cleanup_pr_api "repos\/\$repo\/pulls" --method GET --paginate/);
+      assert.match(fallback, /disablePullRequestAutoMerge\(input: \{pullRequestId: \$id\}\)/);
+      assert.match(fallback, /closePullRequest\(input: \{pullRequestId: \$id\}\)/);
+      assert.match(fallback, /::error title=PR_CLEANUP_DISARM::/);
+      assert.equal(fallback.match(/\bgh api\b/g)?.length, 1, name);
+      assert.match(script, /helper_cleanup_fallback\(\) \{[\s\S]*?cleanup_owned_prs_inline [^\n]+ disarm[\s\S]*?\n  exit 1\n\}/);
+      if (name === publication(kind)) assert.match(script, /cleanup_owned_prs_inline [^\n]+ close "\$DEFAULT_BRANCH" "\$SYNC_LEASE"/);
+      assert.match(script, /publication_library="\$\(curl[^\n]*\n[^\n]*\)" \|\|\n\s+\{[^\n]*helper_cleanup_fallback; \}/, name);
+      assert.match(script, /publication_digest="\$\(.*\)" \|\| helper_cleanup_fallback\n.*\|\|\n\s+\{[^\n]*helper_cleanup_fallback; \}/, name);
+    }
+  }
+  assert.equal(count, 4);
+  assert.equal(fallbacks.size, 1, "inline safety behavior must be identical across the four loading steps");
 });
 
 test("PR retry structural: one status and diagnostic classification preserves refusal precedence", async () => {
@@ -94,12 +124,12 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   mkdirSync(root);
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const branch = kind === "sync" ? "automation/pm-github-sync" : "pm-github/closeout";
-  const noOp = ["no-op-504", "close-comment-applied", "close-retargeted"].includes(scenario);
-  const revocation = ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait",
+  const noOp = scenario.startsWith("fallback-noop-") || ["no-op-504", "close-comment-applied", "close-retargeted"].includes(scenario);
+  const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait",
     "disarm-applied", "disarm-retargeted", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario);
-  const existing = /^(edit|close-|no-op|early|disarm|load-failure)/.test(scenario);
+  const existing = noOp || revocation || scenario.startsWith("edit");
   const env = { ...process.env, RUNNER_TEMP: directory, PATH: directory + ":" + process.env.PATH,
-    REPLAY_CASE: scenario, SYNC_BRANCH: branch, REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
+    REPLAY_CASE: scenario, PR_CLEANUP_BRANCH: branch, SYNC_BRANCH: branch, REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
     DEFAULT_BRANCH: "trunk", SYNC_LEASE: "", PM_SYNC_TRACKER: "tracker", CLOSEOUT_CLOSED: noOp ? "0" : "1",
     CI_WORKFLOWS: "ci.yml", GITHUB_ENV: join(directory, "job-env"), GITHUB_OUTPUT: join(directory, "outputs"),
     GITHUB_STEP_SUMMARY: join(directory, "summary"), WORKFLOW_SHA: "a".repeat(40), HELPER_PATH: helper,
@@ -124,7 +154,7 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   if (existing) {
     git("push", "origin", `HEAD:refs/heads/${branch}`);
     env.SYNC_LEASE = baseline;
-    writeFileSync(join(directory, "pr"), JSON.stringify({ title: "Previous proposal", body: "old", open: true, armed: revocation, comments: [] }));
+    writeFileSync(join(directory, "pr"), JSON.stringify({ title: "Previous proposal", body: "old", open: true, armed: revocation || scenario.startsWith("fallback-noop-"), comments: [] }));
   }
   if (!noOp && !revocation) {
     writeFileSync(join(root, item), "after\n");
@@ -151,6 +181,7 @@ check_sync_scope() { :; }
     sleep: 'printf "%s\\n" "$1" >> "$RUNNER_TEMP/sleeps"',
     curl: '[[ "${!#}" == "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh" ]] || exit 99\n'
       + 'if [[ "$REPLAY_CASE" == load-failure && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
       + 'printf "load\\n" >> "$RUNNER_TEMP/download"\n'
       + 'cat -- "$HELPER_PATH"',
   })) {
@@ -159,11 +190,11 @@ check_sync_scope() { :; }
     chmodSync(file, 0o755);
   }
   writeFileSync(env.GITHUB_ENV, "");
-  if (scenario === "tampered-download") {
+  if (scenario === "tampered-download" || scenario.endsWith("-tampered")) {
     const earlierStep = await bash('printf "# Modified between steps\\n" >> "$HELPER_PATH"', root, loaderEnv);
     assert.equal(earlierStep.code, 0, earlierStep.out);
   }
-  const steps = revocation ? [disarm] : [publication(kind), "Dispatch caller CI and report parked runs", "Confirm caller CI registration and summarize handoff"];
+  const steps = revocation ? [scenario.startsWith("fallback-final-") ? cleanup : disarm] : [publication(kind), "Dispatch caller CI and report parked runs", "Confirm caller CI registration and summarize handoff"];
   const result = await bash(steps.map(name => `(
 set -a
 source "$GITHUB_ENV"
@@ -287,7 +318,7 @@ test("PR retry replay: closeout definitive early refusal is not retried by clean
 for (const scenario of ["early-exhaust", "early-transport", "load-failure"]) test(`PR retry replay: closeout cleanup recovers ${scenario}`, async t => {
   const r = await replay(t, "closeout", scenario);
   assert.equal(r.code, 1, r.out);
-  assert.deepEqual(r.calls, scenario === "load-failure" ? ["early", "merge"] : ["early", "early", "early", "early", "early", "merge"]);
+  assert.deepEqual(r.calls, scenario === "load-failure" ? ["early", "inline-disarm", "early"] : ["early", "early", "early", "early", "early", "merge"]);
   assert.equal(r.pr?.armed, false);
   assert.equal(r.handoff, "");
 });
@@ -328,5 +359,61 @@ for (const kind of ["sync", "closeout"] as const) test(`PR retry replay: ${kind}
   assert.match(r.out, /helper did not match its pinned digest/);
   assert.equal(r.publishedHead, "");
   assert.equal(r.handoff, "");
-  assert.deepEqual(r.calls, [""]);
+  assert.deepEqual(r.calls, ["early"]);
+});
+
+for (const scenario of ["fallback-early-download", "fallback-final-download", "fallback-early-tampered", "fallback-final-tampered"]) {
+  test(`PR retry replay: closeout ${scenario} disarms without downloading code and still fails`, async t => {
+    const r = await replay(t, "closeout", scenario);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Inline cleanup disarmed owned PR #7/);
+    assert.equal(r.downloads, scenario.endsWith("-tampered") ? "load" : "fail");
+    assert.deepEqual(r.calls, ["early", "inline-disarm"]);
+    assert.equal(r.pr?.armed, false);
+    assert.equal(r.pr.open, true);
+    assert.equal(r.handoff, "");
+    assert.equal(r.publishedHead, r.baseline);
+  });
+}
+
+for (const kind of ["sync", "closeout"] as const) {
+  for (const scenario of ["fallback-noop-download", "fallback-noop-tampered"]) {
+    test(`PR retry replay: ${kind} ${scenario} disarms and closes the stale owned PR, then fails`, async t => {
+      const r = await replay(t, kind, scenario);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /Inline cleanup closed stale owned PR #7/);
+      assert.deepEqual(r.calls, ["list", "inline-disarm", "inline-close"]);
+      assert.equal(r.pr?.armed, false);
+      assert.equal(r.pr.open, false);
+      assert.equal(r.handoff, "");
+      assert.equal(r.publishedHead, r.baseline);
+    });
+  }
+}
+
+test("PR retry replay: fallback reports a typed revocation failure without leaking the provider response", async t => {
+  const r = await replay(t, "closeout", "fallback-disarm-denied");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
+  assert.deepEqual(r.calls, ["early", "inline-disarm"]);
+  assert.match(r.receipt, /CLOSEOUT_DISARM_REFUSED_PRS=7/);
+  assert.equal(r.pr?.armed, true);
+});
+
+test("PR retry replay: fallback reports a provider wait and suppresses further cleanup requests", async t => {
+  const r = await replay(t, "closeout", "fallback-disarm-rate");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
+  assert.deepEqual(r.calls, ["early", "inline-disarm"]);
+  assert.match(r.receipt, /CLOSEOUT_DISARM_NO_RETRY=true/);
+  assert.equal(r.pr?.armed, true);
+});
+
+test("PR retry replay: stale PR fallback refuses a head outside the publication lease", async t => {
+  const r = await replay(t, "sync", "fallback-noop-wrong-head");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /::error title=PR_CLEANUP_IDENTITY::/);
+  assert.deepEqual(r.calls, ["list"]);
+  assert.equal(r.pr?.armed, true);
+  assert.equal(r.pr.open, true);
 });

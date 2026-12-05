@@ -59,11 +59,11 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     process.stderr.write('Post "https://api.github.com/graphql": EOF\n');
     process.exit(1);
   }
-  const stale = scenario === "wrong-final" && attempt >= 2 || scenario === "edit-drift" && attempt >= 2 ||
+  const stale = scenario === "fallback-noop-wrong-head" || scenario === "wrong-final" && attempt >= 2 || scenario === "edit-drift" && attempt >= 2 ||
     scenario === "edit-lag" && attempt === 1 || scenario === "final-lag" && attempt === 2;
   const repo = { full_name: "acme/widgets" };
   const identity = { head: { repo, ref: branch, sha: stale ? "f".repeat(40) : remote() },
-    base: { repo, ref: base }, state: "open" };
+    base: { repo, ref: base }, state: "open", node_id: "PR_fixture7" };
   const decoys = [
     { ...identity, number: 31, head: { ...identity.head, repo: { full_name: "acme/widgets-fork" } } },
     { ...identity, number: 32, base: { ...identity.base, ref: "other-base" }, head: { ...identity.head, ref: "other-head" } },
@@ -79,6 +79,24 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     process.stdout.write(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({ ...decoys[0], number: index + 100 }))));
     process.stdout.write(JSON.stringify([...decoys, ...owned]));
   } else process.stdout.write(JSON.stringify([...decoys, ...owned]));
+} else if (group === "api" && action === "graphql") {
+  assert.equal(flag("-f"), "id=PR_fixture7");
+  assert.ok(state?.open, "fallback must target the open owned PR");
+  const isDisarm = args.some(arg => arg.includes("disablePullRequestAutoMerge"));
+  if (isDisarm) {
+    record("inline-disarm");
+    assert.equal(state.armed, true);
+    if (scenario === "fallback-disarm-denied") fail(403, "GraphQL: Resource not accessible by integration", 120);
+    if (scenario === "fallback-disarm-rate") fail(503, "GraphQL: Service unavailable", 120);
+    save({ ...state, armed: false });
+    process.stdout.write(JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_fixture7", autoMergeRequest: null } } } }));
+  } else {
+    record("inline-close");
+    assert.ok(args.some(arg => arg.includes("closePullRequest")));
+    assert.equal(state.armed, false, "fallback must disarm before closure");
+    save({ ...state, open: false });
+    process.stdout.write(JSON.stringify({ data: { closePullRequest: { pullRequest: { id: "PR_fixture7", state: "CLOSED" } } } }));
+  }
 } else if (group === "pr") {
   assert.equal(flag("-R"), "acme/widgets");
   assert.ok(action);

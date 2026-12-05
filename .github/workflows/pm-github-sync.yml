@@ -898,6 +898,8 @@ jobs:
 
       - name: Commit gated sync changes and open review PR
         env:
+          PR_CLEANUP_BRANCH: ${{ inputs.sync-branch }}
+          CALLING_REPOSITORY: ${{ github.repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
@@ -906,13 +908,119 @@ jobs:
           source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           verify_changelog_policy
           gate_sync_change
-          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; exit 1; }
+          # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
+          cleanup_pr_api() (
+            local result trace status
+            trace="$(mktemp)" || return 1
+            trap 'rm -f -- "$trace"' EXIT
+            if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
+              printf '%s' "$result"
+              return 0
+            fi
+            # A provider wait stops the whole cleanup, not just this PR.
+            status="$(awk '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; next }
+              !/^< [[:alnum:]-]+:/ { headers=0 }
+              headers && (tolower($2) == "retry-after:" || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
+              /^(gh:|GraphQL:)/ {
+                msg=tolower($0)
+                if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
+                if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
+              }
+              END { print denied ? 2 : wait ? 3 : (code >= 400 && code < 500 && code != 408 ? 2 : 1) }
+            ' "$trace")"
+            if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
+              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+            fi
+            return "$status"
+          )
+
+          cleanup_owned_prs_inline() {
+            local cleanup_branch="$1" mode="$2" base="${3:-}" lease="${4:-}"
+            local repo="$CALLING_REPOSITORY" pages owned number id head armed receipt status failed=0
+            local refused="${CLOSEOUT_DISARM_REFUSED_PRS:-}"
+            local -a filters=(-f "head=${repo%%/*}:$cleanup_branch" -f state=open -F per_page=100)
+            if [[ -z "$repo" || -z "$cleanup_branch" || ( "$mode" == close && -z "$base" ) ]]; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup is missing the repository or expected branches.' >&2
+              return 1
+            fi
+            [[ -z "$base" ]] || filters+=(-f "base=$base")
+            pages="$(cleanup_pr_api "repos/$repo/pulls" --method GET --paginate "${filters[@]}")" || {
+              status=$?
+              if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout && -z "$base" ]]; then
+                printf 'CLOSEOUT_DISARM_LOOKUP_REFUSED=true\n' >> "$GITHUB_ENV"
+              fi
+              echo '::error title=PR_CLEANUP_LOOKUP::Inline cleanup could not read open PRs. Inspect the automation PRs before rerunning.' >&2
+              return 1
+            }
+            owned="$(jq -ces --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" '
+              if length == 0 or any(.[]; type != "array") then error("Invalid PR pages") else
+                [.[][] | select(.state == "open" and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+                  and .head.ref == $branch and ($base == "" or .base.ref == $base)) |
+                  if (.number | type == "number" and . > 0 and floor == .)
+                    and (.node_id | type == "string" and test("^[A-Za-z0-9_+/=-]+$"))
+                    and (.head.sha | type == "string" and test("^[a-f0-9]{40}$")) and has("auto_merge")
+                  then [.number, .node_id, .head.sha, (.auto_merge != null)] else error("Invalid PR identity") end]
+              end' <<< "$pages" 2>/dev/null)" || {
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup could not verify the owned PR inventory.' >&2
+              return 1
+            }
+            if [[ "$mode" == close ]] && ! jq -e --arg lease "$lease" '
+                length == 0 or (length == 1 and .[0][2] == $lease)' <<< "$owned" >/dev/null; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup refused to close without a unique PR at the tracked head.' >&2
+              return 1
+            fi
+            while IFS=$'\t' read -r number id head armed; do
+              [[ -n "$number" && ",$refused," != *",$number,"* ]] || continue
+              if [[ "$armed" == true ]]; then
+                status=0
+                receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id autoMergeRequest { enabledAt } } }
+                }')" || status=$?
+                if [[ "$status" != 0 ]] || ! jq -e --arg id "$id" '
+                    .data.disablePullRequestAutoMerge.pullRequest | .id == $id and has("autoMergeRequest") and .autoMergeRequest == null
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_DISARM::Inline cleanup could not verify revocation for owned PR #%s.\n' "$number" >&2
+                  [[ "$status" != 3 ]] || return 1
+                  if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout ]]; then
+                    refused="${refused:+$refused,}$number"
+                    printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
+                  fi
+                  failed=1
+                  continue
+                fi
+                printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
+              fi
+              if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                    closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
+                  }')" || ! jq -e --arg id "$id" '
+                    .data.closePullRequest.pullRequest | .id == $id and .state == "CLOSED"
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_CLOSE::Inline cleanup could not verify closure of owned PR #%s.\n' "$number" >&2
+                  return 1
+                fi
+                printf '::notice::Inline cleanup closed stale owned PR #%s.\n' "$number"
+              fi
+            done < <(jq -r '.[] | @tsv' <<< "$owned")
+            return "$failed"
+          }
+          # END inline PR cleanup.
+          helper_cleanup_fallback() {
+            if git diff --cached --quiet -- "${tracker_scope[@]}"; then
+              cleanup_owned_prs_inline "$PR_CLEANUP_BRANCH" close "$DEFAULT_BRANCH" "$SYNC_LEASE" || true
+            else
+              cleanup_owned_prs_inline "$PR_CLEANUP_BRANCH" disarm || true
+            fi
+            exit 1
+          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; helper_cleanup_fallback; }
           publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
-            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; exit 1; }
-          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)"
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
           [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
-            { echo "::error::The PR publication helper did not match its pinned digest."; exit 1; }
+            { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;

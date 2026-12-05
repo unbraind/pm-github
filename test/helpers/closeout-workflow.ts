@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import type { ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import { runWithReproducibleProcessEnvironment, create, get, update } from "@unbrained/pm-cli/sdk";
 import { workflowChangelogProbe } from "./workflow-changelog-probe.ts";
 import { jsonResponse, startMockGithub } from "./mock-github-server.ts";
@@ -25,6 +26,14 @@ let archive: string;
 export function shell(name: string, source = workflow): string {
   const step = source.split("      - name: ").find(part => part.startsWith(name + "\n"));
   assert.ok(step, name);
+  if (/^        run: [&*]/m.test(step)) {
+    const parsed = parse(source) as { jobs: Record<string, { steps?: Array<{ name?: string; run?: string; env?: { PR_DISARM_PHASE?: string } }> }> };
+    const anchoredStep = Object.values(parsed.jobs).flatMap(job => job.steps ?? []).find(candidate => candidate.name === name);
+    assert.ok(anchoredStep?.run, name);
+    const phase = anchoredStep.env?.PR_DISARM_PHASE;
+    assert.ok(phase === "early" || phase === "final", name);
+    return `PR_DISARM_PHASE=${phase}\n${anchoredStep.run}`;
+  }
   const block = /        run: \|\n([\s\S]*)/.exec(step);
   if (block) return block[1]!.split("\n").filter(line => line.startsWith("          ")).map(line => line.slice(10)).join("\n");
   const single = /        run: (.+)/.exec(step);
