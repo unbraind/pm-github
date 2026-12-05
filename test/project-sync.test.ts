@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem } from "@unbrained/pm-cli/sdk";
+import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension from "../index.ts";
 import { projectItemTag } from "../projects.ts";
@@ -569,22 +570,41 @@ test("project writers preserve 500 native comma atoms through import and sync wi
     } };
     const expected = new Map([[imported.id, beforeImport.tags!], [pushed.id, beforePush.tags!]]);
     const boundaries = new Map([[imported.id, 0], [pushed.id, 0]]);
-    /** Inject a peer's native mutation at every provider-response boundary, including after local planning. */
+    // Give the peer its own extension context, independent of the import's hook.
+    const applyPeerEdit = AsyncResource.bind(async (id: string, step: number) => {
+      await mutateItem({ pmRoot, settings, id, author: "peer", op: "update", mutate: document => {
+        document.metadata.tags = [...document.metadata.tags, `peer, step ${step}`];
+        return { changedFields: ["tags"] };
+      } });
+      expected.set(id, (await sdkGet(id, {}, { pmRoot })).item.tags!);
+    });
+    /** Inject peer edits at provider boundaries where the SDK has yet to lock the item. */
     function interleaved(id: string, handler: MockGithubHandler): MockGithubHandler {
       return async (...args) => {
         const step = boundaries.get(id)! + 1;
         boundaries.set(id, step);
-        await mutateItem({ pmRoot, settings, id, author: "peer", op: "update", mutate: document => {
-          document.metadata.tags = [...document.metadata.tags, `peer, step ${step}`];
-          return { changedFields: ["tags"] };
-        } });
-        expected.set(id, (await sdkGet(id, {}, { pmRoot })).item.tags!);
+        const { query } = JSON.parse(args[2]) as GraphqlCall;
+        if (id !== imported.id || !query.includes("nodes(ids:")) await applyPeerEdit(id, step);
         await handler(...args);
       };
     }
-    await withMockGithub(interleaved(imported.id, board([node])), async () => {
-      await (await harness).runCommand({ command: "github project import", args: ["acme/5"], options: {}, pmRoot, global: { json: true } });
+    // The import's Status query runs under the item lock. Inject the planned
+    // update's peer edit at SDK entry so it can commit before the lock is acquired.
+    const nativeUpdate = PmClient.prototype.update;
+    const updateBoundary = t.mock.method(PmClient.prototype, "update", async function (this: PmClient, ...args: Parameters<PmClient["update"]>) {
+      if (args[0] === imported.id) {
+        assert.equal(boundaries.get(imported.id), 2);
+        await applyPeerEdit(imported.id, 3);
+      }
+      return nativeUpdate.apply(this, args);
     });
+    try {
+      await withMockGithub(interleaved(imported.id, board([node])), async () => {
+        await (await harness).runCommand({ command: "github project import", args: ["acme/5"], options: {}, pmRoot, global: { json: true } });
+      });
+    } finally {
+      updateBoundary.mock.restore();
+    }
     const afterImport = (await sdkGet(imported.id, {}, { pmRoot })).item;
     assert.deepEqual(new Set(afterImport.tags), new Set([...expected.get(imported.id)!, projectItemTag(REF, "native-import")]));
     await withMockGithub(interleaved(pushed.id, board([], (_req, res, body) => {

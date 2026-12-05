@@ -7652,19 +7652,9 @@ async function readProjectStatusBatch(meta: ProjectMeta, token: string | undefin
   return { field: data.node.statusField, items };
 }
 
-/** Load each group only as it is reached during apply. */
-function projectStatusReader(meta: ProjectMeta, token: string | undefined, ids: string[]): ReadProjectStatus {
-  const positions = new Map(ids.map((id, index) => [id, index]));
-  let batch: Promise<ProjectStatusBatch> | undefined;
-  let previousOffset = -1;
-  return id => {
-    const offset = Math.floor(positions.get(id)! / PROJECT_STATUS_BATCH_SIZE) * PROJECT_STATUS_BATCH_SIZE;
-    if (!batch || previousOffset !== offset) {
-      batch = readProjectStatusBatch(meta, token, ids.slice(offset, offset + PROJECT_STATUS_BATCH_SIZE));
-      previousOffset = offset;
-    }
-    return batch;
-  };
+/** Each serial write gets its own observation of the card and field options. */
+function projectStatusReader(meta: ProjectMeta, token: string | undefined): ReadProjectStatus {
+  return id => readProjectStatusBatch(meta, token, [id]);
 }
 
 /** Check that the selected option and field definition retained their planning-time meaning. */
@@ -7676,7 +7666,7 @@ function assertProjectOption(meta: ProjectMeta, live: ProjectStatusBatch, option
 }
 
 /** Check the board side of a Status plan before either a GitHub or native write. */
-async function checkProjectBoardStatus(meta: ProjectMeta, read: ReadProjectStatus, id: string, planned: BoardStatus, target?: ProjectStatusOption): Promise<ProjectStatusBatch> {
+async function checkProjectBoardStatus(meta: ProjectMeta, read: ReadProjectStatus, id: string, planned: BoardStatus, target?: ProjectStatusOption): Promise<void> {
   const live = await read(id);
   const current = live.items.get(id);
   const observed = current ? {
@@ -7689,15 +7679,12 @@ async function checkProjectBoardStatus(meta: ProjectMeta, read: ReadProjectStatu
     if (target) assertProjectOption(meta, live, target);
   }
   assertProjectStatusUnchanged("Board item", { value: [planned.statusOptionId, planned.statusName], updatedAt: planned.updatedAt }, observed);
-  return live;
 }
 
-/** Apply a single-select change using the live batch and send the mutation at most once. */
+/** Apply a single-select change using a fresh board observation and send the mutation at most once. */
 async function guardedProjectFieldWrite(meta: ProjectMeta, read: ReadProjectStatus, itemId: string, planned: BoardStatus, target: ProjectStatusOption, token: string | undefined, verifySource: () => Promise<void>): Promise<void> {
-  const live = await checkProjectBoardStatus(meta, read, itemId, planned, target);
+  await checkProjectBoardStatus(meta, read, itemId, planned, target);
   await verifySource();
-  // A second plan for the same card cannot reuse the observation after a write attempt.
-  live.items.delete(itemId);
   const q = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){ projectV2Item{ id } } }`;
   const { data, errors } = await githubGraphQLResponse<GraphqlSetStatusData>(token, q, { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id }, 0);
   if (errors?.length || data?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== itemId) {
@@ -7730,11 +7717,8 @@ function projectWriteFailure(error: unknown, itemId: string, pmId?: string, prio
 function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[]): PmCliError {
   return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, {
     code: "project_apply_failed",
-    details: { refusals: refusals.map(entry => ({
-      outcome: entry.outcome, itemId: entry.itemId, message: entry.message,
-      ...(entry.pmId ? { pmId: entry.pmId } : {}),
-      ...(entry.priorWrite ? { priorWrite: entry.priorWrite } : {}),
-    })) },
+    verification_errors: refusals.map(({ outcome, itemId, pmId, message, priorWrite }) =>
+      `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`),
   });
 }
 
@@ -8030,6 +8014,7 @@ export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats 
 }
 
 interface ProjectNativeGuard {
+  verifyBoard: () => Promise<unknown>;
   statuses?: GithubStatusRegistry;
   planned?: NativeProjectStatus;
   history?: ProjectHistoryBaseline;
@@ -8043,8 +8028,7 @@ async function guardedProjectNativeWrite<T extends { item: PmItem }>(
 ): Promise<T> {
   const binding = getProjectWriteBinding(entry)!;
   let verified = false;
-  const verify = (item: PmItem) => {
-    verified = true;
+  const verifyTracker = (item: PmItem) => {
     if (!guard.planned) return;
     assertProjectStatusUnchanged("Tracker item", guard.planned, nativeProjectStatus(item, guard.statuses));
     if (id && guard.history && projectStatusEditedSince(
@@ -8056,7 +8040,11 @@ async function guardedProjectNativeWrite<T extends { item: PmItem }>(
   let result: T;
   try {
     result = await withGithubItemConsistency(pmRoot, id, binding.owners, run,
-      (item, peers) => assertProjectWriteBinding(binding.scope, entry.itemId, item, peers), verify);
+      (item, peers) => assertProjectWriteBinding(binding.scope, entry.itemId, item, peers), async item => {
+        if (item) verifyTracker(item);
+        await guard.verifyBoard();
+        verified = true;
+      });
   } catch (error) {
     // Deletion and an already-terminal close can stop in the SDK before its mutation hook.
     if (id && error instanceof PmCliError && error.exitCode === EXIT_CODE.NOT_FOUND) {
@@ -8064,13 +8052,13 @@ async function guardedProjectNativeWrite<T extends { item: PmItem }>(
     }
     if (id && guard.planned && error instanceof PmCliError && /^Item .* is already terminal;/.test(error.message)) {
       const current = await locateItem(pmRoot, id);
-      if (current) verify((await readLocatedItem(current)).document.metadata);
+      if (current) verifyTracker((await readLocatedItem(current)).document.metadata);
       else assertProjectStatusUnchanged("Tracker item", guard.planned, undefined);
     }
     throw error;
   }
   // An SDK no-op can skip the hook when a peer already applied the target Status.
-  if (!verified) verify(result.item);
+  if (!verified) verifyTracker(result.item);
   return result;
 }
 
@@ -8102,8 +8090,7 @@ async function runProjectImport(ctx: CommandHandlerContext) {
   const pmItems = readPmItems(ctx.pm_root);
   const plan = buildProjectImportPlan(projectItems, ref, pmItems, statusMap, workspace.statuses);
   const currentItems = new Map(pmItems.map(item => [item.id, item]));
-  const readStatus = projectStatusReader(meta, token, plan.map(entry => entry.itemId));
-  const refreshForClose: ReadProjectStatus = id => readProjectStatusBatch(meta, token, [id]);
+  const readStatus = projectStatusReader(meta, token);
   const refusals: ProjectRefusalReceipt[] = [];
   const refuse = (entry: typeof plan[number], error: unknown, detail: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"]) => {
     const result = projectWriteFailure(error, entry.itemId, pmId, priorWrite);
@@ -8118,6 +8105,7 @@ async function runProjectImport(ctx: CommandHandlerContext) {
     const description = projectItemDescription(ref, entry.content);
     const closeReason = projectImportCloseReason(ref, entry.content);
     const binding = getProjectWriteBinding(entry)!;
+    const verifyBoard = () => checkProjectBoardStatus(meta, readStatus, entry.itemId, binding.board);
 
     const client = PmClient.forActiveExtensionHost({ pmRoot: ctx.pm_root, noExtensions: true });
     if (entry.action === "update" && entry.pmId) {
@@ -8145,9 +8133,7 @@ async function runProjectImport(ctx: CommandHandlerContext) {
         continue;
       }
       const id = entry.pmId;
-      try { await checkProjectBoardStatus(meta, readStatus, entry.itemId, binding.board); }
-      catch (error) { refuse(entry, error, "update failed", id); skipped++; continue; }
-      const guard = { statuses: workspace.statuses, planned: mappedStatus === undefined ? undefined : binding.status, history };
+      const guard = { statuses: workspace.statuses, planned: mappedStatus === undefined ? undefined : binding.status, history, verifyBoard };
       if (needsUpdate) {
         try {
           await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.update(id, {
@@ -8162,7 +8148,6 @@ async function runProjectImport(ctx: CommandHandlerContext) {
       }
       if (closeAfterUpdate) {
         try {
-          if (needsUpdate) await checkProjectBoardStatus(meta, refreshForClose, entry.itemId, binding.board);
           await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.close(id, closeReason), guard);
         } catch (error) {
           refuse(entry, error, needsUpdate ? "close failed after tracker update" : "close failed", id,
@@ -8187,20 +8172,18 @@ async function runProjectImport(ctx: CommandHandlerContext) {
     const createStatus = mustClose ? workspace.statuses.open_status : entry.status;
     let created: { item: PmItem & { id: string } };
     try {
-      await checkProjectBoardStatus(meta, readStatus, entry.itemId, binding.board);
       created = await guardedProjectNativeWrite(ctx.pm_root, entry, undefined, () => client.create({
         title: entry.title, type: itemType, status: createStatus, description, tags: serializeImportTags(entry.tags),
         message: `Imported from GitHub project ${ref.owner}/${ref.number}`,
         ...(entry.body ? { body: entry.body } : {}),
         ...(!mustClose && githubStatusIsTerminal(entry.status, workspace.statuses) ? { closeReason } : {}),
-      }), {});
+      }), { verifyBoard });
     } catch (error) { refuse(entry, error, "create failed"); skipped++; continue; }
     if (mustClose) {
       const id = created.item.id;
       try {
-        await checkProjectBoardStatus(meta, refreshForClose, entry.itemId, binding.board);
         await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.close(id, closeReason), {
-          statuses: workspace.statuses, history, createdByImport: true, planned: nativeProjectStatus(created.item, workspace.statuses),
+          statuses: workspace.statuses, history, verifyBoard, createdByImport: true, planned: nativeProjectStatus(created.item, workspace.statuses),
         });
       } catch (error) {
         refuse(entry, error, `close failed after creating tracker item ${id}`, id, "tracker_item_created");
@@ -8227,11 +8210,10 @@ async function runProjectImport(ctx: CommandHandlerContext) {
 
 type ProjectPushEntry = ReturnType<typeof buildProjectPushPlan>["entries"][number];
 interface PreparedProjectPush {
-  itemId: string;
   finish: (read: ReadProjectStatus) => Promise<ProjectWriteResult>;
 }
 
-/** Resolve attachments first so a batch can verify their newly assigned card IDs together. */
+/** Resolve a push's ownership and any new card ID before its Status write. */
 async function prepareProjectPush(
   entry: ProjectPushEntry, meta: ProjectMeta, ref: ProjectRef, pmById: Map<string, PmItem>,
   pmRoot: string, token: string | undefined, projectItems: ProjectItem[], statuses?: GithubStatusRegistry,
@@ -8264,7 +8246,6 @@ async function prepareProjectPush(
   }
   const id = itemId!;
   return {
-    itemId: id,
     async finish(read) {
       let statusFailure: ProjectWriteResult | undefined;
       try {
@@ -8309,7 +8290,7 @@ export async function applyPushEntry(
 ): Promise<ProjectWriteResult> {
   try {
     const push = await prepareProjectPush(entry, meta, ref, pmById, pmRoot, token, projectItems);
-    return push.finish(projectStatusReader(meta, token, [push.itemId]));
+    return push.finish(projectStatusReader(meta, token));
   } catch (error) { return projectWriteFailure(error, entry.itemId ?? "", entry.pmId); }
 }
 
@@ -8375,7 +8356,6 @@ export async function applyPullEntry(
   try {
     const binding = getProjectWriteBinding(entry);
     if (!binding) return { changed: false, error: "Missing Projects pull authority. Build a fresh pull plan before applying." };
-    await verifyBoard();
     const reason = `GitHub project status → ${entry.toStatus}`;
     const status = canonicalGithubStatus(entry.toStatus, statuses);
     const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
@@ -8384,7 +8364,7 @@ export async function applyPullEntry(
       ? client.close(entry.pmId, reason)
       : client.update(entry.pmId, { status, message: reason,
         ...(githubStatusIsTerminal(status, statuses) ? { closeReason: reason } : {}),
-      }), { statuses, planned: binding.status, history });
+      }), { statuses, planned: binding.status, history, verifyBoard });
     return { changed: true };
   } catch (error) { return projectWriteFailure(error, entry.itemId, entry.pmId); }
 }
@@ -8501,6 +8481,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     };
   }
 
+  const readStatus = projectStatusReader(meta, token);
   const refusals: ProjectRefusalReceipt[] = [];
   let pushed = 0;
   let pushFailed = 0;
@@ -8517,9 +8498,8 @@ async function runProjectSync(ctx: CommandHandlerContext) {
           pushFailed++;
         }
       }
-      const read = projectStatusReader(meta, token, prepared.flatMap(({ entry, push }) => entry.targetOptionId ? [push.itemId] : []));
       for (const { entry, push } of prepared) {
-        const r = await push.finish(read);
+        const r = await push.finish(readStatus);
         if (r.refusal) refusals.push(r.refusal);
         if (r.error) console.error(`  push ${entry.pmId} "${entry.title}": ${r.error}`);
         if (r.changed) pushed++; else pushFailed++;
@@ -8531,11 +8511,10 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   let pullFailed = 0;
   if (applyPull && pullPlan) {
     const entries = pullActionable.filter(e => !(prefer === "pm" && pushItemIds.has(e.itemId)));
-    const read = projectStatusReader(meta, token, entries.map(entry => entry.itemId));
     for (const e of entries) {
       const r = await applyPullEntry(e, ctx.pm_root, {
         statuses: workspace.statuses, history,
-        verifyBoard: () => checkProjectBoardStatus(meta, read, e.itemId, getProjectWriteBinding(e)!.board),
+        verifyBoard: () => checkProjectBoardStatus(meta, readStatus, e.itemId, getProjectWriteBinding(e)!.board),
       });
       if (r.refusal) refusals.push(r.refusal);
       if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }

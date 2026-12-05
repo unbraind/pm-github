@@ -817,12 +817,13 @@ items. Ambiguity during planning stops preview and apply before writes.
 Native writes recheck the planned card against the current tracker links.
 If another item claims the card or the link moves after planning, the affected
 mutation stops and a fresh plan is required. Completed actions remain in place.
-Projects import and sync recheck the planned board Status in bounded GraphQL
-batches. Imports and pulls also compare the tracker Status and check for
-intervening Status history under the native item lock. This includes edits that
+Projects import and sync recheck the planned board Status and its field options
+in one GraphQL query before each guarded write. Imports and pulls check the board
+inside the native mutation guard, where they also compare tracker Status and
+check for intervening Status history under the native item lock. This includes edits that
 return Status to its starting value. A changed Status or missing item is
-reported in the summary and
-in the receipt's `refusals` as `conflict_newer_native_edit`. A renamed or removed
+reported as `conflict_newer_native_edit` in the summary and the receipt's
+`refusals`. A renamed or removed
 Status option is reported as `project_status_option_changed`. Import rechecks
 the board before closing after a content update or create. If that close is
 refused, the receipt records the prior write.
