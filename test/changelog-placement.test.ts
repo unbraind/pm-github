@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { create, get, runWithReproducibleProcessEnvironment } from "@unbrained/pm-cli/sdk";
 import { runCloseout, type CloseoutApi } from "../closeout.ts";
@@ -12,7 +12,20 @@ import { workflowChangelogProbe } from "./helpers/workflow-changelog-probe.ts";
 
 const source = resolve(import.meta.dirname, "..");
 const cli = join(source, "node_modules/.bin/pm");
-const generator = process.env.PM_GITHUB_TEST_LEGACY_CHANGELOG_BIN ?? join(source, "node_modules/pm-changelog/dist/cli.js");
+/** Pin the regenerating caller independently of the repository's preserving generator. */
+function legacyCallerGenerator(root: string): string {
+  const override = process.env.PM_GITHUB_TEST_LEGACY_CHANGELOG_BIN;
+  const launcher = join(root, "node_modules/.bin/pm-changelog");
+  if (override) {
+    mkdirSync(dirname(launcher), { recursive: true });
+    symlinkSync(override, launcher);
+    return launcher;
+  }
+  const install = spawnSync("npm", ["install", "--prefix", root, "--no-save", "--ignore-scripts", "--legacy-peer-deps",
+    "--no-audit", "--no-fund", "--no-package-lock", "--prefer-offline", "pm-changelog@2026.11.20"], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(install.status, 0, install.stderr + install.stdout);
+  return launcher;
+}
 const repo = "fixture/project";
 const completed = "2026-10-15T12:00:00Z";
 
@@ -95,10 +108,9 @@ for (const kind of ["closeout", "sync"]) {
       try {
         assert.equal(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: root }).status, 0);
         assert.equal(spawnSync(cli, ["--pm-path", pmRoot, "init", "--defaults", "--agent-guidance", "skip"], { cwd: root }).status, 0);
+        const generator = legacyCallerGenerator(root);
         mkdirSync(join(root, "node_modules/@unbrained"), { recursive: true });
         symlinkSync(join(source, "node_modules/@unbrained/pm-cli"), join(root, "node_modules/@unbrained/pm-cli"), "junction");
-        mkdirSync(join(root, "node_modules/.bin"));
-        symlinkSync(generator, join(root, "node_modules/.bin/pm-changelog"));
         writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.9.2", scripts: {
           "changelog:full": `node ${JSON.stringify(generator)} --stdin --pm-root .agents/pm --mode replace --output CHANGELOG.md --all-release-tags --include-empty --release-version-from-package --date-from-version`,
           "changelog:check": "npm run changelog:full -- --check",

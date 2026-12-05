@@ -71,7 +71,7 @@ test("optional provenance and dependency data produce complete deterministic pla
 test("search corpus falls back to the real complete tracker", async t => {
   const root = tracker(t);
   const created = await sdk.create({ title: "Corpus item", type: "Task" }, { pmRoot: root });
-  assert.equal(github.resolveSearchCorpus(undefined, root)[0]?.id, created.item.id);
+  assert.equal((await github.resolveSearchCorpus(undefined, root))[0]?.id, created.item.id);
 });
 
 test("empty upstream and gated non-atomic imports retain pass receipts", async t => {

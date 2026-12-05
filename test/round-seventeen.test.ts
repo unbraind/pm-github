@@ -627,11 +627,11 @@ test("two independently retained native plans refuse implicit recovery until sel
 
 test("upstream pre-write checks refuse absent caller coordinates and mismatched create ownership", async () => tracker(async root => {
   const item = await native(root, { github_url: url }), before = bytes(root, item);
-  assert.throws(() => assertCurrentUpstreamTarget(root, repo, {}, {}), error => {
+  await assert.rejects(() => assertCurrentUpstreamTarget(root, repo, {}, {}), error => {
     assert.equal((error as { itemId: string }).itemId, "<unknown>"); assert.equal((error as { expected: string }).expected, "o/r#new"); return true;
   });
-  assert.throws(() => assertCurrentUpstreamTarget(root, repo, { id: item.id }, {}), { code: "github_import_owner_conflict" });
-  assert.doesNotThrow(() => assertCurrentUpstreamTarget(root, repo, { id: item.id, number: 7 }, {}));
+  await assert.rejects(() => assertCurrentUpstreamTarget(root, repo, { id: item.id }, {}), { code: "github_import_owner_conflict" });
+  await assertCurrentUpstreamTarget(root, repo, { id: item.id, number: 7 }, {});
   assert.deepEqual(bytes(root, item), before);
 }));
 

@@ -4,7 +4,7 @@ import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncRetur
 import fs, { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
   create, deleteItem, EXIT_CODE, get, getHistoryPath, getItemPath, init, mutateItem, PmCliError, PmClient, readSettings,
@@ -37,8 +37,8 @@ async function tracker(t: TestContext) {
   const cwd = await mkdtemp(join(tmpdir(), "projects-status-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   const pmRoot = join(cwd, "tracker");
-  const sdk = { cwd, pmRoot, noExtensions: true };
-  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, sdk);
+  const sdk = { pmRoot, noExtensions: true };
+  await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { ...sdk, cwd });
   return sdk;
 }
 
@@ -525,7 +525,7 @@ for (const deleted of [false, true]) {
       // Model removal after the SDK reads terminal Status, before the catch path reads the item.
       if (deleted) {
         const document = getItemPath(sdk.pmRoot, local.type, id);
-        renameSync(document, join(sdk.cwd, "removed.toon"));
+        renameSync(document, join(dirname(sdk.pmRoot), "removed.toon"));
       }
       throw terminalRefusal;
     });
