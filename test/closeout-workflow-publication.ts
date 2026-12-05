@@ -395,13 +395,17 @@ publicationTest("a no-op closeout skips a failing caller check, discards changel
   const changelog = join(f.root, "CHANGELOG.md");
   const original = readFileSync(changelog);
   f.env.NO_DELIVERY = "true";
+  const staleHead = f.git("rev-parse", "HEAD");
+  f.git("push", "origin", `HEAD:refs/heads/${branch}`);
   writeFileSync(f.env.PR_STATE!, "");
   const result = await f.run([...setup, ...finish]);
   assert.equal(result.code, 0, result.out);
   assert.doesNotMatch(result.out, /^> (?:\S+ )?changelog:check$/m);
   assert.match(result.out, /no branch or PR/);
   assert.match(result.out, /changelog differs from a fresh regeneration/);
-  unpublished(f.git);
+  const lease = readFileSync(f.env.GITHUB_ENV!, "utf8").split("\n").find(line => line.startsWith("SYNC_LEASE="));
+  assert.equal(lease, `SYNC_LEASE=${staleHead}`, "the workflow tracked the real stale PR revision");
+  assert.equal(f.git("ls-remote", "--exit-code", "origin", `refs/heads/${branch}`), `${staleHead}\trefs/heads/${branch}`);
   assert.equal(existsSync(f.env.PR_STATE!), false);
   const calls = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.match(calls, /^pr close 7 /m);

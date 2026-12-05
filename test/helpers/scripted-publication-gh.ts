@@ -72,26 +72,28 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
   const hidesCreated = scenario.startsWith("create-duplicate") && attempt === 2;
   const owned = state?.open && !hidesCreated ? [{ ...state, ...identity, number: scenario === "replaced-final" && attempt === 2 ? 8 : 7,
     auto_merge: state.armed ? {} : null }] : [];
-  if (scenario.startsWith("disarm-multiple") && !existsSync(key("disarmed-other"))) {
-    owned.push({ ...owned[0]!, number: 8, base: { ...identity.base, ref: "other-base" } });
+  if ((scenario.startsWith("disarm-multiple") || scenario === "fallback-disarm-rate") && !existsSync(key("disarmed-other"))) {
+    owned.push({ ...owned[0]!, number: 8, node_id: "PR_fixture8", base: { ...identity.base, ref: "other-base" } });
   }
   if (scenario === "early-paginated") {
     process.stdout.write(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({ ...decoys[0], number: index + 100 }))));
     process.stdout.write(JSON.stringify([...decoys, ...owned]));
   } else process.stdout.write(JSON.stringify([...decoys, ...owned]));
 } else if (group === "api" && action === "graphql") {
-  assert.equal(flag("-f"), "id=PR_fixture7");
   assert.ok(state?.open, "fallback must target the open owned PR");
   const isDisarm = args.some(arg => arg.includes("disablePullRequestAutoMerge"));
   if (isDisarm) {
     record("inline-disarm");
+    assert.equal(flag("-f"), "id=PR_fixture7");
     assert.equal(state.armed, true);
     if (scenario === "fallback-disarm-denied") fail(403, "GraphQL: Resource not accessible by integration", 120);
     if (scenario === "fallback-disarm-rate") fail(503, "GraphQL: Service unavailable", 120);
+    if (scenario === "fallback-disarm-zero-wait") fail(503, "GraphQL: Service unavailable", 0);
     save({ ...state, armed: false });
     process.stdout.write(JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_fixture7", autoMergeRequest: null } } } }));
   } else {
     record("inline-close");
+    assert.equal(flag("-f"), "id=PR_fixture7");
     assert.ok(args.some(arg => arg.includes("closePullRequest")));
     assert.equal(state.armed, false, "fallback must disarm before closure");
     save({ ...state, open: false });
@@ -131,9 +133,11 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
       assert.ok(remote(), "must push before PR mutation");
       save({ title: args.includes("--title") ? flag("--title") : state?.title,
         body: readFileSync(flag("--body-file"), "utf8"), open: true, armed: false, comments: [] });
-      if (scenario === "create-duplicate-different") save({ ...JSON.parse(readFileSync(key("pr"), "utf8")), title: "Different proposal" });
+      if (scenario === "create-conflicting" || scenario === "create-duplicate-different") save({ ...JSON.parse(readFileSync(key("pr"), "utf8")), title: "Different proposal" });
       if ((first && (scenario === `${action}-applied` || scenario.startsWith("create-duplicate"))) ||
           scenario === "create-last-applied") fail(504, "GraphQL: gateway timed out after commit");
+      if (scenario === "create-conflicting") fail(504, "GraphQL: gateway timed out after commit");
+      if (scenario === "create-wrapped-applied") fail(200, "pull request create failed: GraphQL: Internal server error");
       if (scenario === "create-wait-budget-applied") fail(503, "Service unavailable after commit", 120);
       if (scenario === "create-last-wait-applied") fail(503, "Service unavailable after commit", 11);
       process.stdout.write(scenario === "numeric-receipt" ? "7\n" : "https://github.com/acme/widgets/pull/7\n");
@@ -141,8 +145,9 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
       assert.ok(state?.open);
       assert.equal(args[2], "7");
       if (args.includes("--comment")) state.comments.push({ body: flag("--comment") });
-      if ((scenario === "close-comment-applied" || scenario === "close-retargeted") && count("close") === 1) {
+      if ((scenario === "close-comment-applied" || scenario === "close-wrapped-applied" || scenario === "close-retargeted") && count("close") === 1) {
         save(state);
+        if (scenario === "close-wrapped-applied") fail(200, "API call failed: GraphQL: Internal server error");
         fail(504, "GraphQL: gateway timed out after comment commit");
       }
       save({ ...state, open: false });

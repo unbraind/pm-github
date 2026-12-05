@@ -220,7 +220,8 @@ case "$1 $2" in
   "auth setup-git") ;;
   "api repos/acme/widgets/pulls")
     if [[ -f "$PR_STATE" ]]; then
-      head="$(git rev-parse --verify "refs/remotes/origin/$SYNC_BRANCH" 2>/dev/null || git rev-parse HEAD)"
+      head="$(git ls-remote --exit-code origin "refs/heads/$SYNC_BRANCH")"
+      head="\${head%%$'\\t'*}"
       printf '[{"number":7,"state":"open","head":{"repo":{"full_name":"acme/widgets"},"ref":"%s","sha":"%s"},"base":{"repo":{"full_name":"acme/widgets"},"ref":"%s"},"auto_merge":%s}]' "$SYNC_BRANCH" "$head" "\${API_BRANCH:-trunk}" "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
     else printf '[{"number":99,"head":{"repo":{"full_name":"fork/widgets"}}}]'; fi ;;
   "pr create"|"pr edit")

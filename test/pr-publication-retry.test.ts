@@ -81,38 +81,64 @@ test("PR retry structural: all helper-loading cleanup paths keep a local fallbac
   assert.equal(fallbacks.size, 1, "inline safety behavior must be identical across the four loading steps");
 });
 
-test("PR retry structural: one status and diagnostic classification preserves refusal precedence", async () => {
-  const cases: ReadonlyArray<readonly [string, string, string, number, string, string]> = [
-    ["408", "", "", 1, "Request Timeout", "transient"],
-    ["500", "", "", 1, "", "transient"],
-    ["502", "", "", 1, "", "transient"],
-    ["503", "", "", 1, "", "transient"],
-    ["504", "", "", 1, "", "transient"],
-    ["", "", "", 124, "", "transient"],
-    ["", "", "", 137, "", "transient"],
-    ["", "", "", 1, "context deadline exceeded", "transient"],
-    ["", "", "", 1, 'Post "https://api.github.com/graphql": EOF', "transient"],
-    ["", "", "", 1, "dial tcp: connect: connection refused", "transient"],
-    ["", "", "", 1, "error connecting to api.github.com", "transient"],
-    ["", "", "", 1, "lookup api.github.com: no such host", "transient"],
-    ["200", "", "", 1, "GraphQL: Internal server error", "transient"],
-    ["403", "", "", 1, "You have exceeded a secondary rate limit", "rate"],
-    ["403", "7", "", 1, "Forbidden", "rate"],
-    ["403", "", "0", 1, "Forbidden", "rate"],
-    ["429", "7", "", 1, "", "rate"],
-    ["403", "7", "0", 1, "Resource not accessible by integration; rate limit exceeded", "permission"],
-    ["403", "7", "0", 1, "GitHub Actions is not permitted to create or approve pull requests", "permission"],
-    ["403", "", "", 1, "Forbidden (did not time out)", "refused"],
-    ["422", "", "", 1, "Unprocessable Entity: secondary rate limit", "refused"],
-    ["200", "", "", 1, "GraphQL: Body is too long", "body"],
-    ["", "", "", 1, "unknown diagnostic", "unknown"],
+test("PR retry structural: one diagnostic table handles the supported GitHub CLI envelopes", async () => {
+  // All three tags emit these envelopes in pkg/cmd/pr/{create,close} and api.
+  // Distinguish the CLI wrapper from the provider message and HTTP evidence.
+  const versions = ["2.45.0", "2.105.0", "2.106.0"];
+  const wrappers = ["", "pull request create failed: ", "API call failed: "];
+  const provider: ReadonlyArray<readonly [string, string, string, string, string]> = [
+    ["200", "", "", "GraphQL: Internal server error", "transient"],
+    ["", "", "", "HTTP 502: Bad Gateway", "transient"],
+    ["503", "0", "", "HTTP 503: Service Unavailable", "transient"],
+    ["200", "", "", "GraphQL: You have exceeded a secondary rate limit", "rate"],
+    ["403", "7", "", "GraphQL: You have exceeded a secondary rate limit", "rate"],
+    ["403", "0", "0", "GraphQL: API rate limit exceeded", "rate"],
+    ["200", "7", "", "GraphQL: Resource not accessible by integration", "permission"],
+    ["403", "7", "0", "GraphQL: Resource not accessible by personal access token", "permission"],
+    ["422", "", "", "Validation Failed (HTTP 422)", "refused"],
+    ["200", "", "", "GraphQL: No commits between trunk and automation", "refused"],
+    ["200", "", "", "GraphQL: Body is too long", "body"],
   ];
-  const quote = (value: string | number) => "'" + String(value).replaceAll("'", "'\\''") + "'";
-  const result = await bash(['source "$PUBLICATION_HELPER"', ...cases.map(c =>
-    `pr_failure_class ${c.slice(0, -1).map(quote).join(" ")}; printf '\\n'`)].join("\n"), repoRoot,
+  const cases = versions.flatMap(version => wrappers.flatMap(wrapper => provider.map(([http, after, remaining, detail, classification]) => ({
+    label: `gh ${version}: ${wrapper}${detail}${after ? ` / Retry-After ${after}` : ""}`,
+    exit: 1,
+    trace: http ? [
+      "* Request at fixture",
+      "> Authorization: synthetic-private-trace",
+      `< HTTP/2.0 ${http} Error`,
+      ...(after ? [`< Retry-After: ${after}`] : []),
+      ...(remaining ? [`< X-RateLimit-Remaining: ${remaining}`, "< X-RateLimit-Reset: 9000000000"] : []),
+      "", '{"message":"permission denied, secondarily rate limited"}', "* Request took 5ms",
+      `${wrapper ? "" : "gh: "}${wrapper}${detail}`,
+    ].join("\n") : `${wrapper}${detail}`,
+    expected: `${classification}|${http || "502"}|${classification !== "rate" && after === "0" ? "" : after}|${remaining}|${remaining ? "9000000000" : ""}`,
+  }))));
+  for (const [label, exit, expected] of [
+    ["GraphQL: HTTP 408", 1, "transient|408|||"],
+    ["gh: API call failed: HTTP 504", 1, "transient|504|||"],
+    ["gh: unexpected HTTP 502 for GET https://api.github.com/repos/acme/widgets/pulls", 1, "transient|502|||"],
+    ["gh: Forbidden (HTTP 403)", 1, "refused|403|||"],
+    ["gh: Forbidden (HTTP 403)\n", 1, "refused|403|||"],
+    ["GraphQL: Unprocessable Entity: secondary rate limit (HTTP 422)", 1, "refused|422|||"],
+    ["API call failed: Forbidden (HTTP 403)", 1, "refused|403|||"],
+    ['Post "https://api.github.com/graphql": EOF', 1, "transient||||"],
+    ["dial tcp: connect: connection refused", 1, "transient||||"],
+    ["error connecting to api.github.com", 1, "transient||||"],
+    ["lookup api.github.com: no such host", 1, "transient||||"],
+    ["context deadline exceeded", 1, "transient||||"],
+    ["unknown diagnostic", 1, "unknown||||"],
+    ["", 124, "transient||||"],
+    ["", 137, "transient||||"],
+  ] as const) cases.push({ label, exit, trace: label, expected });
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const result = await bash(['source "$PUBLICATION_HELPER"', ...cases.map(cell =>
+    `pr_failure_class /dev/stdin ${cell.exit} <<< ${quote(cell.trace)}`)].join("\n"), repoRoot,
   { ...process.env, PUBLICATION_HELPER: helper });
   assert.equal(result.code, 0, result.out);
-  assert.deepEqual(result.stdout.trim().split("\n"), cases.map(cell => cell[5]));
+  const receipts = result.stdout.trim().split("\n");
+  assert.equal(receipts.length, cases.length);
+  for (const [index, cell] of cases.entries()) assert.equal(receipts[index], cell.expected, cell.label);
+  assert.doesNotMatch(result.stdout, /permission denied|synthetic-private/);
 });
 
 /** Stage a gated proposal, then allow only local Git and the scripted provider. */
@@ -124,7 +150,7 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   mkdirSync(root);
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const branch = kind === "sync" ? "automation/pm-github-sync" : "pm-github/closeout";
-  const noOp = scenario.startsWith("fallback-noop-") || ["no-op-504", "close-comment-applied", "close-retargeted"].includes(scenario);
+  const noOp = scenario.startsWith("fallback-noop-") || ["no-op-504", "close-comment-applied", "close-wrapped-applied", "close-retargeted"].includes(scenario);
   const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait",
     "disarm-applied", "disarm-retargeted", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario);
   const existing = noOp || revocation || scenario.startsWith("edit");
@@ -180,8 +206,8 @@ check_sync_scope() { :; }
     gh: 'exec "$FIXTURE_NODE" "$FIXTURE_GH" "$@"',
     sleep: 'printf "%s\\n" "$1" >> "$RUNNER_TEMP/sleeps"',
     curl: '[[ "${!#}" == "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh" ]] || exit 99\n'
-      + 'if [[ "$REPLAY_CASE" == load-failure && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
-      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ ( "$REPLAY_CASE" == load-failure || "$REPLAY_CASE" == fallback-disarm-zero-wait ) && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered && "$REPLAY_CASE" != fallback-disarm-zero-wait ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
       + 'printf "load\\n" >> "$RUNNER_TEMP/download"\n'
       + 'cat -- "$HELPER_PATH"',
   })) {
@@ -203,15 +229,20 @@ if [[ "${name}" == "${steps[0]}" || "\${SYNC_PUBLISHED:-false}" == true ]]; then
 ${shell(name, definition)}
 fi
 )`).join("\n"), root, loaderEnv);
-  if ((kind === "closeout" && scenario === "create-wait-budget-applied") || ["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario)) {
+  const read = (file: string) => existsSync(join(directory, file)) ? readFileSync(join(directory, file), "utf8").trim() : "";
+  const earlyCalls = read("calls").split("\n").filter(Boolean);
+  let finalizerCode: number | null | undefined;
+  if ((kind === "closeout" && scenario === "create-wait-budget-applied") || ["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport",
+      "disarm-multiple", "disarm-multiple-rate", "load-failure", "fallback-disarm-rate", "fallback-disarm-zero-wait"].includes(scenario)) {
     const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, loaderEnv);
+    finalizerCode = finalizer.code;
     assert.equal(finalizer.code, 0, finalizer.out);
   }
-  const read = (file: string) => existsSync(join(directory, file)) ? readFileSync(join(directory, file), "utf8").trim() : "";
+  const finalizerCalls = read("calls").split("\n").filter(Boolean).slice(earlyCalls.length);
   const publishedHead = git("ls-remote", "origin", `refs/heads/${branch}`).split("\t")[0];
   assert.equal(git("ls-remote", "origin", "refs/heads/trunk").split("\t")[0], baseline);
   assert.doesNotMatch(result.out, /synthetic-private/);
-  return { ...result, baseline, publishedHead, head: git("rev-parse", "HEAD"), calls: read("calls").split("\n"),
+  return { ...result, finalizerCode, finalizerCalls, baseline, publishedHead, head: git("rev-parse", "HEAD"), calls: read("calls").split("\n"),
     sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"),
     otherDisarmed: existsSync(join(directory, "disarmed-other")), pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; comments: unknown[] } : undefined };
 }
@@ -224,6 +255,7 @@ const successes = [
   ["edit-504", "list,edit,list,edit,list,dispatch"],
   ["edit-applied", "list,edit,list,list,dispatch"],
   ["create-applied", "list,create,list,list,dispatch"],
+  ["create-wrapped-applied", "list,create,list,list,dispatch"],
   ["create-duplicate", "list,create,list,create,list,list,dispatch"],
   ["create-last-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
   ["create-last-wait-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
@@ -268,6 +300,7 @@ for (const kind of ["sync", "closeout"] as const) {
     ["invalid", ["list", "create"], /PR create failed after 1 attempt\(s\).*HTTP 422.*Correct the refusal before rerunning/],
     ["numeric-receipt", ["list", "create"], /Cannot verify the created PR receipt/],
     ["create-duplicate-wait", ["list", "create", "list", "create"], /HTTP 422.*Retry-After prevents immediate reconciliation/],
+    ["create-conflicting", ["list", "create", "list"], /An owned PR exists with different publication metadata/],
     ["create-duplicate-different", ["list", "create", "list", "create", "list"], /An owned PR exists with different publication metadata/],
     ["replaced-final", ["list", "create", "list"], /Cannot resolve the owned automation PR number/],
     ["wrong-final", ["list", "create", "list", "list", "list", "list"], /Cannot verify the owned automation PR at the expected head/],
@@ -275,6 +308,11 @@ for (const kind of ["sync", "closeout"] as const) {
   ] as const) test(`PR retry replay: ${kind} ${scenario} refuses to hand off or alter the pushed branch`, async t => {
     const r = await replay(t, kind, scenario);
     assert.equal(r.code, 1, r.out);
+    if (scenario === "create-conflicting" || scenario === "create-duplicate-different" || scenario === "edit-drift") {
+      const expected = scenario === "edit-drift" ? "PR edit failed after 1 attempt(s) (reconciliation failed)" :
+        `PR create failed after ${scenario === "create-conflicting" ? 1 : 2} attempt(s) (reconciliation failed)`;
+      assert.ok(r.out.includes(`${expected}. Pushed head ${r.head} was left in place.`), r.out);
+    }
     assert.match(r.out, error);
     assert.ok(r.out.includes(`Pushed head ${r.head} was left in place.`), r.out);
     assert.match(r.out, /[Rr]erun/);
@@ -282,12 +320,12 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.notEqual(r.publishedHead, r.baseline);
     assert.deepEqual(r.calls, calls);
     assert.equal(r.sleeps, ({ exhaust: "1\n2\n4", "wrong-final": "1\n2\n4", "edit-drift": "1\n1\n2\n4",
-      "create-duplicate-different": "1", "create-duplicate-wait": "1" } as Record<string, string>)[scenario] ?? "");
+      "create-conflicting": "1", "create-duplicate-different": "1", "create-duplicate-wait": "1" } as Record<string, string>)[scenario] ?? "");
     const cleanupWait = kind === "closeout" && (scenario === "wait-budget" || scenario === "create-duplicate-wait");
     assert.equal(r.receipt, cleanupWait ? "CLOSEOUT_DISARM_NO_RETRY=true" : "");
     assert.equal(r.handoff, "");
   });
-  for (const scenario of ["no-op-504", "close-comment-applied"]) test(`PR retry replay: ${kind} ${scenario} closes once without dispatch`, async t => {
+  for (const scenario of ["no-op-504", "close-comment-applied", "close-wrapped-applied"]) test(`PR retry replay: ${kind} ${scenario} closes once without dispatch`, async t => {
     const r = await replay(t, kind, scenario);
     assert.equal(r.code, 0, r.out);
     assert.equal(r.publishedHead, r.baseline);
@@ -400,13 +438,27 @@ test("PR retry replay: fallback reports a typed revocation failure without leaki
   assert.equal(r.pr?.armed, true);
 });
 
-test("PR retry replay: fallback reports a provider wait and suppresses further cleanup requests", async t => {
+test("PR retry replay: fallback provider wait stops the next PR and the actual finalizer", async t => {
   const r = await replay(t, "closeout", "fallback-disarm-rate");
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
   assert.deepEqual(r.calls, ["early", "inline-disarm"]);
   assert.match(r.receipt, /CLOSEOUT_DISARM_NO_RETRY=true/);
+  assert.equal(r.finalizerCode, 0, "execute the finalizer with the early step's persisted environment");
+  assert.deepEqual(r.finalizerCalls, []);
+  assert.equal(r.otherDisarmed, false);
   assert.equal(r.pr?.armed, true);
+});
+
+test("PR retry replay: a transient 503 with Retry-After zero leaves finalizer revocation available", async t => {
+  const r = await replay(t, "closeout", "fallback-disarm-zero-wait");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
+  assert.deepEqual(r.calls, ["early", "inline-disarm", "early", "merge"]);
+  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_NO_RETRY/);
+  assert.equal(r.finalizerCode, 0);
+  assert.deepEqual(r.finalizerCalls, ["early", "merge"]);
+  assert.equal(r.pr?.armed, false);
 });
 
 test("PR retry replay: stale PR fallback refuses a head outside the publication lease", async t => {

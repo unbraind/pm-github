@@ -1,25 +1,69 @@
 # Shared by the gated sync and closeout workflows. Source from job.workflow_sha,
 # never from the caller checkout or from the installed extension version.
 
-# Print only the last response's status/rate headers, never the API trace.
-# gh pr does not expose response headers except through GH_DEBUG=api.
-pr_response_headers() {
-  awk '
-    /^< HTTP\/[0-9.]+ [0-9][0-9][0-9]([[:space:]]|$)/ { status=$3; after=remaining=reset=""; headers=1; next }
+# Extract only the final request's diagnostic, never its raw bodies or headers
+# other than the status and wait metadata. The ordered table is independent
+# of the gh command and of the CLI wrappers around the provider message.
+pr_failure_class() {
+  awk -v exit_status="$2" '
+    function rule(result, field, pattern) {
+      count++
+      classes[count]=result; fields[count]=field; patterns[count]=pattern
+    }
+    function diagnostic(line, normalized) {
+      normalized=tolower(line)
+      while (sub(/^[[:space:]]*(gh|[[:alnum:] _-]+ failed):[[:space:]]*/, "", normalized)) {}
+      if (match(normalized, /(^|[[:space:]:])graphql:[[:space:]]*/)) {
+        normalized=substr(normalized, RSTART + RLENGTH)
+        graph=graph normalized "\n"
+      }
+      sub(/^[[:space:]]+/, "", normalized)
+      sub(/^unexpected http /, "http ", normalized)
+      if (normalized ~ /^http [1-5][0-9][0-9]([^0-9]|$)/) {
+        diagnostic_http=substr(normalized, 6, 3)
+      } else if (match(normalized, / \(http [1-5][0-9][0-9]\)[[:space:]]*$/)) {
+        diagnostic_http=substr(normalized, RSTART + 7, 3)
+      }
+      message=message normalized "\n"
+    }
+    BEGIN {
+      rule("permission", "message", "resource not accessible by (integration|personal access token)|not permitted to create or approve pull requests|insufficient (permissions|scopes)|must have (admin|write) (access|permissions)|permission denied|access denied|not (authorized|allowed) to (create|approve|edit|close|merge|disable)")
+      rule("body", "message", "body is too long")
+      rule("rate", "rate_hint", "^yes$")
+      rule("rate", "rate_text", "secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests")
+      rule("transient", "http", "^(408|5[0-9][0-9])$")
+      rule("refused", "http", "^4[0-9][0-9]$")
+      rule("refused", "graph", "validation (failed|error)|no commits between|a pull request already exists|(head|base) sha can.t be blank")
+      rule("transient", "exit", "^(124|137)$")
+      rule("transient", "message", "timed? out|timeout|deadline exceeded|connection (reset|refused|closed|aborted)|broken pipe|unexpected eof|(^|[[:space:]:])eof([[:space:]]|$)|error connecting to|no such host|temporary failure in name resolution|network is unreachable|tls handshake")
+      rule("transient", "graph", "internal (server )?error|something went wrong|temporar(il)?y|service unavailable|bad gateway")
+    }
+    /^\* Request at / {
+      active=1; headers=0; http=after=remaining=reset=message=graph=diagnostic_http=""; next
+    }
+    /^< HTTP\/[0-9.]+ [0-9][0-9][0-9]([[:space:]]|$)/ {
+      http=$3; after=remaining=reset=""; headers=1; next
+    }
     !/^< [[:alnum:]-]+:/ { headers=0 }
-    headers && tolower($2) == "retry-after:" { after=$3 }
-    headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3 }
-    headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
-    END { printf "%s|%s|%s|%s\n", status, after, remaining, reset }
-  ' "$1"
-}
-
-# Discard request/response bodies before classifying the terminal diagnostic.
-pr_response_detail() {
-  awk '/^\* Request at / { active=1; text=""; next }
+    headers && tolower($2) == "retry-after:" { after=($3 ~ /^[0-9]+$/ ? $3 : "?") }
+    headers && tolower($2) == "x-ratelimit-remaining:" && $3 ~ /^[0-9]+$/ { remaining=$3 }
+    headers && tolower($2) == "x-ratelimit-reset:" && $3 ~ /^[0-9]+$/ { reset=$3 }
     /^\* Request took [0-9]/ { active=0; next }
-    !active { text=text $0 "\n" }
-    END { printf "%s", text }' "$1"
+    !active { diagnostic($0) }
+    END {
+      if (http == "") http=diagnostic_http
+      value["http"]=http; value["exit"]=exit_status; value["message"]=message; value["graph"]=graph
+      value["rate_hint"]=(http == 429 || (http == 403 && (after != "" || remaining == "0")) ? "yes" : "")
+      value["rate_text"]=(http == "" || http == 200 || http == 403 ? message : "")
+      class="unknown"
+      for (i=1; i<=count; i++) {
+        if (value[fields[i]] ~ patterns[i]) { class=classes[i]; break }
+      }
+      # Zero has no outstanding wait. It does not override an independent rate-limit classification.
+      if (class != "rate" && after ~ /^0+$/) after=""
+      printf "%s|%s|%s|%s|%s\n", class, http, after, remaining, reset
+    }
+  ' "$1"
 }
 
 # Literal executable paths and timeout operands let the release attestation
@@ -36,28 +80,10 @@ pr_exec() {
   fi
 }
 
-# Classification is independent of the operation. Explicit refusals outrank
-# rate-limit evidence, and definitive HTTP errors outrank incidental text.
-pr_failure_class() {
-  local http="$1" after="$2" remaining="$3" status="$4" detail="$5"
-  if grep -qiE 'resource not accessible by (integration|personal access token)|not permitted to create or approve pull requests|insufficient (permissions|scopes)|must have (admin|write) (access|permissions)|permission denied|access denied|not (authorized|allowed) to (create|approve|edit|close|merge|disable)' <<< "$detail"; then
-    printf permission
-  elif grep -qiF 'Body is too long' <<< "$detail"; then
-    printf body
-  elif [[ "$http" == 429 || ( "$http" == 403 && ( -n "$after" || "$remaining" == 0 ) ) ]] ||
-       { [[ -z "$http" || "$http" == 200 || "$http" == 403 ]] &&
-         grep -qiE 'secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests' <<< "$detail"; }; then
-    printf rate
-  elif [[ "$http" == 408 || "$http" == 5[0-9][0-9] ]]; then
-    printf transient
-  elif [[ "$http" == 4[0-9][0-9] ]]; then
-    printf refused
-  elif [[ "$status" == 124 || "$status" == 137 ]] ||
-       grep -qiE 'timed? out|timeout|deadline exceeded|connection (reset|refused|closed|aborted)|broken pipe|unexpected EOF|: EOF([[:space:]]|$)|^EOF$|error connecting to|no such host|temporary failure in name resolution|network is unreachable|TLS handshake|^GraphQL:.*(internal (server )?error|something went wrong|temporar(il)?y|service unavailable|bad gateway|could not resolve to a node temporarily)' <<< "$detail"; then
-    printf transient
-  else
-    printf unknown
-  fi
+# Use only the operation name and fixed diagnostic text in the workflow log.
+pr_report_failure() {
+  printf '::error::%s failed after %s attempt(s) (%s). %s%s\n' \
+    "$1" "$2" "$3" "${pr_recovery_note:-}" "$4" >&2
 }
 
 # Reconciliation callbacks can return 10 when the desired effect is visible.
@@ -74,7 +100,7 @@ pr_reconcile() {
 # reconciliation reads share the clock. Return 2 for definitive refusal, 3
 # for a rate-limit wait, and 1 for other failures.
 pr_retry() (
-  local operation="$1" reconcile="$2" attempt=0 status output detail http after remaining reset
+  local operation="$1" reconcile="$2" attempt=0 status output http after remaining reset
   shift 2
   local -a pr_args=("$@")
   local pr_deadline="${pr_deadline:-$((SECONDS + 90))}"
@@ -101,13 +127,10 @@ pr_retry() (
       reason="Cannot verify the owned automation PR at the expected head"
     else
       status=$?
-      IFS='|' read -r http after remaining reset < <(pr_response_headers "$trace")
-      detail="$(pr_response_detail "$trace")"
-      # Some gh versions describe HTTP status only in the terminal diagnostic.
-      if [[ -z "$http" ]]; then
-        http="$(sed -nE 's/^(gh: |GraphQL: )?HTTP ([0-9]{3})([^0-9].*|$)/\2/p; s/^(gh: |GraphQL: ).* \(HTTP ([0-9]{3})\)$/\2/p' <<< "$detail" | tail -n 1)"
-      fi
-      class="$(pr_failure_class "$http" "$after" "$remaining" "$status" "$detail")"
+      IFS='|' read -r class http after remaining reset < <(pr_failure_class "$trace" "$status") || {
+        class=unknown
+        http= after= remaining= reset=
+      }
       if [[ "$class" == rate ]]; then
         reason="GitHub rate-limited the PR operation"
         [[ "$SYNC_BRANCH" != pm-github/closeout ]] || reason="GitHub rate-limited the closeout PR operation"
@@ -135,9 +158,11 @@ pr_retry() (
         fi
         break
       elif [[ "$class" == refused ]]; then
-        reason="HTTP $http. GitHub CLI refused the operation"
+        local refusal_status=""
+        if [[ "$http" == 4[0-9][0-9] ]]; then refusal_status="HTTP $http. "; fi
+        reason="${refusal_status}GitHub CLI refused the operation"
         if [[ "$operation" == "PR create" || "$operation" == "PR edit" ]]; then
-          reason="HTTP $http. GitHub refused to create or update the PR"
+          reason="${refusal_status}GitHub refused to create or update the PR"
         fi
         # After an ambiguous create, a duplicate refusal may be the first
         # evidence that the earlier write applied. Read only; never resend.
@@ -150,7 +175,10 @@ pr_retry() (
           callback_status=0
           reconcile_pr_write || callback_status=$?
           [[ "$callback_status" != 10 ]] || return 0
-          [[ "$callback_status" != 3 ]] || return 3
+          if [[ "$callback_status" != 0 ]]; then
+            pr_report_failure "$operation" "$attempt" "reconciliation failed" "Inspect the automation PR before rerunning."
+            return "$callback_status"
+          fi
           reason="$reason after an ambiguous create"
         fi
         break
@@ -192,7 +220,10 @@ pr_retry() (
       callback_status=0
       pr_reconcile "$reconcile" || callback_status=$?
       [[ "$callback_status" != 10 ]] || return 0
-      [[ "$callback_status" == 0 ]] || return "$callback_status"
+      if [[ "$callback_status" != 0 ]]; then
+        pr_report_failure "$operation" "$attempt" "reconciliation failed" "Inspect the automation PR before rerunning."
+        return "$callback_status"
+      fi
     fi
     # A final read can fit even when waiting and then resending cannot.
     (( can_resend )) || break
@@ -206,8 +237,7 @@ pr_retry() (
   elif [[ "$class" == rate || "$class" == transient ]]; then
     reason="retry budget exhausted: $reason"
   fi
-  printf '::error::%s failed after %s attempt(s) (%s). %s%s\n' \
-    "$operation" "$attempt" "$reason" "${pr_recovery_note:-}" "$remedy" >&2
+  pr_report_failure "$operation" "$attempt" "$reason" "$remedy"
   if [[ "$class" == rate ]]; then
     # Propagate the outstanding provider wait even when publication or a
     # nested read, not the early disarm, was the operation that received it.

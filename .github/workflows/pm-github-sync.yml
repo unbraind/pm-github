@@ -921,7 +921,7 @@ jobs:
             status="$(awk '
               /^< HTTP\// { code=$3; wait=(code == 429); headers=1; next }
               !/^< [[:alnum:]-]+:/ { headers=0 }
-              headers && (tolower($2) == "retry-after:" || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
+              headers && ((tolower($2) == "retry-after:" && $3 !~ /^0+$/) || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
               /^(gh:|GraphQL:)/ {
                 msg=tolower($0)
                 if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
@@ -1019,7 +1019,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
-          [[ "${publication_digest%% *}" == "8e35524719a35f52396a336f9cbcb6ff99723cc2981409b8f14cd7add90afe4b" ]] ||
+          [[ "${publication_digest%% *}" == "1327ccd0fca03107e9fde44f90ae1a9b0b34a60187e19cb01cfce85dc826b0fc" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then

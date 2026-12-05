@@ -18,8 +18,9 @@ Each PR operation makes up to four attempts within 90 seconds, with a
 15-second ceiling per GitHub CLI call. HTTP 408, HTTP 5xx, recognized
 transport or transient GraphQL errors, and timeouts back off for 1, 2, then
 4 seconds. Rate limits can lengthen the wait, but a permission refusal is
-terminal even if rate-limit headers are present. An unrecognized error is
-reported without blindly resending. The closeout finalizer can recover a
+terminal even if rate-limit headers are present. GitHub CLI command wrappers such as create failures and API-call failures
+are removed before the shared classifier chooses a recovery path. An
+unrecognized error is reported without blindly resending. The closeout finalizer can recover a
 transient early revocation or helper load failure. A per-PR refusal does not
 prevent revoking other requests and is not retried during cleanup. An
 outstanding provider wait stops cleanup for all PRs. If a valid numeric

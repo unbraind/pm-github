@@ -4,6 +4,7 @@ import test from "node:test";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
 
@@ -51,7 +52,7 @@ restore_sync_setup() { :; }
 git() { [[ "$*" == "diff --cached --quiet -- tracker" || "$*" == "diff --cached --quiet -- CHANGELOG.md" ]]; }
 `);
     const scope = { ...process.env, PATH: directory + ":" + process.env.PATH, WORKFLOW_SHA: "a".repeat(40),
-      PR_PUBLISHER: new URL("../.github/scripts/pr-publication.sh", import.meta.url).pathname, SYNC_LEASE: "", RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: summary, REPOSITORY: "o/r", SYNC_BRANCH: "sync", DEFAULT_BRANCH: "main" };
+      PR_PUBLISHER: fileURLToPath(new URL("../.github/scripts/pr-publication.sh", import.meta.url)), SYNC_LEASE: "", RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: summary, REPOSITORY: "o/r", SYNC_BRANCH: "sync", DEFAULT_BRANCH: "main" };
     const conflicts = join(directory, "pm-github-import-conflicts.md");
     for (const text of ["", "- Issue #7: title differs (curated title preserved)\n"]) {
       writeFileSync(conflicts, text);
