@@ -5,6 +5,8 @@
 ### Fixed
 
 - Retry transient annotation preflight reads on legacy mirrors ([pm-github-annotation-preflight-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-preflight-retry.toon))
+- Honor the exhausted GitHub quota reset during PR publication ([pm-github-publication-quota-reset](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-quota-reset.toon))
+- Keep ambiguous Projects attachments unconfirmed ([pm-github-project-attachment-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-project-attachment-retry.toon))
 - Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 
