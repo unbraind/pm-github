@@ -624,7 +624,10 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
   const install = spawnSync(cli, ["--pm-path", root, "package", "install", join(root, archive), "--project"], {
     cwd: root, encoding: "utf8", env: { ...process.env, PM_AUTHOR: "fixture" } });
   assert.equal(install.status, 0, install.stderr);
-  await withEnv({ PM_GITHUB_REPO: repo, GITHUB_TOKEN: "fixture" }, () => withMockGithub(fixture(ids.map(id => link(id)).join("\n")), async () => {
+  const candidateEvidence = [{ pr: 42, pull_request: "read", commits: "refused" }, { pr: 43, pull_request: "read", commits: "read" }];
+  await withEnv({ PM_GITHUB_REPO: repo, GITHUB_TOKEN: "fixture" }, () => withMockGithub(fixture(ids.map(id => link(id)).join("\n"), (request, response) => {
+    if (request.url?.includes("/pulls/42/commits?")) jsonResponse(response, 403, {});
+  }), async () => {
     const call = (args: string[]) => boundedCli(cli, ["--pm-path", root, "github", "closeout", ...args], root, process.env);
     const help = await call(["--help"]);
     assert.equal(help.code, 0, help.stderr);
@@ -635,16 +638,23 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
     const before = snapshot(root);
     const preview = await call(flags);
     assert.equal(preview.code, 0, preview.stderr);
-    const report = decode(preview.stdout) as { dry_run: boolean; plan: { action: string }[] };
+    const report = decode(preview.stdout) as {
+      dry_run: boolean; plan: { action: string }[]; attribution: typeof candidateEvidence; skipped: Record<string, number>;
+    };
     assert.equal(report.dry_run, true);
+    assert.deepEqual(report.attribution, candidateEvidence);
     assert.equal(report.plan.length, 2);
-    assert.deepEqual((report as unknown as { skipped: object }).skipped, { explicit_skip: 4, duplicate_selection: 2 });
+    assert.deepEqual(report.skipped, { explicit_skip: 4, duplicate_selection: 2 });
     const full = await call([...flags, "--full"]);
     assert.equal(full.code, 0, full.stderr);
-    assert.equal((decode(full.stdout) as { plan: object[] }).plan.length, 8);
+    const fullReport = decode(full.stdout) as { plan: object[]; attribution: typeof candidateEvidence };
+    assert.equal(fullReport.plan.length, 8);
+    assert.deepEqual(fullReport.attribution, candidateEvidence);
     const json = await call([...flags, "--json"]);
     assert.equal(json.code, 0, json.stderr);
-    assert.equal((JSON.parse(json.stdout) as { plan: object[] }).plan.length, 8);
+    const jsonReport = JSON.parse(json.stdout) as { plan: object[]; attribution: unknown };
+    assert.equal(jsonReport.plan.length, 8);
+    assert.deepEqual(jsonReport.attribution, candidateEvidence);
     assert.equal(report.plan.filter(row => row.action === "close").length, 2);
     assert.equal(snapshot(root), before);
     const applied = await call([...flags, "--apply", "--json"]);
