@@ -9,11 +9,11 @@ import { spawnSync } from "node:child_process";
 import { init, create, get, getItemPath, getHistoryPath, listAllComplete, update, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionRegistrations, normalizeItemId, commitItemMutations, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import type { ExtensionApi } from "@unbrained/pm-cli/sdk/authoring";
-import { runImport, readBlockerPmItems, parseImportOptions, deriveAtomicItemId, importGithubAtomic, type GhIssue } from "../index.ts";
+import { runImport, readBlockerPmItems, parseImportOptions, deriveAtomicItemId, githubImportTarget, importGithubAtomic, type GhIssue, type PreparedGithubImport } from "../index.ts";
 import { applyLocalIssueReferences, planLocalIssueReferences } from "../import-references.ts";
 import { selectRefreshTargets } from "../refresh.ts";
-import { buildGithubOwnershipIndex, ownershipStateOf } from "../import-ownership.ts";
-import { deliveryReferenceKeys, uniqueDeliveryReference } from "../import-fidelity.ts";
+import { assertGithubImportOwner, buildGithubOwnershipIndex, ownershipStateOf } from "../import-ownership.ts";
+import { deliveryReferenceKeys, deliveryReferenceAdoption } from "../import-fidelity.ts";
 import { exploreGithubIdentities } from "../identity.ts";
 import { readGithubItemCorpus, withGithubInvocationScope } from "../workspace.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
@@ -34,8 +34,8 @@ async function tracker(git: boolean, run: (root: string) => Promise<void>) {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 /** Mock transport only; planner, transactions, metadata, history and the gate use their actual implementations. */
-async function sync(root: string, source = issue, atomic = true, gate = true, dryRun = false) {
-  return (await captureStderr(() => runImport(repo, root, parseImportOptions({ state: "all", atomic, gate, "dry-run": dryRun }), {
+async function sync(root: string, source = issue, atomic = true, gate = true, dryRun = false, adoptCited = false) {
+  return (await captureStderr(() => runImport(repo, root, parseImportOptions({ state: "all", atomic, gate, "dry-run": dryRun, adoptCited }), {
     resolveToken: () => undefined, fetchIssues: async () => [source], fetchIssueTimeline: async () => [],
   }))).result as Record<string, unknown>;
 }
@@ -57,12 +57,12 @@ test("gated strict import previews and links one duplicate delivery reference in
   enableStrictDuplicates(root);
   const local = (await create({ title: issue.title, type: "Chore", status: "in_progress", body: "Local delivery evidence", tags: tag }, { pmRoot: root })).item;
   const before = await bytes(root, local.id);
-  const preview = await sync(root, issue, true, true, true);
+  const preview = await sync(root, issue, true, true, true, true);
   assert.equal(preview.wouldImport, 0);
   assert.equal(preview.wouldUpdate, 1);
   assert.deepEqual((preview.plan as { item: string; action: string }[]).map(({ item, action }) => ({ item, action })), [{ item: local.id, action: "link" }]);
   assert.deepEqual(await bytes(root, local.id), before);
-  const result = await sync(root);
+  const result = await sync(root, issue, true, true, false, true);
   assert.equal(result.imported, 0);
   assert.equal(result.updated, 1);
   const { items: [linked, ...others] } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
@@ -77,6 +77,77 @@ test("gated strict import previews and links one duplicate delivery reference in
   assert.equal((await sync(root)).unchanged, true);
   assert.deepEqual(await bytes(root, local.id), after);
 }));
+
+for (const mode of ["atomic", "plain", "preview"] as const) {
+  for (const adopt of [false, true]) {
+    for (const ownership of ["unowned tagged", "owned", "ambiguous"] as const) {
+      test(`gated delivery adoption matrix: ${mode}, adoption ${adopt ? "on" : "off"}, ${ownership}`, async () => tracker(true, async root => {
+        enableStrictDuplicates(root);
+        const body = "Local delivery evidence";
+        const local = (await create({ title: issue.title, type: "Chore", status: "in_progress", body, tags: tag }, { pmRoot: root })).item;
+        const ids = [local.id];
+        if (ownership === "owned") {
+          await seedExistingItem(root, local.id, {
+            metadata: { ...local, github_url: "https://github.com/o/r/issues/8", github_number: 8 }, body,
+          }, "Record a different owner");
+        }
+        if (ownership === "ambiguous") ids.push((await create({ title: "Another delivery reference", tags: tag }, { pmRoot: root })).item.id);
+        const before = await Promise.all(ids.map(id => bytes(root, id)));
+        const run = () => sync(root, issue, mode === "atomic", true, mode === "preview", adopt);
+        if (!adopt || ownership !== "unowned tagged") {
+          await assert.rejects(run(), (error: Error) => {
+            assert.match(error.message, /GitHub import duplicate preflight/);
+            assert.ok(error.message.includes(local.id));
+            if (ownership === "unowned tagged") {
+              assert.ok(error.message.includes(`pm update ${local.id} --field github_url=${issue.html_url} --field github_number=7`));
+            } else assert.doesNotMatch(error.message, /pm update/);
+            return true;
+          });
+          assert.equal(existsSync(join(root, "transactions", "pm-github")), false);
+        } else {
+          const result = await run();
+          if (mode === "preview") {
+            assert.equal(result.wouldImport, 0);
+            assert.equal(result.wouldUpdate, 1);
+            assert.deepEqual((result.plan as { item: string; action: string }[]).map(({ item, action }) => ({ item, action })), [{ item: local.id, action: "link" }]);
+          } else {
+            assert.equal(result.imported, 0);
+            assert.equal(result.updated, 1);
+            const { item: linked } = await get(local.id, {}, { pmRoot: root });
+            assert.equal(linked.github_url, issue.html_url);
+            assert.equal(linked.github_number, issue.number);
+            assert.equal(linked.type, local.type);
+            assert.equal(linked.status, local.status);
+            assert.equal(linked.body, body);
+          }
+        }
+        if (!adopt || ownership !== "unowned tagged" || mode === "preview") assert.deepEqual(await Promise.all(ids.map(id => bytes(root, id))), before);
+        const { items } = await listAllComplete({}, { pmRoot: root, noExtensions: true });
+        assert.deepEqual(items.map(item => item.id).sort(), ids.sort());
+      }));
+    }
+  }
+}
+
+test("gated advisory preview refuses a tagged duplicate without adoption consent", async () => tracker(true, async root => {
+  const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
+  const before = await bytes(root, local.id);
+  await assert.rejects(sync(root, issue, false, true, true), (error: Error) => {
+    assert.match(error.message, /GitHub import duplicate preflight/);
+    assert.ok(error.message.includes(`pm update ${local.id} --field github_url=${issue.html_url} --field github_number=7`));
+    return true;
+  });
+  assert.deepEqual(await bytes(root, local.id), before);
+}));
+
+test("a retained delivery-reference plan without consent cannot establish an owner on replay", () => {
+  const local = { id: "fixture-local", title: issue.title, tags: [tag] };
+  const entry = { issueNumber: issue.number, identity: { via: "delivery-reference" }, linkOnly: true, match: local } as PreparedGithubImport;
+  const peers = buildGithubOwnershipIndex([local], [repo]);
+  assert.throws(() => assertGithubImportOwner(local, githubImportTarget(repo, entry, local.id), peers), { code: "github_import_owner_conflict" });
+  const linked = { ...local, github_url: issue.html_url, github_number: issue.number };
+  assert.doesNotThrow(() => assertGithubImportOwner(linked, githubImportTarget(repo, entry, local.id), buildGithubOwnershipIndex([linked], [repo])));
+});
 
 for (const ambiguous of [false, true]) {
   test(`gated strict import reports duplicate item IDs before a transaction (ambiguous tags: ${ambiguous})`, async () => tracker(true, async root => {
@@ -113,9 +184,9 @@ test("delivery reference eligibility refuses competing, multi-target and pre-own
   for (const ineligible of [
     { ...local, author: "pm-github" }, { ...local, github_link_only: true },
     { ...local, githubUrl: "unusable locator" }, { ...local, tags: [tag, "gh:o/r#8"] },
-  ]) assert.equal(uniqueDeliveryReference(buildGithubOwnershipIndex([ineligible]), key), undefined);
+  ]) assert.equal(deliveryReferenceAdoption(buildGithubOwnershipIndex([ineligible]), key, true), undefined);
   const linked = { id: "fixture-owner", github_url: issue.html_url };
-  assert.equal(uniqueDeliveryReference(buildGithubOwnershipIndex([local, linked]), key), undefined);
+  assert.equal(deliveryReferenceAdoption(buildGithubOwnershipIndex([local, linked]), key, true), undefined);
   assert.deepEqual(deliveryReferenceKeys({}), []);
   assert.deepEqual(deliveryReferenceKeys({ tags: ["gh:O/R#7", "gh:o/r#invalid", "note"] }), [key]);
 });
@@ -159,7 +230,7 @@ test("gated delivery first-link rechecks newly shared tags before the native mut
   enableStrictDuplicates(root);
   const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
   const before = await bytes(root, local.id);
-  await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true }), {
+  await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true, adoptCited: true }), {
     resolveToken: () => undefined, fetchIssues: async () => [issue],
     afterAnnotationPlan: async () => {
       await create({ title: "Another delivery candidate", tags: tag }, { pmRoot: root });

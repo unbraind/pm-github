@@ -104,7 +104,7 @@ const ownershipWork = new AsyncLocalStorage<GithubOwnershipWork>();
 // Each store carries a mutable `active` flag that is cleared when its scope ends. AsyncLocalStorage also
 // propagates the store into detached work that outlives the scope, and that work must not reuse a released
 // lease or the closed owner hooks.
-const ownershipScope = new AsyncLocalStorage<{ root: string; targets: readonly GithubOwnedTarget[]; active: boolean }>();
+const ownershipScope = new AsyncLocalStorage<{ root: string; targets: readonly GithubOwnedTarget[]; snapshot: GithubOwnershipIndex; active: boolean }>();
 
 /** Count actual claim parses and corpus reads without substituting SDK persistence. */
 export function withGithubOwnershipWork<T>(work: GithubOwnershipWork, run: () => T): T {
@@ -321,7 +321,7 @@ async function allVisiblePlansHavePendingJournals(root: string): Promise<boolean
 }
 
 /** Coordinate ownership changes and preserve retained plans when the SDK write has not started. */
-export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
+export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: (peers: GithubOwnershipIndex) => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
   let tracker = pmRoot;
   let enteredWrite = false;
   let syncingPlan = false;
@@ -333,9 +333,9 @@ export async function withGithubImportOwners<T>(pmRoot: string, targets: readonl
       syncingPlan = true;
       await syncGithubImportPlanDirectory(root);
       syncingPlan = false;
-      return withGithubImportOwnersUnderLease(root, targets, () => {
+      return withGithubImportOwnersUnderLease(root, targets, peers => {
         enteredWrite = true;
-        return run();
+        return run(peers);
       }, work);
     });
   } catch (error: unknown) {
@@ -406,11 +406,11 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
 }
 
 /** Preserve ambient hooks while adding positive ownership checks inside every target item lock. */
-async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
+async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: (peers: GithubOwnershipIndex) => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
   const active = ownershipScope.getStore();
   if (active?.active && active.root === pmRoot && targets.every(target => active.targets.some(outer => outer.id === target.id &&
     outer.repo.toLowerCase() === target.repo.toLowerCase() && outer.number === target.number &&
-    (!target.mirrorContent || outer.mirrorContent) && (!target.preserveContent || outer.preserveContent) && (!target.expectedHash || target.expectedHash === outer.expectedHash) && !target.related?.length && !target.verifyPeers))) return run();
+    (!target.mirrorContent || outer.mirrorContent) && (!target.preserveContent || outer.preserveContent) && (!target.expectedHash || target.expectedHash === outer.expectedHash) && !target.related?.length && !target.verifyPeers))) return run(active.snapshot);
   const { pmRoot: root } = await readGithubWorkspace(pmRoot);
   const corpus = await readGithubOwnerItems(root);
   const observed = ownershipWork.getStore(); if (observed && observed !== work) observed.corpusReads = (observed.corpusReads ?? 0) + 1;
@@ -419,7 +419,7 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
   // Fail the whole selected batch before even creating an SDK journal.
   for (const target of targets) await readGithubImportOwner(pmRoot, target, snapshot);
   const byId = new Map(targets.map(target => [target.id, target]));
-  const scope = { root, targets, active: true };
+  const scope = { root, targets, snapshot, active: true };
   return withGithubOwnershipHooks(pmRoot, "github-import-owner", "github-owner-delegate", async context => {
     const id = (context.before ?? context.after)?.metadata.id;
     const target = id && byId.get(id);
@@ -458,7 +458,7 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
         return { allow: false, code: error.code, message: error.message, remediation: error.remedy };
       }
     }
-  }, () => ownershipScope.run(scope, async () => { try { return await run(); } finally { scope.active = false; } }));
+  }, () => ownershipScope.run(scope, async () => { try { return await run(snapshot); } finally { scope.active = false; } }));
 }
 
 /** Run plain owned writes through native SDK locks, revisions and the same ownership hook as replay. */

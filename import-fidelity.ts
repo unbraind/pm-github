@@ -293,12 +293,12 @@ export function canFirstLinkDelivery(item: PmItem, ownership: GithubOwnershipInd
     !Object.keys(item).some(field => /^github_?url$/i.test(field));
 }
 
-/** A sole reference can nominate a delivery item, but never override another owner. */
-export function uniqueDeliveryReference(ownership: GithubOwnershipIndex, key: string): PmItem | undefined {
+/** A sole unowned reference can nominate a delivery item, but only explicit consent authorizes a first link. */
+export function deliveryReferenceAdoption(ownership: GithubOwnershipIndex, key: string, adoptCited: boolean): { item: PmItem; allowed: boolean } | undefined {
   const references = ownership.items.filter(item => deliveryReferenceKeys(item).includes(key));
   const [item] = references;
   return references.length === 1 && item && deliveryReferenceKeys(item).length === 1 &&
-    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? item : undefined;
+    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? { item, allowed: adoptCited } : undefined;
 }
 
 /** Typed refusal for contradictory authoritative identities; references never enter this decision. */
@@ -681,11 +681,10 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
   id = normalizeItemId(id, settings.id_prefix);
   const source = parseGithubIssueUrl(fidelity.github_url)!;
   const target = { ...ownership, id, repo: source.repo, number: fidelity.github_number };
-  await withGithubImportOwners(pmRoot, [target], () => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
+  await withGithubImportOwners(pmRoot, [target], peers => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
     message: `Preserve GitHub source lifecycle for issue #${fidelity.github_number}`,
     mutate: document => {
-      const source = parseGithubIssueUrl(fidelity.github_url)!;
-      assertGithubImportOwner({ ...document.metadata, body: document.body }, { ...ownership, id, repo: source.repo, number: fidelity.github_number });
+      assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
       const before = canonicalDocument(document);
       const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {
