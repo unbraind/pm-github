@@ -201,7 +201,7 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const branch = kind === "sync" ? "automation/pm-github-sync" : "pm-github/closeout";
   const noOp = scenario.startsWith("fallback-noop-") || ["no-op-504", "close-comment-applied", "close-wrapped-applied", "close-retargeted"].includes(scenario);
-  const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait", "early-rate-expired",
+  const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait", "early-rate-expired", "early-quota-reset",
     "disarm-applied", "disarm-retargeted", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario);
   const existing = noOp || revocation || scenario.startsWith("edit");
   const env = { ...process.env, RUNNER_TEMP: directory, PATH: directory + ":" + process.env.PATH,
@@ -280,8 +280,8 @@ fi
 exec "$REPLAY_REAL_GIT" "$@"`,
     sleep: 'printf "%s\\n" "$1" >> "$RUNNER_TEMP/sleeps"',
     curl: '[[ "${!#}" == "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh" ]] || exit 99\n'
-      + 'if [[ ( "$REPLAY_CASE" == load-failure || "$REPLAY_CASE" == fallback-disarm-zero-wait || "$REPLAY_CASE" == fallback-disarm-expired ) && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
-      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered && "$REPLAY_CASE" != fallback-disarm-zero-wait && "$REPLAY_CASE" != fallback-disarm-expired ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ ( "$REPLAY_CASE" == load-failure || "$REPLAY_CASE" == fallback-disarm-zero-wait || "$REPLAY_CASE" == fallback-disarm-expired || "$REPLAY_CASE" == fallback-disarm-quota-reset ) && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered && "$REPLAY_CASE" != fallback-disarm-zero-wait && "$REPLAY_CASE" != fallback-disarm-expired && "$REPLAY_CASE" != fallback-disarm-quota-reset ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
       + 'printf "load\\n" >> "$RUNNER_TEMP/download"\n'
       + 'cat -- "$HELPER_PATH"',
   })) {
@@ -312,7 +312,7 @@ fi
   let finalizerCode: number | null | undefined;
   if ((kind === "closeout" && scenario === "create-wait-budget-applied") || ["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport",
       "disarm-multiple", "disarm-multiple-rate", "load-failure", "fallback-disarm-rate", "fallback-disarm-zero-wait",
-      "early-rate-expired", "fallback-disarm-expired"].includes(scenario)) {
+      "early-rate-expired", "fallback-disarm-expired", "early-quota-reset", "fallback-disarm-quota-reset"].includes(scenario)) {
     if (scenario.endsWith("-expired")) writeFileSync(join(directory, "clock"), "1800000121\n");
     const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, loaderEnv);
     finalizerCode = finalizer.code;
@@ -532,6 +532,18 @@ test("PR retry replay: fallback provider wait stops the next PR and the actual f
   assert.equal(r.otherDisarmed, false);
   assert.equal(r.pr?.armed, true);
 });
+
+for (const scenario of ["early-quota-reset", "fallback-disarm-quota-reset"]) test(
+  `PR retry replay: ${scenario} honors an exhausted quota reset despite Retry-After zero`, async t => {
+    const r = await replay(t, "closeout", scenario);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.receipt, /^CLOSEOUT_DISARM_WAIT_UNTIL=1800000120$/m);
+    assert.deepEqual(r.calls, scenario.startsWith("early") ? ["early"] : ["early", "inline-disarm"]);
+    assert.equal(r.sleeps, "");
+    assert.equal(r.finalizerCode, 0);
+    assert.deepEqual(r.finalizerCalls, [], "the finalizer must not make any requests before the reset");
+    assert.equal(r.pr?.armed, true);
+  });
 
 test("PR retry replay: a transient 503 with Retry-After zero leaves finalizer revocation available", async t => {
   const r = await replay(t, "closeout", "fallback-disarm-zero-wait");

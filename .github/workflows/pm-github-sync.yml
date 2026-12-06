@@ -1035,13 +1035,17 @@ jobs:
               }
               END {
                 if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                quota_exhausted=(remaining == 0 && remaining != "")
+                deadline=(quota_exhausted ? now : now+60)
                 if (after != "") {
                   if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
                   deadline=now+after
-                } else if (remaining == 0 && remaining != "") {
+                }
+                if (quota_exhausted) {
                   if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
-                  deadline=(reset > now ? reset : now+1)
-                } else deadline=now+60
+                  quota_deadline=(reset > now ? reset : now+1)
+                  if (quota_deadline > deadline) deadline=quota_deadline
+                }
                 printf "3|%.0f\n", deadline
               }
             ' "$trace")"
@@ -1150,7 +1154,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
-          [[ "${publication_digest%% *}" == "e376cc138a55c21d6b07854000e2266309268726a6f3299f6044212d9a47a57c" ]] ||
+          [[ "${publication_digest%% *}" == "3095e5f79ce213f0e126ccfe5f0a350d56b7e3222b1c23a04d8889409a05b86e" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then

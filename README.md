@@ -1341,7 +1341,8 @@ before pushing, and reuses the owned PR on retry. An unreadable pushed branch
 gets bounded transport retries, while a different head refuses publication
 immediately. A create response that says the PR already exists is reconciled
 against the owned PR after an ambiguous create. Closeout finalization respects
-the provider wait deadline and can retry when it has elapsed. The no-op
+the provider wait deadline, using the later of Retry-After and the reset time
+when GitHub reports an exhausted quota. The no-op
 fallback still tries to close its owned stale PR after a transient disarm
 failure and reports both outcomes.
 The workflows give rate-limit and authorization advice only when GitHub

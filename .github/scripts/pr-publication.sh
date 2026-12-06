@@ -122,17 +122,21 @@ pr_reconcile() {
 # Retain a wall-clock provider deadline that a later workflow shell can compare.
 # Malformed wait evidence cannot authorize a same-run retry.
 pr_wait_until() {
-  local after="$1" remaining="$2" reset="$3" backoff="$4" now
+  local after="$1" remaining="$2" reset="$3" backoff="$4" now deadline quota_deadline
   now="$(date +%s)" || { printf 'unverified'; return; }
+  deadline="$now"
   if [[ -n "$after" ]]; then
-    if [[ "$after" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$((now + 10#$after))"
-    else printf 'unverified'; fi
-  elif [[ "$remaining" == 0 ]]; then
-    if [[ "$reset" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$((10#$reset > now ? 10#$reset : now + 1))"
-    else printf 'unverified'; fi
-  else
-    printf '%s' "$((now + 60 * backoff))"
+    [[ "$after" =~ ^[0-9]{1,12}$ ]] || { printf 'unverified'; return; }
+    deadline=$((now + 10#$after))
+  elif [[ "$remaining" != 0 ]]; then
+    deadline=$((now + 60 * backoff))
   fi
+  if [[ "$remaining" == 0 ]]; then
+    [[ "$reset" =~ ^[0-9]{1,12}$ ]] || { printf 'unverified'; return; }
+    quota_deadline=$((10#$reset > now ? 10#$reset : now + 1))
+    (( quota_deadline <= deadline )) || deadline="$quota_deadline"
+  fi
+  printf '%s' "$deadline"
 }
 
 # One operation gets at most four sends and a 90-second deadline. Nested
@@ -144,7 +148,7 @@ pr_retry() (
   local -a pr_args=("$@")
   local pr_deadline="${pr_deadline:-$((SECONDS + 90))}"
   local trace delay time_left callback_status can_resend wait_before_request class=transient reason="no time remaining" ambiguous=0
-  local provider_wait_until=unverified
+  local provider_wait_until=unverified provider_delay now
   trace="$(mktemp)" || return 1
   trap 'rm -f -- "$trace"' EXIT
   while (( attempt < 4 )); do
@@ -177,13 +181,6 @@ pr_retry() (
       if [[ "$class" == rate ]]; then
         reason="GitHub rate-limited the PR operation"
         [[ "$SYNC_BRANCH" != pm-github/closeout ]] || reason="GitHub rate-limited the closeout PR operation"
-        if [[ -z "$after" && "$remaining" == 0 ]]; then
-          [[ "$reset" =~ ^[0-9]{1,12}$ ]] || break
-          delay=$((10#$reset - $(date +%s)))
-          (( delay > 0 )) || delay=1
-        elif [[ -z "$after" ]]; then
-          delay=$((60 * delay))
-        fi
       elif [[ "$class" == transient ]]; then
         if [[ "$http" == 408 || "$http" == 5[0-9][0-9] ]]; then
           reason="HTTP $http"
@@ -230,12 +227,14 @@ pr_retry() (
         break
       fi
     fi
-    if [[ "$after" =~ ^[0-9]{1,3}$ ]]; then
-      delay=$((10#$after > delay ? 10#$after : delay))
-    elif [[ -n "$after" ]]; then
-      reason="$reason. Cannot verify Retry-After"
-      class=rate
-      break
+    if [[ "$class" == rate || -n "$after" ]]; then
+      if [[ "$provider_wait_until" == unverified ]] || ! now="$(date +%s)"; then
+        reason="$reason. Cannot verify the provider wait"
+        class=rate
+        break
+      fi
+      provider_delay=$((provider_wait_until - now))
+      (( provider_delay <= delay )) || delay="$provider_delay"
     fi
     can_resend=0
     wait_before_request=0
