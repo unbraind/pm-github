@@ -520,13 +520,13 @@ jobs:
           changelog_probe="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs")"
           probe_digest="$(printf '%s\n' "${changelog_probe}" | command -p sha256sum)"
-          [[ "${probe_digest%% *}" == "cb052bb924f797ebc8953299eb2b874e19edce37e49e0e82e063b6c31bcbb779" ]] ||
+          [[ "${probe_digest%% *}" == "d3be84670ebbb65ab6c7521ab58b75b9373e78d651129dc4fd92d19dea82ff4b" ]] ||
             { echo "::error::The changelog probe did not match its pinned digest."; exit 1; }
           changelog_policy="$(node --input-type=module - <<< "${changelog_probe}")"
           [[ "${changelog_policy}" == legacy_changelog=true || "${changelog_policy}" == legacy_changelog=false ]] ||
             { echo "::error::Invalid changelog capability verdict."; exit 1; }
           PM_GITHUB_SCOPE_VERIFIER="$(node --input-type=module - --print-scope-verifier <<< "${changelog_probe}")"
-          scope_contents="${changelog_policy}"$'\n'"$(command -p cat <<'SCOPE'
+          scope_body=$(command -p cat <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
             local publication="${4:-No branch was published.}" safe_fallback="${5:-}"
@@ -903,7 +903,8 @@ jobs:
             pm github gate --diff "${RUNNER_TEMP}/pm-github-sync.patch" --json
           }
           SCOPE
-          )"
+          )
+          scope_contents="${changelog_policy}"$'\n'"${scope_body}"
           printf '%s\n' "${scope_contents}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
           # Bind the in-memory bytes, never a second read of mutable runner state.
           scope_digest="$(printf '%s\n' "${scope_contents}" | command -p sha256sum)"
@@ -912,7 +913,11 @@ jobs:
             printf 'sha256=%s\n' "${PM_GITHUB_SCOPE_SHA256}"
             printf 'verifier<<SCOPE_VERIFIER\n%s\nSCOPE_VERIFIER\n' "${PM_GITHUB_SCOPE_VERIFIER}"
           } >> "${GITHUB_OUTPUT}"
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           check_generated_paths_clean
 
@@ -925,7 +930,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
 
@@ -964,7 +973,11 @@ jobs:
           mkdir -p -- "${RUNNER_TEMP}/pm-github-setup"
           cp -p -- .gitattributes "${RUNNER_TEMP}/pm-github-setup/attributes"
           cp -p -- "${PM_SYNC_TRACKER}/extensions/.managed-extensions.json" "${RUNNER_TEMP}/pm-github-setup/registry"
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           restore_workflow_setup_artifacts
 
@@ -979,7 +992,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           # Full history catches up after missed schedules; the command skips terminal items.
           # Keep the report private until the proposed change has passed the privacy gate.
@@ -1057,7 +1074,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow" "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
           check_sync_scope
@@ -1233,7 +1254,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
 
@@ -1244,7 +1269,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           have_candidate=true
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
@@ -1259,7 +1288,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
 
@@ -1270,7 +1303,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           snapshot="${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
           if [[ -f "${snapshot}" ]]; then
@@ -1290,7 +1327,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           before="$(changelog_policy_hash)"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
@@ -1317,7 +1358,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
           trap restore_workflow_setup_artifacts EXIT
@@ -1375,7 +1420,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           verify_changelog_policy
           gate_sync_change

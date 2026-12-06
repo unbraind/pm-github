@@ -6,11 +6,12 @@ status: open
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#352"
 created_at: "2026-12-06T10:40:32.016Z"
-updated_at: "2026-12-06T10:54:27.411Z"
+updated_at: "2026-12-06T11:18:40.196Z"
 author: codex-sol
-comments[2]{created_at,author,text}:
+comments[3]{created_at,author,text}:
   "2026-12-06T10:40:56.158Z",codex-sol,Share one verifier through the immutable workflow asset and expose its version-bound code and the generated scope digest as step outputs. Source only the exact validated bytes so a second read cannot change what runs.
   "2026-12-06T10:53:40.924Z",codex-sol,The structural test and both changed-scope publication replays passed through pm test. Replaying both against the original workflows with the publication library left intact reaches publication instead of stopping at scope verification. Lint and typecheck passed.
+  "2026-12-06T11:17:52.342Z",codex-sol,"CI found stale ownership anchors, a direct replay missing the new scope inputs and unsupported shell evaluator forms. Refreshed the inventory and replay inputs. The workflow now integrity-checks and sources a pinned function definition before it reads and verifies the exact scope bytes. Release attestation passed without changing the verifier policy, and the five linked structural and refusal cases passed."
 files[11]{path,scope}:
   .github/scripts/changelog-capability.mjs,project
   .github/workflows/pm-github-closeout.yml,project
@@ -23,9 +24,12 @@ files[11]{path,scope}:
   test/linked-import-regression.test.ts,project
   test/pr-publication-retry.test.ts,project
   test/self-versioned-workflows.test.ts,project
-tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-name-pattern='PR scope structure|scope helper changed' test/pr-publication-retry.test.ts,project,240,codex-sol,"2026-12-06T10:47:13.160Z",local_mutation,fix/workflow-scope-and-cleanup
-docs[1]{path,scope}:
+  node --test test/identity-inventory.test.ts,project,300,codex-sol,"2026-12-06T11:07:36.752Z",local_mutation,fix/workflow-scope-and-cleanup
+  "npm run verify:release-publish-attestation && node --test --test-name-pattern='PR scope structure|scope helper changed|advanced head immediately' test/pr-publication-retry.test.ts",project,600,codex-sol,"2026-12-06T11:12:54.966Z",local_mutation,fix/workflow-scope-and-cleanup
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
   README.md,project
 github_number: 352
 github_url: "https://github.com/unbraind/pm-github/issues/352"

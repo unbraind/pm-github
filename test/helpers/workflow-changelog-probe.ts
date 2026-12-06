@@ -27,12 +27,17 @@ esac
     WORKFLOW_PR_PUBLISHER: publisher, WORKFLOW_ORIGINAL_PATH: searchPath };
 }
 
+/** Read the real committed verifier without running the caller's capability probe. */
+export function scopeFixtureVerifier(): string {
+  return execFileSync(process.execPath, [probe, "--print-scope-verifier"], {
+    encoding: "utf8", env: { ...process.env, NPM_PROJECT_PATH: "." },
+  }).trimEnd();
+}
+
 /** Bind a synthetic scope fixture before any later replay mutates its file. */
 export function scopeFixtureEnvironment(directory: string): NodeJS.ProcessEnv {
   return {
-    PM_GITHUB_SCOPE_VERIFIER: execFileSync(process.execPath, [probe, "--print-scope-verifier"], {
-      encoding: "utf8", env: { ...process.env, NPM_PROJECT_PATH: directory },
-    }).trimEnd(),
+    PM_GITHUB_SCOPE_VERIFIER: scopeFixtureVerifier(),
     PM_GITHUB_SCOPE_SHA256: createHash("sha256").update(readFileSync(join(directory, "pm-github-sync-scope.sh"))).digest("hex"),
   };
 }

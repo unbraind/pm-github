@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parse } from "yaml";
-import { scopeFixtureEnvironment } from "./helpers/workflow-changelog-probe.ts";
+import { scopeFixtureEnvironment, scopeFixtureVerifier } from "./helpers/workflow-changelog-probe.ts";
 import { bash, command, repoRoot, shell, sync, workflow } from "./helpers/closeout-workflow.ts";
 
 const helper = join(repoRoot, ".github/scripts/pr-publication.sh");
@@ -21,7 +21,9 @@ test("PR scope structure: every executable runner-temp scope use binds the trust
   const producer = "Resolve sync commit scope";
   const probe = join(repoRoot, ".github/scripts/changelog-capability.mjs");
   const probeDigest = createHash("sha256").update(readFileSync(probe)).digest("hex");
-  const verify = 'verified_scope="$(command -p bash -p -c "${PM_GITHUB_SCOPE_VERIFIER:?}" pm-github-scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1';
+  const verify = 'verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1';
+  const verifier = scopeFixtureVerifier();
+  const verifierDigest = createHash("sha256").update(verifier + "\n").digest("hex");
   for (const [kind, definition] of Object.entries(sourceFor)) {
     const { jobs } = parse(definition) as { jobs: Record<string, { steps?: Array<{ name?: string; id?: string;
       run?: string; env?: Record<string, string> }> }> };
@@ -33,8 +35,18 @@ test("PR scope structure: every executable runner-temp scope use binds the trust
         assert.doesNotMatch(line, /^(?:exec |builtin |command )?(?:source|\.|bash|sh|node|python3?)\s+["']?\$\{?RUNNER_TEMP/, step.name);
         if (!/^(?:(?:builtin|command)\s+)?(?:source\s|\.\s+["'/$])/.test(line)) continue;
         if (line === 'source /dev/stdin <<< "${publication_library}"') continue; // Independently pinned below.
+        if (line === 'source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"') {
+          assert.deepEqual(lines.slice(index - 3, index), [
+            "verifier_digest=\"$(printf '%s\\n' \"${PM_GITHUB_SCOPE_VERIFIER:-}\" | command -p sha256sum)\"",
+            `[[ "\${verifier_digest%% *}" == "${verifierDigest}" ]] ||`,
+            '{ echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }',
+          ], step.name);
+          assert.equal(lines[index + 1], verify, step.name);
+          continue;
+        }
         assert.equal(line, 'source /dev/stdin <<< "${verified_scope}"', step.name);
         assert.equal(lines[index - 1], verify, step.name);
+        assert.equal(lines[index - 2], 'source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"', step.name);
         if (step.name === producer) {
           assert.equal(step.id, "sync_scope");
           assert.ok(lines.some(line => line.includes(probeDigest)), "bind the verifier asset to its current content");

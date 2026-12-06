@@ -65,8 +65,7 @@ const scopeVerifier = String.raw`read_verified_scope() {
     printf '::error title=PR_SCOPE_INTEGRITY::The generated scope helper did not match its trusted digest. Refusing to load it.\n' >&2
     return 1
   fi
-}
-read_verified_scope "$@"`;
+}`;
 
 if (process.argv[2] === "--print-scope-verifier") console.log(scopeVerifier);
 else console.log("legacy_changelog=" + !supportsTrackerOnly());

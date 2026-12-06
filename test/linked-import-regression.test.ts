@@ -221,13 +221,14 @@ test("reusable sync diagnoses an incompatible published hold and rejects malform
   const runner = join(tracker.directory, "runner");
   mkdirSync(runner);
   writeFileSync(join(runner, "pm-github-sync-scope.sh"), "report_workflow_failure() { printf 'Preview command failed\\n'; }\n");
+  const scopeEnv = scopeFixtureEnvironment(runner);
   const workflow = parse(readFileSync(join(packageRoot, ".github/workflows/pm-github-sync.yml"), "utf8")) as
     { jobs: { "gated-sync": { steps: Array<{ name: string; run?: string }> } } };
   const script = workflow.jobs["gated-sync"].steps.find(step => step.name === "Preview GitHub to pm plan")!.run!;
   const before = tracker.snapshot();
   await source(async base => {
     const outcome = await boundedCli("bash", ["-c", script], tracker.directory, { ...environment,
-      PM_GITHUB_API_BASE: base, PM_GITHUB_VERSION: version, REPOSITORY: repo, RUNNER_TEMP: runner, ...scopeFixtureEnvironment(runner),
+      ...scopeEnv, PM_GITHUB_API_BASE: base, PM_GITHUB_VERSION: version, REPOSITORY: repo, RUNNER_TEMP: runner,
       PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH });
     assert.equal(outcome.code, 1, outcome.stdout + outcome.stderr);
     assert.match(outcome.stdout, /pm-github 2026\.11\.26.*valid source_snapshot.*Remove the pm-github-version hold.*--expect-source.*No branch was published/);
@@ -240,7 +241,7 @@ test("reusable sync diagnoses an incompatible published hold and rejects malform
   const invalid = ["{}", JSON.stringify({ source_snapshot: 7 }), JSON.stringify({ source_snapshot: "a".repeat(64) + "\n" }), valid + "\n{}"];
   const shim = 'pm() { printf "%s\\n" "${FIXTURE_PREVIEW}"; }\n';
   for (const preview of [...invalid, valid]) {
-    const outcome = await boundedCli("bash", ["-c", shim + script], tracker.directory, { ...environment,
+    const outcome = await boundedCli("bash", ["-c", shim + script], tracker.directory, { ...environment, ...scopeEnv,
       FIXTURE_PREVIEW: preview, PM_GITHUB_VERSION: version, REPOSITORY: repo, RUNNER_TEMP: runner });
     assert.equal(outcome.code, preview === valid ? 0 : 1, outcome.stdout + outcome.stderr);
     assert.equal(readFileSync(join(runner, "pm-github-source-snapshot"), "utf8"), preview === valid ? "a".repeat(64) + "\n" : "");
