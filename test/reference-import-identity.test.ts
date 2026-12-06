@@ -2,7 +2,7 @@ import { seedExistingItem } from "./helpers/import-mirror.ts";
 /** Reference tags never transfer curated content ownership; all storage is real SDK storage. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -43,6 +43,97 @@ async function bytes(root: string, id: string) {
   const item = (await get(id, {}, { pmRoot: root })).item;
   return [readFileSync(getItemPath(root, item.type!, id), "utf8"), readFileSync(getHistoryPath(root, id), "utf8")];
 }
+
+/** Match the strict duplicate settings used by the native create boundary. */
+function enableStrictDuplicates(root: string) {
+  const file = join(root, "settings.json");
+  const settings = JSON.parse(readFileSync(file, "utf8"));
+  settings.governance = { ...settings.governance, duplicate_detection_mode: "strict" };
+  writeFileSync(file, JSON.stringify(settings));
+}
+
+test("gated strict import previews and links one duplicate delivery reference in place", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title, type: "Chore", status: "in_progress", body: "Local delivery evidence", tags: tag }, { pmRoot: root })).item;
+  const before = await bytes(root, local.id);
+  const preview = await sync(root, issue, true, true, true);
+  assert.equal(preview.wouldImport, 0);
+  assert.equal(preview.wouldUpdate, 1);
+  assert.deepEqual((preview.plan as { item: string; action: string }[]).map(({ item, action }) => ({ item, action })), [{ item: local.id, action: "link" }]);
+  assert.deepEqual(await bytes(root, local.id), before);
+  const result = await sync(root);
+  assert.equal(result.imported, 0);
+  assert.equal(result.updated, 1);
+  const { items: [linked, ...others] } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
+  assert.equal(others.length, 0);
+  assert.equal(linked!.id, local.id);
+  assert.equal(linked!.github_url, issue.html_url);
+  assert.equal(linked!.github_number, issue.number);
+  assert.equal(linked!.status, local.status);
+  assert.equal(linked!.type, local.type);
+  assert.equal(linked!.body, "Local delivery evidence");
+  const after = await bytes(root, local.id);
+  assert.equal((await sync(root)).unchanged, true);
+  assert.deepEqual(await bytes(root, local.id), after);
+}));
+
+for (const ambiguous of [false, true]) {
+  test(`gated strict import reports duplicate item IDs before a transaction (ambiguous tags: ${ambiguous})`, async () => tracker(true, async root => {
+    enableStrictDuplicates(root);
+    const local = (await create({ title: issue.title, tags: ambiguous ? tag : "curated" }, { pmRoot: root })).item;
+    if (ambiguous) await create({ title: "Another delivery reference", tags: tag }, { pmRoot: root });
+    const before = await bytes(root, local.id);
+    for (const dryRun of [true, false]) {
+      await assert.rejects(sync(root, issue, true, true, dryRun), (error: Error) => {
+        assert.match(error.message, /GitHub import duplicate preflight/);
+        assert.ok(error.message.includes(local.id));
+        if (ambiguous) assert.ok(error.message.includes(tag));
+        else assert.ok(error.message.includes(`pm update ${local.id} --field github_url=${issue.html_url} --field github_number=7`));
+        return true;
+      });
+      assert.deepEqual(await bytes(root, local.id), before);
+      assert.equal(existsSync(join(root, "transactions", "pm-github")), false);
+    }
+  }));
+}
+
+test("gated strict import refuses duplicate creates within a new batch before any live write", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const second = { ...issue, number: 8, html_url: "https://github.com/o/r/issues/8" };
+  for (const dryRun of [true, false]) {
+    await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true, "dry-run": dryRun }), {
+      resolveToken: () => undefined, fetchIssues: async () => [second, issue],
+    }), /Likely duplicate item/);
+    assert.deepEqual((await listAllComplete({}, { pmRoot: root, noExtensions: true })).items, []);
+    assert.equal(existsSync(join(root, "transactions", "pm-github")), false);
+  }
+}));
+
+test("gated delivery first-link rechecks newly shared tags before the native mutation", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
+  const before = await bytes(root, local.id);
+  await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [issue],
+    afterAnnotationPlan: async () => {
+      await create({ title: "Another delivery candidate", tags: tag }, { pmRoot: root });
+    },
+  }), /current owner is curated\/unowned/);
+  assert.deepEqual(await bytes(root, local.id), before);
+}));
+
+test("gated strict import does not offer to replace a duplicate's existing provider identity", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
+  await seedExistingItem(root, local.id, {
+    metadata: { ...local, github_url: "https://github.com/o/r/issues/8", github_number: 8 }, body: "",
+  }, "Record a different owner");
+  await assert.rejects(sync(root, issue, true, true, true), (error: Error) => {
+    assert.ok(error.message.includes(`${local.id} (${tag}): review its existing ownership`));
+    assert.doesNotMatch(error.message, /pm update/);
+    return true;
+  });
+}));
 
 for (const atomic of [true, false]) {
   test(`one reference-only Chore keeps all curated fields (${atomic})`, async () => tracker(true, async root => {

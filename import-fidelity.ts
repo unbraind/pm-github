@@ -278,6 +278,29 @@ function hasStructuredOwnership(item: PmItem): boolean {
     item.github_link_only === false || Boolean(providerProvenance(item)) || githubOwnershipClaims(item).owners.length > 0;
 }
 
+/** Return canonical tag references without treating them as durable owners. */
+export function deliveryReferenceKeys(item: PmItem): string[] {
+  return (item.tags ?? []).filter(tag => /^gh:/i.test(tag)).flatMap(tag => {
+    const key = normalizeGithubClaim(tag);
+    return key ? [key] : [];
+  });
+}
+
+/** Allow a first link only on a native item without existing provider evidence. */
+export function canFirstLinkDelivery(item: PmItem, ownership: GithubOwnershipIndex): boolean {
+  return !importerCreatedItem(item, "", 0) && !hasStructuredOwnership(item) &&
+    item.github_link_only === undefined && !ownershipStateOf(ownership, item).evidence &&
+    !Object.keys(item).some(field => /^github_?url$/i.test(field));
+}
+
+/** A sole reference can nominate a delivery item, but never override another owner. */
+export function uniqueDeliveryReference(ownership: GithubOwnershipIndex, key: string): PmItem | undefined {
+  const references = ownership.items.filter(item => deliveryReferenceKeys(item).includes(key));
+  const [item] = references;
+  return references.length === 1 && item && deliveryReferenceKeys(item).length === 1 &&
+    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? item : undefined;
+}
+
 /** Typed refusal for contradictory authoritative identities; references never enter this decision. */
 export class GithubIdentityConflictError extends Error {
   /** Machine-readable refusal category for command callers. */

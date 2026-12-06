@@ -582,7 +582,15 @@ pm github import owner/repo --dry-run
 Each imported item records GitHub provenance: a `gh:owner/repo#N` reference tag, a `github_author:<login>` tag, and an enriched description (`author @<login> · state reason <reason> · created <iso> · updated <iso>`). GitHub issues closed as `not_planned` import as pm `canceled` instead of `closed`, preserving the difference between completed work and deliberately dropped work. The integration declares the `github_url`, `github_number`, `github_state`, `github_author`, `github_created_at`, and `github_updated_at` schema fields.
 
 To reuse a curated local item, set its `github_url` field to the exact issue URL.
-A `gh:owner/repo#N` tag or prose URL remains a reference and grants no import ownership.
+A `gh:owner/repo#N` tag or prose URL alone grants no write authority.
+On a gated issue import, if a likely duplicate is the only local item with
+that issue's tag, carries no other GitHub reference tags or provider ownership,
+and the issue has no owner, the importer previews a **link** and writes
+`github_url` and `github_number` on that item. It keeps the local title, body,
+type and status. Other references continue to receive relationship edges.
+Strict duplicate checks use the tracker's native threshold and limit in both
+preview and apply. Unresolved collisions stop the batch before tracker writes
+and report item IDs and explicit linking guidance.
 When an issue has an importer-owned mirror, issue import and refresh add a native
 `related` edge from the mirror to each local item carrying the matching tag or
 `github_url`. The citing items and their history stay byte-for-byte unchanged.

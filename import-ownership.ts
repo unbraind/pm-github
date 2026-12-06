@@ -56,7 +56,7 @@ export interface GithubOwnedTarget {
   preserveContent?: boolean;
   /** Minimum-SDK revision fencing is evaluated inside the native item lock. */
   expectedHash?: string;
-  initialLink?: (item: PmItem) => boolean;
+  initialLink?: (item: PmItem, peers: GithubOwnershipIndex) => boolean;
   /** Dependency endpoints must retain their unique ownership inside the source lock. */
   related?: readonly GithubOwnedTarget[];
   /** Validate non-owning relationship endpoints against the locked native corpus. */
@@ -268,12 +268,13 @@ export function githubOwnedIdentityKeys(item: PmItem, peers: readonly PmItem[] |
 /** Require one matching owner, consistent claims and unique current authority before every write. */
 export function assertGithubImportOwner(item: PmItem, target: GithubOwnedTarget, peers: readonly PmItem[] | GithubOwnershipIndex = []): void {
   const expected = `${target.repo.toLowerCase()}#${target.number}`;
-  const owners = assertGithubOwnershipConsistency(item, target, peers);
+  const snapshot = ownershipIndex(peers, [target.repo]);
+  const owners = assertGithubOwnershipConsistency(item, target, snapshot);
   if (target.mirrorContent && !importerCreatedItem(item, target.repo, target.number)) {
     throw new GithubImportOwnershipError(target.id, expected, [...owners, "curated/unowned for content mirroring; importer creation provenance missing"], item);
   }
   if (owners.length === 1 && owners[0] === expected) return;
-  if (owners.length === 0 && target.initialLink?.(item)) return;
+  if (owners.length === 0 && target.initialLink?.(item, snapshot)) return;
   throw new GithubImportOwnershipError(target.id, expected, owners);
 }
 
