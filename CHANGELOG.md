@@ -16,6 +16,10 @@
 
 - Adopt the released reusable Daily Release caller ([pm-github-release-caller-rollout](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-rollout.toon))
 
+### Dependencies
+
+- Bump the codeql-action group across 1 directory with 2 updates
+
 ## 2026.12.4 - 2026-12-04
 
 ### Dependencies
