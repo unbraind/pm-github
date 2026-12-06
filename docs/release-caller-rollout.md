@@ -1,7 +1,7 @@
 # Pinned Daily Release rollout
 
-This package delegates release execution to pm-ops v2026.12.05 at
-`022e2c20d502a2029cb27479b52726901c1ddee1`. The package uses the matching
+This package delegates release execution to pm-ops v2026.12.06 at
+`4243e953c03094b9ee2a50005901e3408caf0891`. The package uses the matching
 released pm-ops validator and explicitly permits empty changelog sections in
 generation, checking and release notes. Dependabot covers the SHA through its
 root github-actions ecosystem.
