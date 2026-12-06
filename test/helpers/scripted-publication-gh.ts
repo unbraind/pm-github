@@ -12,7 +12,7 @@ const key = (name: string) => join(directory, name);
 const flag = (name: string) => args[args.indexOf(name) + 1];
 const remote = () => execFileSync("git", ["ls-remote", "origin", `refs/heads/${branch}`], { encoding: "utf8" }).split("\t")[0]!;
 const state = existsSync(key("pr")) ? JSON.parse(readFileSync(key("pr"), "utf8")) as {
-  title: string; body: string; open: boolean; armed: boolean; comments: { body: string }[];
+  title: string; body: string; open: boolean; armed: boolean; head?: string; comments: { body: string }[];
 } : undefined;
 const record = (line: string) => appendFileSync(key("calls"), line + "\n");
 const count = (name: string) => readFileSync(key("calls"), "utf8").split("\n").filter(line => line === name).length;
@@ -79,6 +79,12 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     process.stdout.write(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({ ...decoys[0], number: index + 100 }))));
     process.stdout.write(JSON.stringify([...decoys, ...owned]));
   } else process.stdout.write(JSON.stringify([...decoys, ...owned]));
+} else if (group === "api" && action === "repos/acme/widgets/pulls/7") {
+  assert.ok(state?.open, "fallback must re-read the open owned PR");
+  record("inline-read");
+  const repo = { full_name: "acme/widgets" };
+  process.stdout.write(JSON.stringify({ number: 7, node_id: "PR_fixture7", state: "open",
+    head: { repo, ref: branch, sha: state.head ?? remote() }, base: { repo, ref: base } }));
 } else if (group === "api" && action === "graphql") {
   assert.ok(state?.open, "fallback must target the open owned PR");
   const isDisarm = args.some(arg => arg.includes("disablePullRequestAutoMerge"));
@@ -90,7 +96,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     if (scenario === "fallback-noop-disarm-transient") fail(503, "GraphQL: Service unavailable");
     if (scenario === "fallback-disarm-rate" || scenario === "fallback-disarm-expired") fail(503, "GraphQL: Service unavailable", 120);
     if (scenario === "fallback-disarm-zero-wait") fail(503, "GraphQL: Service unavailable", 0);
-    save({ ...state, armed: false });
+    save({ ...state, armed: false, ...(scenario === "fallback-noop-head-advanced" ? { head: "f".repeat(40) } : {}) });
     process.stdout.write(JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_fixture7", autoMergeRequest: null } } } }));
   } else {
     record("inline-close");

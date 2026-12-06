@@ -1,5 +1,5 @@
 import { workflowCorpus } from "./support/corpus.ts";
-import { workflowChangelogProbe } from "./helpers/workflow-changelog-probe.ts";
+import { loadScopeFixtureOutputs, scopeFixtureEnvironment, workflowChangelogProbe } from "./helpers/workflow-changelog-probe.ts";
 import { testTime } from "./support/time.ts";
 // Gated import pipeline: plan completeness + provenance idempotency verified
 // BEFORE any mutation, the fail-closed tracker privacy gate AFTER it, and the
@@ -1380,7 +1380,7 @@ function workflowShell(names: readonly string[]): string {
 /** Run a real workflow shell while allowing the local mock HTTP server to respond. */
 function executeWorkflow(shell: string, root: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("bash", ["-c", "set -euo pipefail\n" + shell], { cwd: root, env });
+    const child = spawn("bash", ["-c", "set -euo pipefail\n" + loadScopeFixtureOutputs + shell], { cwd: root, env });
     let stdout = "";
     let stderr = "";
     // Decode the streams, not each chunk, so a multibyte character split
@@ -1497,7 +1497,7 @@ esac
     NPM_PROJECT_PATH: root, GITHUB_WORKSPACE: root,
     POST_IMPORT_SCRIPT: "changelog:full", CI_WORKFLOWS: "ci.yml", SYNC_PR_NUMBER: "1",
     PM_SYNC_TRACKER: ".agents/pm", PM_GITHUB_VERSION: "2026.10.4", DEFAULT_BRANCH: "main", SYNC_BRANCH, SYNC_LEASE: "", RUNNER_TEMP: base,
-    GITHUB_ENV: path.join(base, "job-env"), GITHUB_STEP_SUMMARY: path.join(base, "job-summary"),
+    GITHUB_ENV: path.join(base, "job-env"), GITHUB_OUTPUT: path.join(base, "job-output"), GITHUB_STEP_SUMMARY: path.join(base, "job-summary"),
     REVIEW_RECEIPT: path.join(base, "review.md"), REVIEW_ACTIONS: path.join(base, "review-actions") };
   const candidate = await workflowCandidate(env);
   // Keep the original per-fixture locator as well as separate installed state;
@@ -1754,7 +1754,7 @@ for (const artifact of [".gitattributes", ".agents/pm/extensions/.managed-extens
       for (const staged of [false, true]) {
         if (staged) assert.equal(git(["add", "-f", "--", artifact]).status, 0);
         const result = await executeWorkflow(workflowShell(["Require clean setup artifacts"]), root,
-          { ...process.env, PM_SYNC_TRACKER: ".agents/pm", RUNNER_TEMP: base });
+          { ...process.env, ...scopeFixtureEnvironment(base), PM_SYNC_TRACKER: ".agents/pm", RUNNER_TEMP: base });
         assert.equal(result.code, 1, result.stdout + result.stderr);
         assert.match(result.stdout, /Changed path outside sync commit scope/);
         assert.ok(result.stdout.includes(artifact));
@@ -2338,7 +2338,7 @@ for (const directory of [".", "tests/oracle"]) {
       fs.symlinkSync(path.join(repoRoot, "node_modules/@unbrained/pm-cli"), path.join(scope, "pm-cli"));
       const post = await executeWorkflow(workflowShell(["Resolve sync commit scope", "Run caller post-import script"]), root,
         { ...env, ...workflowChangelogProbe(path.join(base, "tools"), env.PATH),
-          RUNNER_TEMP: base, PM_PATH: path.join(root, ".agents/pm") });
+          RUNNER_TEMP: base, GITHUB_OUTPUT: path.join(base, "scope-output"), PM_PATH: path.join(root, ".agents/pm") });
       assert.equal(post.code, 0, post.stdout + post.stderr);
       assert.equal(fs.readFileSync(env.NPM_RECEIPT!, "utf8"), project);
       if (directory === ".") {
@@ -2621,8 +2621,8 @@ workflowTest("restricted commit excludes unrelated staged content even when scop
       else handle(req, res, url, server);
     }, async () => {
       const shell = workflowShell(WORKFLOW_IMPORT_SEQUENCE).replace(/^\s*check_sync_scope$/gm, "")
-        .replace('source "${RUNNER_TEMP}/pm-github-sync-scope.sh"\ngate_sync_change',
-          'node -e \'require("node:fs").writeFileSync("extra.txt", "unscanned")\'\ngit add -- extra.txt\nsource "${RUNNER_TEMP}/pm-github-sync-scope.sh"\ngate_sync_change');
+        .replace('source /dev/stdin <<< "${verified_scope}"\ngate_sync_change',
+          'node -e \'require("node:fs").writeFileSync("extra.txt", "unscanned")\'\ngit add -- extra.txt\nsource /dev/stdin <<< "${verified_scope}"\ngate_sync_change');
       const result = await executeWorkflow(shell, root, { ...env, PM_GITHUB_API_BASE: process.env.PM_GITHUB_API_BASE });
       assert.equal(result.code, 0, result.stderr + "\n" + result.stdout);
       assert.ok(remoteRefs(bare).includes("refs/heads/" + SYNC_BRANCH), "scope-only revert allows publication");

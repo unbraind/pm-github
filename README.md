@@ -1464,6 +1464,12 @@ Fleet repos sync their issues into pm through ONE audited implementation: the re
 
 After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Legacy changelog changes are published only alongside tracker changes.
 
+Both reusable workflows verify the generated scope helper against its generation-step
+digest before sourcing it. Missing or changed bytes stop the step before publication.
+If the publication helper cannot load, fallback cleanup re-reads the inventoried PR
+immediately before closing it. An advanced or unverifiable head stays open and the step
+summary reports `PR_CLEANUP_HEAD_CHANGED`.
+
 The workflow passes the preview's source snapshot to both the apply and the
 repeat import. Source drift stops the run before publication. The repeat must
 still pass the tracked and untracked diff checks and the privacy scan.

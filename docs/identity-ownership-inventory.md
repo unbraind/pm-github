@@ -137,7 +137,7 @@ The identity-field/tag scan finds 8 auxiliary locations. The inventory generator
 | `scripts/dependabot-merge.ts:145` | Explicit GitHub CLI transport parameter; targets come from repository/PR arguments. |
 | `scripts/prove-gate-public-forms.ts:4` | Privacy-gate documentation reference; no target lookup. |
 | `.github/workflows/pm-github-closeout.yml:147` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
-| `.github/workflows/pm-github-closeout.yml:1350` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
+| `.github/workflows/pm-github-closeout.yml:1466` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
 | `.github/workflows/pm-github-sync.yml:27` | Importer option documentation or typed diagnostic rendering; no independent target lookup. |
-| `.github/workflows/pm-github-sync.yml:748` | Importer option documentation or typed diagnostic rendering; no independent target lookup. |
-| `.github/workflows/pm-github-sync.yml:927` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |
+| `.github/workflows/pm-github-sync.yml:799` | Importer option documentation or typed diagnostic rendering; no independent target lookup. |
+| `.github/workflows/pm-github-sync.yml:1031` | Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here. |

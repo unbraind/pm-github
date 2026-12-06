@@ -4,8 +4,15 @@
 
 ### Fixed
 
-- Fix guarded Projects Status writes and receipts ([pm-github-projects-346](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-346.toon))
 - Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
+
+## 2026.12.6 - 2026-12-06
+
+### Fixed
+
+- Fix guarded Projects Status writes and receipts ([pm-github-projects-346](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-346.toon))
+- Recheck the tracked PR revision before fallback closure ([pm-github-fallback-close-head](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-fallback-close-head.toon))
+- Verify generated scope code before workflow steps load it ([pm-github-verify-workflow-scope](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-verify-workflow-scope.toon))
 - Recover gated sync and closeout PR publication after transient GitHub GraphQL failures ([pm-github-pr-publication-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-publication-retry.toon))
 - Harden the sharded Node 26 gate ([pm-github-node26-shard-gate](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-node26-shard-gate.toon))
 - Recheck live GitHub comment markers after import planning ([pm-github-annotation-marker-recheck](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-marker-recheck.toon))
