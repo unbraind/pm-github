@@ -1014,7 +1014,7 @@ jobs:
           gate_sync_change
           # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
           cleanup_pr_api() (
-            local result trace status
+            local result trace status retry_at
             trace="$(mktemp)" || return 1
             trap 'rm -f -- "$trace"' EXIT
             if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
@@ -1022,19 +1022,32 @@ jobs:
               return 0
             fi
             # A provider wait stops the whole cleanup, not just this PR.
-            status="$(awk '
-              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; next }
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
               !/^< [[:alnum:]-]+:/ { headers=0 }
-              headers && ((tolower($2) == "retry-after:" && $3 !~ /^0+$/) || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
               /^(gh:|GraphQL:)/ {
                 msg=tolower($0)
                 if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
                 if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
               }
-              END { print denied ? 2 : wait ? 3 : (code >= 400 && code < 500 && code != 408 ? 2 : 1) }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                } else if (remaining == 0 && remaining != "") {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=(reset > now ? reset : now+1)
+                } else deadline=now+60
+                printf "3|%.0f\n", deadline
+              }
             ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
             if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
-              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
             fi
             return "$status"
           )
@@ -1091,9 +1104,12 @@ jobs:
                     printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
                   fi
                   failed=1
-                  continue
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
                 fi
-                printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
               fi
               if [[ "$mode" == close ]]; then
                 if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
@@ -1134,7 +1150,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
-          [[ "${publication_digest%% *}" == "0b49f330e4f347f7d27356a6a9bc1655209ab7aa8eb30e1ba2b9ccba58a2550c" ]] ||
+          [[ "${publication_digest%% *}" == "e376cc138a55c21d6b07854000e2266309268726a6f3299f6044212d9a47a57c" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then

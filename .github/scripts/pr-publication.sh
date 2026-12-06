@@ -5,7 +5,7 @@
 # other than the status and wait metadata. The ordered table is independent
 # of the gh command and of the CLI wrappers around the provider message.
 pr_failure_class() {
-  awk -v exit_status="$2" '
+  awk -v exit_status="$2" -v transport="${3:-gh}" '
     function rule(result, field, pattern) {
       count++
       classes[count]=result; fields[count]=field; patterns[count]=pattern
@@ -23,6 +23,11 @@ pr_failure_class() {
         diagnostic_http=substr(status_line, 6, 3)
       } else if (match(status_line, / \(http [1-5][0-9][0-9]\)[[:space:]]*$/)) {
         diagnostic_http=substr(status_line, RSTART + 7, 3)
+      } else if (transport == "remote-head" &&
+        match(status_line, /(the requested url returned error:|rpc failed; http) [1-5][0-9][0-9]([^0-9]|$)/)) {
+        git_status=substr(status_line, RSTART, RLENGTH)
+        match(git_status, /[1-5][0-9][0-9]/)
+        diagnostic_http=substr(git_status, RSTART, RLENGTH)
       }
       if (match(normalized, /(^|[[:space:]:])graphql:[[:space:]]*/)) {
         normalized=substr(normalized, RSTART + RLENGTH)
@@ -37,8 +42,10 @@ pr_failure_class() {
       rule("rate", "rate_text", "secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests")
       rule("transient", "http", "^(408|5[0-9][0-9])$")
       rule("refused", "http", "^4[0-9][0-9]$")
+      rule("exists", "message", "(^|\n)a pull request for branch .+ into branch .+ already exists:?[[:space:]]*($|\n)")
       rule("refused", "graph", "validation (failed|error)|no commits between|a pull request already exists|(head|base) sha can.t be blank")
       rule("transient", "exit", "^(124|137)$")
+      rule("transient", "git_message", "could not resolve (host|proxy)|failed to connect|recv failure|send failure|failure when receiving data")
       rule("transient", "message", "timed? out|timeout|deadline exceeded|connection (reset|refused|closed|aborted)|broken pipe|unexpected eof|(^|[[:space:]:])eof([[:space:]]|$)|error connecting to|no such host|temporary failure in name resolution|network is unreachable|tls handshake")
       rule("transient", "graph", "internal (server )?error|something went wrong|temporar(il)?y|service unavailable|bad gateway")
     }
@@ -57,6 +64,7 @@ pr_failure_class() {
     END {
       if (http == "") http=diagnostic_http
       value["http"]=http; value["exit"]=exit_status; value["message"]=message; value["graph"]=graph
+      value["git_message"]=(transport == "remote-head" ? message : "")
       value["rate_hint"]=(http == 429 || (http == 403 && (after != "" || remaining == "0")) ? "yes" : "")
       value["rate_text"]=(http == "" || http == 200 || http == 403 ? message : "")
       class="unknown"
@@ -75,6 +83,17 @@ pr_failure_class() {
 pr_exec() {
   local limit="$1"
   shift
+  if [[ "$1" == remote-head ]]; then
+    # A successful read with no matching ref is a different result from a failed transport.
+    if (( limit >= 10 )); then
+      timeout --signal=KILL 10s git ls-remote --refs origin "$2"
+    elif (( limit >= 5 )); then
+      timeout --signal=KILL 5s git ls-remote --refs origin "$2"
+    else
+      timeout --signal=KILL 1s git ls-remote --refs origin "$2"
+    fi
+    return "$?"
+  fi
   if (( limit >= 15 )); then
     timeout --signal=KILL 15s gh "$@"
   elif (( limit >= 5 )); then
@@ -100,6 +119,22 @@ pr_reconcile() {
   esac
 }
 
+# Retain a wall-clock provider deadline that a later workflow shell can compare.
+# Malformed wait evidence cannot authorize a same-run retry.
+pr_wait_until() {
+  local after="$1" remaining="$2" reset="$3" backoff="$4" now
+  now="$(date +%s)" || { printf 'unverified'; return; }
+  if [[ -n "$after" ]]; then
+    if [[ "$after" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$((now + 10#$after))"
+    else printf 'unverified'; fi
+  elif [[ "$remaining" == 0 ]]; then
+    if [[ "$reset" =~ ^[0-9]{1,12}$ ]]; then printf '%s' "$((10#$reset > now ? 10#$reset : now + 1))"
+    else printf 'unverified'; fi
+  else
+    printf '%s' "$((now + 60 * backoff))"
+  fi
+}
+
 # One operation gets at most four sends and a 90-second deadline. Nested
 # reconciliation reads share the clock. Return 2 for definitive refusal, 3
 # for a rate-limit wait, and 1 for other failures.
@@ -109,6 +144,7 @@ pr_retry() (
   local -a pr_args=("$@")
   local pr_deadline="${pr_deadline:-$((SECONDS + 90))}"
   local trace delay time_left callback_status can_resend wait_before_request class=transient reason="no time remaining" ambiguous=0
+  local provider_wait_until=unverified
   trace="$(mktemp)" || return 1
   trap 'rm -f -- "$trace"' EXIT
   while (( attempt < 4 )); do
@@ -131,10 +167,13 @@ pr_retry() (
       reason="Cannot verify the owned automation PR at the expected head"
     else
       status=$?
-      IFS='|' read -r class http after remaining reset < <(pr_failure_class "$trace" "$status") || {
+      IFS='|' read -r class http after remaining reset < <(pr_failure_class "$trace" "$status" "${pr_args[0]}") || {
         class=unknown
         http= after= remaining= reset=
       }
+      if [[ "$class" == rate || -n "$after" ]]; then
+        provider_wait_until="$(pr_wait_until "$after" "$remaining" "$reset" "$delay")"
+      fi
       if [[ "$class" == rate ]]; then
         reason="GitHub rate-limited the PR operation"
         [[ "$SYNC_BRANCH" != pm-github/closeout ]] || reason="GitHub rate-limited the closeout PR operation"
@@ -161,7 +200,7 @@ pr_retry() (
           reason="GitHub rejected the closeout PR body as too long (maximum 65,536 characters)"
         fi
         break
-      elif [[ "$class" == refused ]]; then
+      elif [[ "$class" == refused || "$class" == exists ]]; then
         local refusal_status=""
         if [[ "$http" == 4[0-9][0-9] ]]; then refusal_status="HTTP $http. "; fi
         reason="${refusal_status}GitHub CLI refused the operation"
@@ -170,7 +209,7 @@ pr_retry() (
         fi
         # After an ambiguous create, a duplicate refusal may be the first
         # evidence that the earlier write applied. Read only; never resend.
-        if [[ "$http" == 422 && "$operation" == "PR create" ]] && (( ambiguous )); then
+        if [[ ( "$http" == 422 || "$class" == exists ) && "$operation" == "PR create" ]] && (( ambiguous )); then
           if [[ -n "$after" ]]; then
             reason="$reason. Retry-After prevents immediate reconciliation"
             class=rate
@@ -233,7 +272,7 @@ pr_retry() (
     (( can_resend )) || break
   done
   local remedy="Rerun the workflow after GitHub recovers."
-  if [[ "$class" == permission || "$class" == body || "$class" == refused ]]; then
+  if [[ "$class" == permission || "$class" == body || "$class" == refused || "$class" == exists ]]; then
     remedy="Correct the refusal before rerunning."
     if [[ "$reason" == *"after an ambiguous create" ]]; then
       remedy="Inspect the automation PR and rerun if GitHub has not yet exposed the applied create."
@@ -246,11 +285,11 @@ pr_retry() (
     # Propagate the outstanding provider wait even when publication or a
     # nested read, not the early disarm, was the operation that received it.
     if [[ "$SYNC_BRANCH" == pm-github/closeout && -n "${GITHUB_ENV:-}" ]]; then
-      printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+      printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$provider_wait_until" >> "$GITHUB_ENV"
     fi
     return 3
   fi
-  if [[ "$class" == permission || "$class" == body || "$class" == refused ]]; then return 2; fi
+  if [[ "$class" == permission || "$class" == body || "$class" == refused || "$class" == exists ]]; then return 2; fi
   return 1
 )
 
@@ -329,19 +368,13 @@ reconcile_pr_write() {
 
 # A missing PR is not proof the pushed branch is still ours.
 verify_pushed_pr_head() {
-  local ref="refs/heads/$SYNC_BRANCH" actual limit=10
-  if [[ -n "${pr_deadline:-}" ]] && (( pr_deadline - SECONDS < limit )); then
-    limit=$((pr_deadline - SECONDS))
-  fi
-  if (( limit >= 10 )); then
-    actual="$(timeout --signal=KILL 10s git ls-remote --exit-code origin "$ref" 2>/dev/null)" || actual=""
-  elif (( limit >= 5 )); then
-    actual="$(timeout --signal=KILL 5s git ls-remote --exit-code origin "$ref" 2>/dev/null)" || actual=""
-  else
-    actual=""
-  fi
+  local ref="refs/heads/$SYNC_BRANCH" actual
+  actual="$(pr_retry "Pushed automation branch lookup" "" remote-head "$ref")" || {
+    printf '::error::Cannot read the automation branch head. %sInspect the branch and rerun.\n' "$pr_recovery_note" >&2
+    return 1
+  }
   [[ "$actual" == "$pushed_head"$'\t'"$ref" ]] || {
-    printf '::error::Cannot verify the automation branch head. %sInspect the branch and rerun.\n' "$pr_recovery_note" >&2
+    printf '::error::Automation branch head differs from the pushed head. %sInspect the branch and rerun.\n' "$pr_recovery_note" >&2
     return 1
   }
 }

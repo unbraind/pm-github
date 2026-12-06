@@ -1326,8 +1326,15 @@ the result and verifies the generator's tracker inputs before running the
 caller policy.
 
 The workflow privacy-scans the plan and final body, verifies the final size
-before pushing, and reuses the owned PR on retry. It gives rate-limit and
-authorization advice only when the GitHub response identifies that cause. The
+before pushing, and reuses the owned PR on retry. An unreadable pushed branch
+gets bounded transport retries, while a different head refuses publication
+immediately. A create response that says the PR already exists is reconciled
+against the owned PR after an ambiguous create. Closeout finalization respects
+the provider wait deadline and can retry when it has elapsed. The no-op
+fallback still tries to close its owned stale PR after a transient disarm
+failure and reports both outcomes.
+The workflows give rate-limit and authorization advice only when GitHub
+identifies that cause. The
 `post-closeout-script` input uses the same automatic policy as
 `post-import-script`. With pm-changelog 2026.12.4 or later, closeout normally
 publishes the tracker and any declared artifacts. Older callers can also

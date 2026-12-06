@@ -46,7 +46,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
   if (scenario === "first-408" && attempt === 1 && !early) fail(408, "Request Timeout");
   if (scenario === "early-exhaust" && early && attempt <= 4) fail(504, "GraphQL: timeout");
   if (scenario === "early-forbidden" && early) fail(403, "Forbidden");
-  if (scenario === "early-rate-wait" && early) fail(403, "Secondary rate limit", 120);
+  if ((scenario === "early-rate-wait" || scenario === "early-rate-expired" && attempt === 1) && early) fail(403, "Secondary rate limit", 120);
   if (scenario === "wait-budget" && attempt === 1 && !early) fail(429, "Too Many Requests", 120);
   if (scenario === "rate-message" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit");
   if (scenario === "rate-header" && attempt === 1 && !early) fail(403, "Forbidden", 7);
@@ -93,7 +93,8 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     assert.equal(flag("-f"), "id=PR_fixture7");
     assert.equal(state.armed, true);
     if (scenario === "fallback-disarm-denied") fail(403, "GraphQL: Resource not accessible by integration", 120);
-    if (scenario === "fallback-disarm-rate") fail(503, "GraphQL: Service unavailable", 120);
+    if (scenario === "fallback-noop-disarm-transient") fail(503, "GraphQL: Service unavailable");
+    if (scenario === "fallback-disarm-rate" || scenario === "fallback-disarm-expired") fail(503, "GraphQL: Service unavailable", 120);
     if (scenario === "fallback-disarm-zero-wait") fail(503, "GraphQL: Service unavailable", 0);
     save({ ...state, armed: false, ...(scenario === "fallback-noop-head-advanced" ? { head: "f".repeat(40) } : {}) });
     process.stdout.write(JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_fixture7", autoMergeRequest: null } } } }));
@@ -101,8 +102,8 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     record("inline-close");
     assert.equal(flag("-f"), "id=PR_fixture7");
     assert.ok(args.some(arg => arg.includes("closePullRequest")));
-    assert.equal(state.armed, false, "fallback must disarm before closure");
-    save({ ...state, open: false });
+    assert.equal(state.armed, scenario === "fallback-noop-disarm-transient", "only the scripted disarm failure leaves it armed at close");
+    save({ ...state, open: false, armed: false });
     process.stdout.write(JSON.stringify({ data: { closePullRequest: { pullRequest: { id: "PR_fixture7", state: "CLOSED" } } } }));
   }
 } else if (group === "pr") {
@@ -121,6 +122,10 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     if (action === "create" || action === "edit") {
       if (scenario.startsWith("create-duplicate") && count("create") === 2) {
         assert.ok(state?.open, "an ambiguous create already applied");
+        if (scenario === "create-duplicate-cli") {
+          process.stderr.write(`a pull request for branch "${branch}" into branch "${base}" already exists:\nhttps://github.com/acme/widgets/pull/7\n`);
+          process.exit(1);
+        }
         fail(422, "A pull request already exists for this branch", scenario === "create-duplicate-wait" ? 120 : undefined);
       }
       assert.equal(state?.open ?? false, action === "edit", "never duplicate a create or edit an unowned PR");
