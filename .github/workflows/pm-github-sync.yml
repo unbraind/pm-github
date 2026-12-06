@@ -24,7 +24,7 @@ on:
         required: false
         default: ${{ github.repository }}
       adopt-cited:
-        description: "Opt in to conservative citation adoption; explicit github_url links take precedence"
+        description: "Opt in to conservative citation adoption and eligible duplicate delivery links. Explicit github_url links take precedence."
         type: boolean
         required: false
         default: false

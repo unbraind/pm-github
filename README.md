@@ -572,7 +572,7 @@ pm github import owner/repo --dry-run
 | `--with-comments` | boolean | Fetch issue comments and append them to the item body |
 | `--comments-mode <mode>` | `body`\|`annotations`\|`both` | How fetched GitHub comments are persisted (default `body`). `annotations` syncs comments into the pm item's native comments collection via the SDK; `both` writes the body section AND native comments. `annotations`/`both` are idempotent on re-import (dedupe by GitHub comment id) |
 | `--atomic` | boolean | Commit every create, update, close, and reopen in one workspace-writer-locked, crash-resumable transaction (requires pm CLI/SDK >=2026.7.20). Normal failure compensation restores updated/closed items and deletes newly created items; an incomplete compensation is reported explicitly for retry or repair. |
-| `--adopt-cited` | boolean | Explicitly opt in to conservative citation adoption (default: off). Set `github_url` to link an owner explicitly. Default imports report prose candidates without adopting them. |
+| `--adopt-cited` | boolean | Explicitly opt in to conservative prose citation adoption and eligible gated duplicate delivery links (default: off). Set `github_url` to link an owner explicitly. |
 | `--link-deps` | boolean | After import, map dependency references in issue **bodies** (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent, best-effort, and re-runnable; see [Dependency linking](#dependency-linking---link-deps) below. |
 | `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) before the write. Validate the ordered mutations against workflow policy in a disposable tracker when mutation validation is available. If an atomic preview needs to update a matched item without restorable history, it returns `mutationValidation: "unavailable"`. Scan the tracker diff with [`pm github gate`](#pm-github-gate) before and after the import write phase. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
 | `--dry-run` | boolean | Preview without writing |
@@ -582,7 +582,17 @@ pm github import owner/repo --dry-run
 Each imported item records GitHub provenance: a `gh:owner/repo#N` reference tag, a `github_author:<login>` tag, and an enriched description (`author @<login> · state reason <reason> · created <iso> · updated <iso>`). GitHub issues closed as `not_planned` import as pm `canceled` instead of `closed`, preserving the difference between completed work and deliberately dropped work. The integration declares the `github_url`, `github_number`, `github_state`, `github_author`, `github_created_at`, and `github_updated_at` schema fields.
 
 To reuse a curated local item, set its `github_url` field to the exact issue URL.
-A `gh:owner/repo#N` tag or prose URL remains a reference and grants no import ownership.
+A `gh:owner/repo#N` tag or prose URL alone grants no write authority.
+On a gated issue import, a likely duplicate with that issue's tag can be
+linked in place only with `--adopt-cited`, and only if it is the sole
+referencing item, carries no other GitHub reference or provider ownership,
+and the issue has no owner. The dry run previews a **link** and apply writes
+`github_url` and `github_number` without changing the local title, body, type
+or status. Other references continue to receive relationship edges.
+Without the opt-in, a would-be delivery link is reported as a duplicate
+with the item ID and an explicit `pm update` command to link the intended owner.
+Preview and apply use the same native duplicate threshold and limit and
+stop on unresolved strict collisions before any tracker writes.
 When an issue has an importer-owned mirror, issue import and refresh add a native
 `related` edge from the mirror to each local item carrying the matching tag or
 `github_url`. The citing items and their history stay byte-for-byte unchanged.
@@ -606,11 +616,11 @@ In `pm context --section activity`, plain writes name the citing IDs and atomic
 writes show the SDK transaction event for the mirror. The dependency context
 shows both endpoint IDs and the relationship kind.
 
-**Citation adoption is off by default.** Manual imports, the legacy alias and
-scheduled gated syncs retain normal create behavior when explicit ownership is
-absent. They report read-only `citation_candidates` so an agent can explicitly link the
-correct item, including when several candidates exist. No candidate is adopted
-or ambiguity-blocked by default.
+**Prose citation adoption is off by default.** Manual imports, the legacy
+alias and scheduled gated syncs report read-only `citation_candidates` so
+an agent can explicitly link the correct item, including when several candidates
+exist. Prose candidates do not block creates by default. Gated duplicate
+preflight still applies the delivery-link and strict-duplicate rules above.
 
 Use `--adopt-cited` on the CLI, `adoptCited: true` in SDK import options, or
 `adopt-cited: true` on the reusable sync workflow to enable the fallback. The
@@ -1494,7 +1504,7 @@ Optional inputs:
 | Input | Default | Behavior |
 | --- | --- | --- |
 | `pm-github-version` | workflow release version | Deprecated exact extension hold. The selected release must supply `source_snapshot` at gated preview and accept `--expect-source` on apply and repeat. |
-| `adopt-cited` | `false` | Explicitly enable conservative normalized citation adoption for preview, import and repeat verification. Use `github_url` to link an owner explicitly. Leave false to retain normal creates with read-only candidate hints. |
+| `adopt-cited` | `false` | Enable conservative prose citation adoption and eligible gated duplicate delivery links for preview, import and repeat verification. Use `github_url` to link an owner explicitly. Without opt-in, preflight reports would-be delivery links. |
 | `npm-project-dir` | `.` | Relative npm project directory for `npm ci --ignore-scripts`, the CLI `node_modules/.bin` PATH entry, and `post-import-script`. Must have `package.json`, contain no `..` segments, and resolve inside the workspace (including symlinks); invalid paths fail before caching/install. The tracker and publication scope stay at the repository root. |
 | `post-import-script` | Automatic | Omit to select the caller's changelog policy. An empty string disables the hook when no artifacts are declared. A named npm script runs after import and before the final scan. Missing scripts are skipped unless generated paths are declared. The same project's `changelog:check` runs when tracker changes are ready to publish. |
 | `generated-paths` | `""` | Whitespace-separated literal filenames at the repository root. Each name starts with an ASCII letter, digit or underscore and may also contain periods and hyphens. The legacy changelog has its own scope. The input rejects dotfiles, nested paths, and reserved root filenames case-insensitively. Reserved names include `package.json` and standard dependency lockfile names such as `package-lock.json`, `Package.resolved`, and `pylock.toml`. The same input works with `post-closeout-script` in the closeout workflow. |

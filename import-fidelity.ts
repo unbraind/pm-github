@@ -278,6 +278,29 @@ function hasStructuredOwnership(item: PmItem): boolean {
     item.github_link_only === false || Boolean(providerProvenance(item)) || githubOwnershipClaims(item).owners.length > 0;
 }
 
+/** Return canonical tag references without treating them as durable owners. */
+export function deliveryReferenceKeys(item: PmItem): string[] {
+  return (item.tags ?? []).filter(tag => /^gh:/i.test(tag)).flatMap(tag => {
+    const key = normalizeGithubClaim(tag);
+    return key ? [key] : [];
+  });
+}
+
+/** Allow a first link only on a native item without existing provider evidence. */
+export function canFirstLinkDelivery(item: PmItem, ownership: GithubOwnershipIndex): boolean {
+  return !importerCreatedItem(item, "", 0) && !hasStructuredOwnership(item) &&
+    item.github_link_only === undefined && !ownershipStateOf(ownership, item).evidence &&
+    !Object.keys(item).some(field => /^github_?url$/i.test(field));
+}
+
+/** A sole unowned reference can nominate a delivery item, but only explicit consent authorizes a first link. */
+export function deliveryReferenceAdoption(ownership: GithubOwnershipIndex, key: string, adoptCited: boolean): { item: PmItem; allowed: boolean } | undefined {
+  const references = ownership.items.filter(item => deliveryReferenceKeys(item).includes(key));
+  const [item] = references;
+  return references.length === 1 && item && deliveryReferenceKeys(item).length === 1 &&
+    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? { item, allowed: adoptCited } : undefined;
+}
+
 /** Typed refusal for contradictory authoritative identities; references never enter this decision. */
 export class GithubIdentityConflictError extends Error {
   /** Machine-readable refusal category for command callers. */
@@ -658,11 +681,10 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
   id = normalizeItemId(id, settings.id_prefix);
   const source = parseGithubIssueUrl(fidelity.github_url)!;
   const target = { ...ownership, id, repo: source.repo, number: fidelity.github_number };
-  await withGithubImportOwners(pmRoot, [target], () => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
+  await withGithubImportOwners(pmRoot, [target], peers => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
     message: `Preserve GitHub source lifecycle for issue #${fidelity.github_number}`,
     mutate: document => {
-      const source = parseGithubIssueUrl(fidelity.github_url)!;
-      assertGithubImportOwner({ ...document.metadata, body: document.body }, { ...ownership, id, repo: source.repo, number: fidelity.github_number });
+      assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
       const before = canonicalDocument(document);
       const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {

@@ -40,7 +40,7 @@ export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -79,7 +79,7 @@ import {
   previewItemMutations as sdkPreviewItemMutations,
   readSettings as sdkReadSettings,
   resolvePmRoot as sdkResolvePmRoot,
-  renderPmCommand,
+  renderPmCommand, findSimilarItems,
   resolvePmCliVersion,
   TOOL_CREATE_OPTION_CONTRACT_SOURCE,
   toImportTags,
@@ -212,7 +212,7 @@ const COMMENTS_MODES: readonly CommentsMode[] = ["body", "annotations", "both"];
  * of the import path consumes a typed shape rather than re-parsing strings.
  */
 export interface ImportOptions {
-  /** Explicitly enable conservative citation adoption; default imports report prose candidates without adopting them. */
+  /** Explicitly allow conservative prose citation adoption and eligible gated duplicate delivery links. */
   adoptCited?: boolean;
   /** Explicit comma-separated issue numbers or same-repository references. */
   issue?: string;
@@ -1473,7 +1473,7 @@ export interface PreparedGithubImport {
   /** Existing local content is curated; only source lifecycle and provenance may merge. */
   preserveContent?: boolean;
   /** Auditable identity and lifecycle conflict decision. */
-  identity?: { via: string; title_conflict?: boolean; conflict?: { local: string; github: string; rule: string } };
+  identity?: { via: string; delivery_adoption?: true; title_conflict?: boolean; conflict?: { local: string; github: string; rule: string } };
   /** Rejected prose references remain visible for explicit manual provenance tagging. */
   citation_candidates?: CitationCandidate[];
   match?: PmItem;
@@ -2280,9 +2280,15 @@ export function githubImportTarget(repo: string, entry: PreparedGithubImport, id
   return { ...githubImportOwnershipTarget(repo, entry, id), allowCreate, preserveContent: entry.preserveContent,
     ...(entry.localReferences?.length ? { verifyPeers: guardLocalIssueReferences(repo, entry.localReferences) } : {}),
     ...(entry.match?.id === id && entry.identity?.via && entry.identity.via !== "new" && githubOwnedIdentityKeys(entry.match).length === 0 ? {
-      initialLink: (item: PmItem) => matchImportedIssue([item], {
-        number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
-      } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id,
+      initialLink: (item: PmItem, peers: GithubOwnershipIndex) => {
+        if (entry.identity?.via === "delivery-reference") {
+          const decision = deliveryReferenceAdoption(peers, `${repo.toLowerCase()}#${entry.issueNumber}`, entry.identity.delivery_adoption === true);
+          return decision?.allowed === true && decision.item.id === item.id;
+        }
+        return matchImportedIssue([item], {
+          number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
+        } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id;
+      },
     } : {}),
   };
 }
@@ -4018,13 +4024,18 @@ export async function prepareGithubImport(
   match: PmItem | undefined,
   fetchIssueComments: ImportRunDependencies["fetchIssueComments"] = fetchComments,
   fidelityContext: { items: PmItem[]; ownership?: GithubOwnershipIndex; releases: ReturnType<typeof readImportReleases>; timeline: typeof fetchImportTimeline; statuses?: GithubStatusRegistry;
-    snapshotWorkspace?: Awaited<ReturnType<typeof readGithubWorkspace>> },
+    snapshotWorkspace?: Awaited<ReturnType<typeof readGithubWorkspace>>;
+    preflightCreate?: (issue: GhIssue, title: string) => Promise<PmItem | undefined> },
 ): Promise<PreparedGithubImport | undefined> {
   const title = issue.title.trim();
   if (!title) return undefined;
 
   const identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
   match = identity.item;
+  if (!match && fidelityContext.preflightCreate) {
+    match = await fidelityContext.preflightCreate(issue, title);
+    if (match) Object.assign(identity, { item: match, via: "delivery-reference", linkOnly: true });
+  }
   if (sdkOwnsFinalization && match?.id && fidelityContext.snapshotWorkspace) {
     match = await captureGithubImportMatch(match.id, fidelityContext.snapshotWorkspace);
   }
@@ -4078,7 +4089,7 @@ export async function prepareGithubImport(
     fidelity,
     linkOnly: identity.linkOnly,
     ...(preserveContent ? { preserveContent: true } : {}),
-    identity: { via: identity.via, ...(preserveContent && match!.title !== title ? { title_conflict: true } : {}), ...(conflict ? { conflict } : {}) },
+    identity: { via: identity.via, ...(identity.via === "delivery-reference" ? { delivery_adoption: true } : {}), ...(preserveContent && match!.title !== title ? { title_conflict: true } : {}), ...(conflict ? { conflict } : {}) },
     ...(identity.citation_candidates ? { citation_candidates: identity.citation_candidates } : {}),
     match,
   };
@@ -4926,6 +4937,36 @@ export async function runImport(
     : withGithubMutationGuards(recoveryRoot, () => selected(recoveryRoot));
 }
 
+/** Apply the native create scorer and its configured strict threshold/limit without starting a transaction. */
+function githubImportDuplicatePreflight(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, ownership: GithubOwnershipIndex, repo: string, adoptCited: boolean) {
+  const policy = workspace.settings.governance;
+  const refusals: string[] = [];
+  return {
+    refusals,
+    async create(issue: GhIssue, title: string) {
+      const key = `${repo.toLowerCase()}#${issue.number}`;
+      const delivery = issue.pull_request ? undefined : deliveryReferenceAdoption(ownership, key, adoptCited);
+      if (!delivery && policy.duplicate_detection_mode !== "strict") return;
+      const { items } = await findSimilarItems({ title }, {
+        pmRoot: workspace.pmRoot, threshold: policy.duplicate_detection_threshold, limit: policy.duplicate_detection_limit,
+      });
+      const deliveryDuplicate = delivery && items.some(item => item.id === delivery.item.id);
+      if (deliveryDuplicate && delivery.allowed) return delivery.item;
+      if (!deliveryDuplicate && (policy.duplicate_detection_mode !== "strict" || items.length === 0)) return;
+      const idAndRemedy = items.map(({ id }) => {
+        const candidate = ownership.byId.get(id);
+        const references = candidate ? deliveryReferenceKeys(candidate).map(value => `gh:${value}`) : [];
+        const label = references.length ? `${id} (${references.join(", ")})` : id;
+        const link = candidate && (candidate === delivery?.item || references.length === 0 && canFirstLinkDelivery(candidate, ownership))
+          ? renderPmCommand([...repairScopeArgs(githubInvocationPath()), "update", id, "--field", `github_url=${issue.html_url}`, "--field", `github_number=${issue.number}`])
+          : undefined;
+        return link ? `${label}: if this is the intended owner, run \`${link}\`` : `${label}: review its existing ownership`;
+      });
+      refusals.push(`#${issue.number}: ${idAndRemedy.join("; ")}`);
+    },
+  };
+}
+
 /** Plan a fetched batch against one tracker, using its original Git repository for tags and the privacy allowlist. */
 async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies, filtered, token, fetchFields, sourceReceipt, requireStagedPolicy }: {
   repo: string; pmRoot: string; sourceRoot: string; opts: ImportOptions; dependencies: ImportRunDependencies;
@@ -4951,7 +4992,8 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   const importTargets = new Set(filtered.map(issue => `${repo.toLowerCase()}#${issue.number}`));
   warnGithubOwnershipScope(ownership, existingItems.filter(item => ownershipStateOf(ownership, item).claims.some(key => importTargets.has(key))));
   const existing = indexByImportIdentity(existingItems, ownership, importTargets);
-  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership,
+  const duplicatePreflight = opts.gate ? githubImportDuplicatePreflight(workspace, ownership, repo, opts.adoptCited === true) : undefined;
+  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, preflightCreate: duplicatePreflight?.create,
     snapshotWorkspace: opts.atomic && (opts.gate || !opts.dryRun) ? workspace : undefined, releases: readImportReleases(sourceRoot),
     timeline: dependencies.fetchIssueTimeline ?? (dependencies.fetchIssues ? async () => [] : fetchImportTimeline) };
 
@@ -5015,6 +5057,10 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
       for (const entry of ambiguous) console.error(`[dry-run] #${entry.issue} ambiguous_citation: ${entry.candidates.join(", ")}. ${entry.remedy}`);
       return { dryRun: true, wouldImport: 0, wouldUpdate: 0, wouldAdopt: 0, wouldSkip: skippedNumbers.length,
         ...(opts.atomic ? { atomic: true } : {}), ...refusal, ...fetchFields };
+    }
+    if (duplicatePreflight?.refusals.length) {
+      throw createPmCliExpectedError(`GitHub import duplicate preflight refused before any tracker write:\n${duplicatePreflight.refusals.join("\n")}`,
+        { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "likely_duplicate" } });
     }
     sourceFields = sourceReceipt(planned);
     const ownership = planned.length ? await readGithubOwnershipSnapshot(pmRoot, [repo]) : buildGithubOwnershipIndex([], [repo]);
@@ -5113,7 +5159,9 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     addedComments += receipt.added;
   };
 
-  const validateWorkflowPolicy = opts.dryRun || hasWorkflowPolicy(pmRoot);
+  const strictCreatePreflight = opts.gate && workspace.settings.governance.duplicate_detection_mode === "strict" &&
+    gatePlan!.some(entry => !entry.match?.id);
+  const validateWorkflowPolicy = opts.dryRun || hasWorkflowPolicy(pmRoot) || strictCreatePreflight;
   const edgeRun = { gated: opts.gate, sourceBound: opts.expectSource !== undefined };
 
   let stagedDepLink: DepLinkResult | undefined;
@@ -5170,7 +5218,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
         if (transaction.length) {
           const missingHistory = opts.dryRun && transaction.find(entry => entry.match && !isImportSideWriteOnly(entry) &&
             importSnapshotHeads.get(entry.match) === hashClosureHistoryHead());
-          if (missingHistory) {
+          if (missingHistory && !strictCreatePreflight) {
             // The real SDK requires history for a restorable update. Keep the
             // read-only projection available for legacy items without it.
             stagedMutationWarning = `Item ${missingHistory.match!.id} has no restorable history.`;
@@ -5616,8 +5664,8 @@ async function runSync(ctx: CommandHandlerContext) {
   if (plan.length === 0) {
     const scopeNote = scopedIds.length > 0 ? ` from --ids (${scopedIds.join(", ")})` : "";
     console.error(
-      `No pm items${scopeNote} linked to ${repo} ` +
-        `(set github_url explicitly; reference tags grant no GitHub write authority).`,
+      `No pm items${scopeNote} linked to ${repo}. Set github_url explicitly or use pm github import ${repo} --gate --adopt-cited for eligible items. ` +
+        `Reference tags grant no GitHub write authority.`,
     );
     return {
       ...conflictFields,
@@ -8623,7 +8671,7 @@ export function isMutatingGithubCommand(command: string, options: Record<string,
 // ---------------------------------------------------------------------------
 
 const IMPORT_FLAGS = [
-  { long: "--adopt-cited", description: "Opt in to normalized, anchored citation adoption (default: off). Set github_url to explicitly link an owner; default imports report prose candidates without adopting them" },
+  { long: "--adopt-cited", description: "Opt in to anchored citation adoption and eligible gated duplicate delivery links (default: off). Set github_url to explicitly link an owner" },
   { long: "--issue", value_name: "N[,N...]", description: "Fetch exactly these issue numbers, #N, or same-repo owner/repo#N references; conflicts with --state/--all/--labels/--since/--assignee/--milestone/--limit. Missing numbers fail before writes (reported by --dry-run); PRs require --include-prs" },
   { long: "--limit", value_name: "n", description: "Positive list-mode issue cap, newest-updated first; reports limit and truncated when more exist (one extra matching issue is fetched to check). Invalid with --issue" },
   { long: "--all", description: "Include closed issues (shorthand for --state all)" },

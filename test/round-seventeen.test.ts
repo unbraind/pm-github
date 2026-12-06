@@ -569,7 +569,7 @@ test("provider-linked legacy plans use the retained body when separate sourceBod
   const local = await native(root, { linear_url: "https://linear.app/fixture/issue/FIX-7" }), issue = { ...source(), body: "https://linear.app/fixture/issue/FIX-7" };
   const entry = (await prepareGithubImport(issue, repo, parseImportOptions({ atomic: true }), undefined, local, undefined, { items: [local], releases: [], timeline: async () => [] }))!;
   const legacy = { ...entry, sourceBody: undefined };
-  assert.equal(githubImportTarget(repo, legacy, local.id!).initialLink?.(local), true);
+  assert.equal(githubImportTarget(repo, legacy, local.id!).initialLink?.(local, buildGithubOwnershipIndex([local])), true);
   const result = await importGithubAtomic(root, repo, [legacy]); assert.equal(result.updated, 1);
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
 }));

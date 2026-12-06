@@ -748,17 +748,19 @@ test("runSync reports planned:0 when no pm items link to the repo", async () => 
   const ext = await harnessPromise;
   const root = freshTracker();
   try {
-    pmSetup(root, ["create", "task", "Unrelated"]);
+    createLinkedItem(root, "Delivery reference without ownership", "gh:a/b#5", "open");
     await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-      const { result } = await ext.runCommand({
+      const { result: { result }, stderr } = await captureStderr(() => ext.runCommand({
         command: "github sync",
         options: { repo: "a/b" },
         pmRoot: root,
         global: { json: true },
-      });
+      }));
       const r = result as Record<string, unknown>;
       assert.strictEqual(r.planned, 0);
       assert.strictEqual(r.synced, 0);
+      assert.match(stderr.join("\n"), /Set github_url explicitly or use pm github import a\/b --gate --adopt-cited/);
+      assert.match(stderr.join("\n"), /Reference tags grant no GitHub write authority/);
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

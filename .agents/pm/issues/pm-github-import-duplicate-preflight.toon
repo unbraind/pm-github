@@ -1,0 +1,46 @@
+id: pm-github-import-duplicate-preflight
+title: Align gated import duplicate checks and link unambiguous delivery references
+description: "Run the same strict duplicate checks before preview and apply. Adopt a uniquely tagged, unowned delivery record only with explicit opt-in and a complete ownership snapshot."
+type: Issue
+status: open
+priority: 1
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#351"
+created_at: "2026-12-06T10:29:13.167Z"
+updated_at: "2026-12-06T14:16:00.056Z"
+author: codex-sol
+comments[11]{created_at,author,text}:
+  "2026-12-06T10:29:17.185Z",codex-sol,Use the SDK duplicate policy for planned creates. Limit first-link selection to a unique requested reference and recheck it at the native write boundary without giving tags independent outbound authority.
+  "2026-12-06T10:33:34.715Z",codex-sol,"Revert proof: with the three initial strict regressions added and the importer unchanged, all three fail. The reference case enters the SDK create transaction and refuses as a likely duplicate instead of planning a link. The title-only and shared-tag cases enter staged compensation instead of producing the early duplicate preflight receipt."
+  "2026-12-06T10:38:35.191Z",codex-sol,"Linked test passed 43 of 43 through pm test with no failures or skips. Lint, typecheck, test compilation, docstrings and duplication checks passed. The native write guard also refuses a newly competing reference, and the staged strict check catches same-batch duplicate creates."
+  "2026-12-06T10:50:15.946Z",codex-sol,"Review follow-up: duplicate repair commands preserve the typed tracker selector via the shared repair scope. The scoped repair regression fails on the first pushed head and passes with the fix. Eligibility tests cover an existing owner, multiple reference tags and pre-owned references."
+  "2026-12-06T11:15:23.359Z",codex-sol,"Exact-head CI caught missing classifications and stale syntax-derived anchors in the ownership inventory. Added the delivery-reference classifications and regenerated the ledger. Local inventory and ownership regressions now pass, including the scoped repair, an SDK-only collision and refusal to adopt a PR by issue tag."
+  "2026-12-06T13:26:33.416Z",codex-sol,"Review follow-up: require explicit adoption for gated delivery references, and pass complete peer snapshots through the shared first-link guard in staged and live finalization."
+  "2026-12-06T13:30:55.718Z",codex-sol,"Red proof on the previous pushed head: the focused delivery matrix fails for plain apply and plain preview with github_import_owner_conflict and for atomic apply without opt-in with Missing expected rejection. The fix carries the leased ownership snapshot into the native finalizer and records consent for replay; the locked hook still validates fresh peers."
+  "2026-12-06T13:32:46.486Z",codex-sol,"Independent revert proofs: removing just the finalizer peer argument makes opted plain apply and preview both fail with github_import_owner_conflict. Removing only consent checks makes the atomic off case and retained-plan replay both fail to reject. Restoring the fixes makes all four regressions pass."
+  "2026-12-06T13:53:25.749Z",codex-sol,"Validation completed through pm test. Reference/import identity: 67 passed, including all 18 adoption matrix cells. Sync handlers: 39 passed. Named import fidelity, linked import, citation adoption, gate, ownership and inventory suites: 346 passed and 0 skipped. Lint and typecheck passed. The sync diagnostic now names explicit github_url linking and gated opt-in, without granting authority to tags."
+  "2026-12-06T14:15:06.347Z",codex-sol,"Exact-head CI measured 100 percent in all four coverage dimensions. The Node 26 release gate failed only its changelog check after main released 2026.12.6. Git's test merge placed this branch's pending row under that new release. Regenerate after bringing the current base into the feature branch, keeping this item under Unreleased and leaving the PR open."
+  "2026-12-06T14:15:57.798Z",codex-sol,The pending-only changelog check does not remove rows already under a published header. Seed regeneration with the current main changelog and verify the published sections stay byte-identical. This leaves the delivery fix exactly once under Unreleased.
+files[8]{path,scope}:
+  .github/workflows/pm-github-sync.yml,project
+  import-fidelity.ts,project
+  import-ownership.ts,project
+  index.ts,project
+  scripts/identity-inventory.ts,project
+  test/handler-failures.test.ts,project
+  test/reference-import-identity.test.ts,project
+  test/round-seventeen.test.ts,project
+tests[7]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/reference-import-identity.test.ts,project,600,codex-sol,"2026-12-06T10:33:42.794Z",local_mutation,fix/import-preflight-delivery-links
+  node --test --test-name-pattern='repair retains|delivery reference eligibility' test/reference-import-identity.test.ts,project,240,codex-sol,"2026-12-06T10:48:05.854Z",local_mutation,fix/import-preflight-delivery-links
+  node --test test/identity-inventory.test.ts && node --test --test-name-pattern='candidate missing|PR import does not adopt|repair retains|ownership inventory enumerates' test/reference-import-identity.test.ts test/review-round3-identity.test.ts,project,600,codex-sol,"2026-12-06T11:09:11.622Z",local_mutation,fix/import-preflight-delivery-links
+  node --test --test-concurrency=2 test/import-fidelity.test.ts test/linked-import-regression.test.ts test/cited-issue-adoption.test.ts test/import-gate.test.ts test/round-seventeen.test.ts test/identity-inventory.test.ts test/review-round3-identity.test.ts,project,2400,codex-sol,"2026-12-06T13:30:56.897Z",local_mutation,fix/import-preflight-delivery-links
+  npm run lint && npm run typecheck,project,600,codex-sol,"2026-12-06T13:30:58.259Z",local_mutation,fix/import-preflight-delivery-links
+  "npm run changelog:check",project,600,codex-sol,"2026-12-06T13:30:59.471Z",local_mutation,fix/import-preflight-delivery-links
+  node --test test/handler-failures.test.ts,project,600,codex-sol,"2026-12-06T13:33:47.329Z",local_mutation,fix/import-preflight-delivery-links
+docs[3]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  docs/sync-workflow-caller.yml,project
+  README.md,project
+github_number: 351
+github_url: "https://github.com/unbraind/pm-github/issues/351"
+body: ""
