@@ -5,7 +5,7 @@
 # other than the status and wait metadata. The ordered table is independent
 # of the gh command and of the CLI wrappers around the provider message.
 pr_failure_class() {
-  awk -v exit_status="$2" '
+  awk -v exit_status="$2" -v transport="${3:-gh}" '
     function rule(result, field, pattern) {
       count++
       classes[count]=result; fields[count]=field; patterns[count]=pattern
@@ -23,6 +23,11 @@ pr_failure_class() {
         diagnostic_http=substr(status_line, 6, 3)
       } else if (match(status_line, / \(http [1-5][0-9][0-9]\)[[:space:]]*$/)) {
         diagnostic_http=substr(status_line, RSTART + 7, 3)
+      } else if (transport == "remote-head" &&
+        match(status_line, /(the requested url returned error:|rpc failed; http) [1-5][0-9][0-9]([^0-9]|$)/)) {
+        git_status=substr(status_line, RSTART, RLENGTH)
+        match(git_status, /[1-5][0-9][0-9]/)
+        diagnostic_http=substr(git_status, RSTART, RLENGTH)
       }
       if (match(normalized, /(^|[[:space:]:])graphql:[[:space:]]*/)) {
         normalized=substr(normalized, RSTART + RLENGTH)
@@ -40,6 +45,7 @@ pr_failure_class() {
       rule("exists", "message", "(^|\n)a pull request for branch .+ into branch .+ already exists:?[[:space:]]*($|\n)")
       rule("refused", "graph", "validation (failed|error)|no commits between|a pull request already exists|(head|base) sha can.t be blank")
       rule("transient", "exit", "^(124|137)$")
+      rule("transient", "git_message", "could not resolve (host|proxy)|failed to connect|recv failure|send failure|failure when receiving data")
       rule("transient", "message", "timed? out|timeout|deadline exceeded|connection (reset|refused|closed|aborted)|broken pipe|unexpected eof|(^|[[:space:]:])eof([[:space:]]|$)|error connecting to|no such host|temporary failure in name resolution|network is unreachable|tls handshake")
       rule("transient", "graph", "internal (server )?error|something went wrong|temporar(il)?y|service unavailable|bad gateway")
     }
@@ -58,6 +64,7 @@ pr_failure_class() {
     END {
       if (http == "") http=diagnostic_http
       value["http"]=http; value["exit"]=exit_status; value["message"]=message; value["graph"]=graph
+      value["git_message"]=(transport == "remote-head" ? message : "")
       value["rate_hint"]=(http == 429 || (http == 403 && (after != "" || remaining == "0")) ? "yes" : "")
       value["rate_text"]=(http == "" || http == 200 || http == 403 ? message : "")
       class="unknown"
@@ -160,7 +167,7 @@ pr_retry() (
       reason="Cannot verify the owned automation PR at the expected head"
     else
       status=$?
-      IFS='|' read -r class http after remaining reset < <(pr_failure_class "$trace" "$status") || {
+      IFS='|' read -r class http after remaining reset < <(pr_failure_class "$trace" "$status" "${pr_args[0]}") || {
         class=unknown
         http= after= remaining= reset=
       }

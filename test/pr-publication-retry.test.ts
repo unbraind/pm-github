@@ -219,7 +219,13 @@ check_sync_scope() { :; }
     exit 0
   fi
   if [[ "$first" == true || "$REPLAY_CASE" == post-push-read-exhausted ]]; then
-    printf 'fatal: Connection reset by peer\n' >&2
+    case "$REPLAY_CASE" in
+      post-push-read-dns) printf 'fatal: Could not resolve host: example.test\n' >&2 ;;
+      post-push-read-http) printf 'fatal: The requested URL returned error: 503\n' >&2 ;;
+      post-push-read-rpc) printf 'error: RPC failed; HTTP 502 curl 22\n' >&2 ;;
+      post-push-read-forbidden) printf 'fatal: The requested URL returned error: 403\n' >&2 ;;
+      *) printf 'fatal: Connection reset by peer\n' >&2 ;;
+    esac
     exit 128
   fi
 fi
@@ -513,7 +519,17 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.publishedHead, r.head);
   });
 
+  for (const [scenario, trace] of [
+    ["post-push-read-dns", "DNS"], ["post-push-read-http", "HTTP 503"], ["post-push-read-rpc", "RPC HTTP 502"],
+  ] as const) test(`PR retry follow-up: ${kind} retries a Git ${trace} branch-read failure`, async t => {
+    const r = await replay(t, kind, scenario);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.branchReads, "read\nread");
+    assert.deepEqual(r.calls, ["list", "create", "list", "dispatch"]);
+  });
+
   for (const [scenario, reads, diagnostic] of [
+    ["post-push-read-forbidden", 1, /HTTP 403\. GitHub CLI refused the operation/],
     ["post-push-read-exhausted", 4, /Cannot read the automation branch head/],
     ["post-push-read-mismatch", 1, /Automation branch head differs from the pushed head/],
   ] as const) test(`PR retry follow-up: ${kind} distinguishes ${scenario} from a successful read`, async t => {
