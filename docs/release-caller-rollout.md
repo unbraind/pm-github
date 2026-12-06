@@ -1,13 +1,17 @@
 # Pinned Daily Release rollout
 
-This package delegates release execution to pm-ops v2026.11.14 at
-`7687a35d7522482bd8361d60dbc2589e9afbc81c`. The package uses the matching
+This package delegates release execution to pm-ops v2026.12.05 at
+`022e2c20d502a2029cb27479b52726901c1ddee1`. The package uses the matching
 released pm-ops validator and explicitly permits empty changelog sections in
 generation, checking and release notes. Dependabot covers the SHA through its
 root github-actions ecosystem.
 
-Package-owned inputs: `{"reconcile-only":"${{ (github.event_name == 'schedule' && github.event.schedule == '41 * * * *') || inputs.retire-unpublished == true }}","retire-unpublished":"${{ github.event_name == 'workflow_dispatch' && inputs.retire-unpublished == true }}","release-enabled":"${{ github.ref == 'refs/heads/main' }}"}`. Existing daily schedules
-are retained, with canonical hourly reconciliation where scheduled releases exist.
+Daily preparation and hourly reconciliation keep their existing schedules.
+Manual retirement remains opt-in through `retire-unpublished`. Automated
+publication continuation supplies the optional string `publication-commit` on
+the release tag. The caller uses the documented main-or-`v`-tag ref check so
+the release approval expression is true in both phases. The reusable workflow
+checks the exact continuation receipt and owns retirement and publication.
 
 Cross-repository npm OIDC was proven by the merged pm-jira pilot in
 [run 43639146392](https://github.com/unbraind/pm-jira/actions/runs/43639146392),
