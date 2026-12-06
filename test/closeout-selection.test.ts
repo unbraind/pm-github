@@ -257,7 +257,7 @@ for (const [gap, pull_request, commits] of competingEvidence) test(`keeps origin
   assert.equal(report.closed, 1);
   assert.equal(item.status, "closed");
   assert.equal(JSON.parse(item.close_reason!).pr, 2);
-  assert.deepEqual(report.plan.toSorted((a, b) => a.pr - b.pr).map(row => [row.pr, row.code]), [[1, "duplicate_selection"], [2, "head_checks_passed"]]);
+  assert.deepEqual([...report.plan].sort((a, b) => a.pr - b.pr).map(row => [row.pr, row.code]), [[1, "duplicate_selection"], [2, "head_checks_passed"]]);
   assert.equal(report.checks.find(check => check.pr === 1)?.ok, gap === "pr-fetch" ? undefined : true);
   assert.equal(competingCommitReads, gap === "commits-recovered" ? 2 : gap === "pr-fetch" ? 0 : 1);
   const expected = [{ pr: 1, pull_request, commits }, { pr: 2, pull_request: "read", commits: "read" }];

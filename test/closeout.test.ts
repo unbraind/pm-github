@@ -638,14 +638,16 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
     const before = snapshot(root);
     const preview = await call(flags);
     assert.equal(preview.code, 0, preview.stderr);
-    const report = decode(preview.stdout) as ReturnType<typeof compactCloseoutReport>;
+    const report = decode(preview.stdout) as {
+      dry_run: boolean; plan: { action: string }[]; attribution: typeof candidateEvidence; skipped: Record<string, number>;
+    };
     assert.equal(report.dry_run, true);
     assert.deepEqual(report.attribution, candidateEvidence);
     assert.equal(report.plan.length, 2);
     assert.deepEqual(report.skipped, { explicit_skip: 4, duplicate_selection: 2 });
     const full = await call([...flags, "--full"]);
     assert.equal(full.code, 0, full.stderr);
-    const fullReport = decode(full.stdout) as Awaited<ReturnType<typeof runCloseout>>;
+    const fullReport = decode(full.stdout) as { plan: object[]; attribution: typeof candidateEvidence };
     assert.equal(fullReport.plan.length, 8);
     assert.deepEqual(fullReport.attribution, candidateEvidence);
     const json = await call([...flags, "--json"]);
