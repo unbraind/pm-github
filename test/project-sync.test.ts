@@ -451,6 +451,44 @@ test("project push attaches an issue without a Status field and rejects a missin
   assert.ok(items(root).find(i => i.id === id)?.tags?.includes(projectItemTag(REF, "attached")));
 });
 
+for (const initialStatus of [503, 429]) test(`project attachment preserves the initial HTTP ${initialStatus} outcome`, async t => {
+  const root = tracker(t);
+  const id = create(root, "Issue to attach");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const nodes: BoardNode[] = [];
+  let sends = 0;
+  await withMockGithub(board(nodes, (_req, res, body) => {
+    const { query } = JSON.parse(body) as GraphqlCall;
+    if (query.includes("issueOrPullRequest")) {
+      jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue" } } } });
+      return;
+    }
+    assert.match(query, /addProjectV2ItemById/);
+    const status = sends++ === 0 ? initialStatus : 429;
+    if (status === 503) nodes.push({ id: "attached", content: {
+      __typename: "Issue", number: 7, title: "Issue to attach", repository: { nameWithOwner: "acme/widgets" },
+    } });
+    jsonResponse(res, status, {}, { "Retry-After": "0" });
+  }, false), async () => {
+    const apply = () => sync(root, { apply: true, push: true });
+    const expected = initialStatus === 503 ? "unconfirmed" : "not_attempted";
+    await assert.rejects(apply(), error => {
+      assert.ok(error instanceof PmCliError);
+      const failures = error.context.details?.writeFailures as Array<{ outcome: string; confirmedEffects: boolean; message: string }>;
+      assert.deepEqual(failures.map(row => row.outcome), [expected]);
+      assert.equal(failures[0]!.confirmedEffects, false);
+      assert.match(failures[0]!.message, new RegExp(`HTTP ${initialStatus}`));
+      return true;
+    });
+    assert.equal(sends, 1, "an attachment must not retry without a fresh board read");
+    if (initialStatus === 503) {
+      const { result } = await apply();
+      assert.equal((result as { pushed: number }).pushed, 0);
+      assert.equal(sends, 1, "the fresh board inventory finds the association before another send");
+    }
+  });
+});
+
 test("empty project sync previews report nothing to push or pull", async t => {
   const root = tracker(t);
   await withMockGithub(board([]), async () => {
