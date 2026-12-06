@@ -19,9 +19,10 @@ const count = (name: string) => readFileSync(key("calls"), "utf8").split("\n").f
 const save = (state: unknown) => writeFileSync(key("pr"), JSON.stringify(state));
 
 /** Emit the actual gh debug status/header shape, without real credentials or traffic. */
-function fail(status: number, message: string, retryAfter?: number): never {
+function fail(status: number, message: string, retryAfter?: number, exhaustedQuotaReset?: number): never {
   process.stderr.write(`* Request at 2026-01-01\n> Authorization: synthetic-private-trace\n< HTTP/2.0 ${status} Error\n`);
   if (retryAfter !== undefined) process.stderr.write(`< Retry-After: ${retryAfter}\n`);
+  if (exhaustedQuotaReset !== undefined) process.stderr.write(`< x-ratelimit-remaining: 0\n< x-ratelimit-reset: ${exhaustedQuotaReset}\n`);
   process.stderr.write(`\n{"message":"synthetic-private-response timeout"}\n* Request took 5ms\n${message}\n`);
   process.exit(1);
 }
@@ -47,6 +48,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
   if (scenario === "early-exhaust" && early && attempt <= 4) fail(504, "GraphQL: timeout");
   if (scenario === "early-forbidden" && early) fail(403, "Forbidden");
   if ((scenario === "early-rate-wait" || scenario === "early-rate-expired" && attempt === 1) && early) fail(403, "Secondary rate limit", 120);
+  if (scenario === "early-quota-reset" && early && attempt === 1) fail(403, "API rate limit exceeded", 0, 1800000120);
   if (scenario === "wait-budget" && attempt === 1 && !early) fail(429, "Too Many Requests", 120);
   if (scenario === "rate-message" && attempt === 1 && !early) fail(403, "You have exceeded a secondary rate limit");
   if (scenario === "rate-header" && attempt === 1 && !early) fail(403, "Forbidden", 7);
@@ -95,6 +97,7 @@ if (group === "api" && action === "repos/acme/widgets/pulls") {
     if (scenario === "fallback-disarm-denied") fail(403, "GraphQL: Resource not accessible by integration", 120);
     if (scenario === "fallback-noop-disarm-transient") fail(503, "GraphQL: Service unavailable");
     if (scenario === "fallback-disarm-rate" || scenario === "fallback-disarm-expired") fail(503, "GraphQL: Service unavailable", 120);
+    if (scenario === "fallback-disarm-quota-reset") fail(403, "API rate limit exceeded", 0, 1800000120);
     if (scenario === "fallback-disarm-zero-wait") fail(503, "GraphQL: Service unavailable", 0);
     save({ ...state, armed: false, ...(scenario === "fallback-noop-head-advanced" ? { head: "f".repeat(40) } : {}) });
     process.stdout.write(JSON.stringify({ data: { disablePullRequestAutoMerge: { pullRequest: { id: "PR_fixture7", autoMergeRequest: null } } } }));

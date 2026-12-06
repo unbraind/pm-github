@@ -872,8 +872,9 @@ write did not. A failed row's `confirmedEffects` flag is independent of its
 `outcome`, so an unconfirmed Status write stays visible even after a confirmed
 creation. The receipt reports `board_item_added` only for confirmed creation, or
 `board_item_existing` when GitHub confirmed an association without confirming
-creation. If a remote write is unconfirmed, verify the board and build a fresh plan. A fresh
-push plan can recover a draft by its body marker without creating it again.
+creation. If a remote write is unconfirmed, verify the board and build a fresh plan.
+Projects mutations are not retried in place. A fresh push plan recognizes an
+existing issue attachment by issue identity or a draft by its body marker.
 The Status re-read is not atomic with the GitHub mutation. The recovery marker
 also does not serialize two applies that both start before either draft exists.
 
@@ -1344,7 +1345,8 @@ before pushing, and reuses the owned PR on retry. An unreadable pushed branch
 gets bounded transport retries, while a different head refuses publication
 immediately. A create response that says the PR already exists is reconciled
 against the owned PR after an ambiguous create. Closeout finalization respects
-the provider wait deadline and can retry when it has elapsed. The no-op
+the provider wait deadline, using the later of Retry-After and the reset time
+when GitHub reports an exhausted quota. The no-op
 fallback still tries to close its owned stale PR after a transient disarm
 failure and reports both outcomes.
 The workflows give rate-limit and authorization advice only when GitHub

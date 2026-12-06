@@ -695,6 +695,57 @@ for (const atomic of [true, false]) test(`live annotation relocation preflights 
   assert.equal(fs.existsSync(toon), false);
 });
 
+const annotationReadFailures = [["transient", true], ["transient", false], ["persistent", true], ["policy", true]] as const;
+for (const [failure, atomic] of annotationReadFailures) test(`annotation preflight handles a ${failure} read on a clean Markdown mirror (atomic=${atomic})`, async t => {
+  const { root, base, git } = initSyncRepo();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const pmRoot = path.join(root, ".agents/pm");
+  const repo = "acme/widgets";
+  const source = issue(44, "Current source", "Clean body");
+  const existing = { id: 8, body: "Existing annotation", user: { login: "octocat" }, created_at: source.created_at };
+  const incoming = { ...existing, id: 9, body: "New annotation" };
+  const options = { atomic: true, type: "Task", commentsMode: "annotations" };
+  const dependencies = { fetchIssues: async () => [source], resolveToken: () => undefined };
+  await runImport(repo, root, parseImportOptions(options), { ...dependencies, fetchIssueComments: async () => [existing] });
+  const id = deriveAtomicItemId(repo, 44, (await readSettings(pmRoot)).id_prefix, normalizeItemId);
+  const toon = path.join(pmRoot, "tasks", `${id}.toon`);
+  const markdown = path.join(pmRoot, "tasks", `${id}.md`);
+  const history = path.join(pmRoot, "history", `${id}.jsonl`);
+  await storeLegacyMarkdownTask(id, toon, markdown);
+  assert.equal(git(["add", ".agents/pm"]).status, 0);
+  assert.equal(git(["commit", "-m", "Clean legacy annotation mirror"]).status, 0);
+  const before = [fs.readFileSync(markdown, "utf8"), fs.readFileSync(history, "utf8")];
+  const readFile = fs.promises.readFile;
+  let failures = 0;
+  t.mock.method(fs.promises, "readFile", async (...args: Parameters<typeof readFile>) => {
+    // Fail only the annotation marker read, not the item inventory or relocation scan.
+    if (args[0] === markdown && (failures === 0 || failure === "persistent") && new Error().stack?.includes("readStoredComments")) {
+      failures++;
+      throw Object.assign(new Error("Fixture annotation read refused"), { code: failure === "policy" ? "workflow_policy_refused" : "EIO" });
+    }
+    return Reflect.apply(readFile, fs.promises, args);
+  });
+  const apply = () => runImport(repo, root, parseImportOptions({ ...options, atomic, gate: true }),
+    { ...dependencies, fetchIssueComments: async () => [existing, incoming] });
+  if (failure === "transient") {
+    const receipt = await apply();
+    assert.equal(failures, 1, "the transient read was exercised");
+    assert.equal(Reflect.get(receipt, "updated"), 0);
+    assert.equal(Reflect.get(receipt, "addedComments"), 1);
+    assert.equal(fs.existsSync(markdown), false);
+    assert.equal(fs.existsSync(toon), true);
+    const stored = await comments(id, {}, { pmRoot });
+    assert.deepEqual(stored.comments.map(entry => entry.text.match(/<!-- pm-github:comment:(\d+) -->$/)?.[1]).sort(), ["8", "9"]);
+    const events = fs.readFileSync(history, "utf8").slice(before[1]!.length).trim().split("\n");
+    assert.deepEqual(events.map(line => JSON.parse(line).op), ["comment_add"]);
+    return;
+  }
+  await assert.rejects(apply, { code: failure === "policy" ? "workflow_policy_refused" : "EIO" });
+  assert.equal(failures, failure === "persistent" ? 2 : 1);
+  assert.deepEqual([fs.readFileSync(markdown, "utf8"), fs.readFileSync(history, "utf8")], before);
+  assert.equal(fs.existsSync(toon), false);
+});
+
 test("gated preview discloses the effective type and comment projection across import modes", async () => {
   const { root, base } = initSyncRepo();
   const pmRoot = path.join(root, ".agents/pm");

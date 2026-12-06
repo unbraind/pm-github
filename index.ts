@@ -4571,7 +4571,13 @@ async function planPendingGithubAnnotations(pmRoot: string, entries: readonly Pr
   const pending = new Map<number, readonly GhComment[]>();
   for (const entry of entries) {
     if (!entry.syncAnnotations || !entry.comments.length) continue;
-    const stored = await readStoredComments(itemIds.get(entry.issueNumber)!, pmRoot).catch(error => {
+    const read = () => readStoredComments(itemIds.get(entry.issueNumber)!, pmRoot);
+    const stored = await read().catch(error => {
+      // Retry the observation once before authorizing any file move. Policy and
+      // integrity refusals, and errors without a known I/O code, are not retried.
+      if (classifyImportError(error, ["EAGAIN", "EBUSY", "EINTR", "EIO", "ESTALE"]) !== "recoverable-skip") throw error;
+      return read();
+    }).catch(error => {
       if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") {
         throwImportError(error, { diagnostic: `GitHub import could not read existing annotations for issue #${entry.issueNumber} during preflight.` });
       }
@@ -7612,7 +7618,7 @@ async function gqlAddDraft(
 }
 
 /**
- * Link an existing repo issue/PR to a board and return the association's item ID.
+ * Attach an issue/PR once. A fresh push plan checks the board before sending again.
  *
  * @param projectId - GraphQL node id of the board.
  * @param contentId - GraphQL node id of the issue/PR to attach.
@@ -7621,8 +7627,8 @@ async function gqlAddDraft(
  */
 async function gqlAddIssue(projectId: string, contentId: string, token: string | undefined): Promise<string> {
   const q = `mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{projectId:$p,contentId:$c}){ item{ id } } }`;
-  const d = await githubGraphQL<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId });
-  const id = d.addProjectV2ItemById?.item?.id;
+  const { data } = await githubGraphQLResponse<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId }, 0);
+  const id = data!.addProjectV2ItemById?.item?.id;
   if (!id) throw new CommandError("addProjectV2ItemById returned no item id.");
   return id;
 }
