@@ -39,8 +39,11 @@ function supportsTrackerOnly() {
     const difference = parts.map((part, index) => part - minimum[index]).find(part => part !== 0n) ?? 0n;
     if (difference < 0n) return false;
 
+    // npm launcher code may influence the verdict, not the attesting step's outputs.
+    const env = { ...process.env };
+    for (const key of ["GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"]) delete env[key];
     const help = execFileSync(launcher, ["--help"], {
-      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
       timeout: 10000, maxBuffer: 65536, killSignal: "SIGKILL",
     });
     return /^[ \t]+--check-pending(?:[ \t]|$)/m.test(help);
@@ -50,5 +53,19 @@ function supportsTrackerOnly() {
   }
 }
 
-// Only this fixed-format verdict is sourced by the workflow.
-console.log("legacy_changelog=" + !supportsTrackerOnly());
+// The workflow exports this verifier from its pinned asset, not from runner state.
+const scopeVerifier = String.raw`read_verified_scope() {
+  local expected="$1" file="$2" payload='' digest=''
+  if [[ "$expected" =~ ^[a-f0-9]{64}$ && -f "$file" && ! -L "$file" ]] &&
+    ! IFS= read -r -d '' payload < "$file" &&
+    digest="$(printf '%s' "$payload" | command -p sha256sum)" &&
+    [[ "$digest" == "$expected "* ]]; then
+    printf '%s' "$payload"
+  else
+    printf '::error title=PR_SCOPE_INTEGRITY::The generated scope helper did not match its trusted digest. Refusing to load it.\n' >&2
+    return 1
+  fi
+}`;
+
+if (process.argv[2] === "--print-scope-verifier") console.log(scopeVerifier);
+else console.log("legacy_changelog=" + !supportsTrackerOnly());

@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { parse } from "yaml";
+import { scopeFixtureEnvironment, scopeFixtureVerifier } from "./helpers/workflow-changelog-probe.ts";
 import { bash, command, repoRoot, shell, sync, workflow } from "./helpers/closeout-workflow.ts";
 
 const helper = join(repoRoot, ".github/scripts/pr-publication.sh");
@@ -15,11 +17,57 @@ const sourceFor = { sync, closeout: workflow } as const;
 
 const inlineCleanup = /# BEGIN inline PR cleanup[\s\S]*?# END inline PR cleanup\./;
 
+test("PR scope structure: every executable runner-temp scope use binds the trusted digest and verifier", () => {
+  const producer = "Resolve sync commit scope";
+  const probe = join(repoRoot, ".github/scripts/changelog-capability.mjs");
+  const probeDigest = createHash("sha256").update(readFileSync(probe)).digest("hex");
+  const verify = 'verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1';
+  const verifier = scopeFixtureVerifier();
+  const verifierDigest = createHash("sha256").update(verifier + "\n").digest("hex");
+  for (const [kind, definition] of Object.entries(sourceFor)) {
+    const { jobs } = parse(definition) as { jobs: Record<string, { steps?: Array<{ name?: string; id?: string;
+      run?: string; env?: Record<string, string> }> }> };
+    let loads = 0;
+    for (const { steps = [] } of Object.values(jobs)) for (const step of steps) {
+      const lines = (step.run ?? "").split("\n").map(line => line.trim());
+      for (const [index, line] of lines.entries()) {
+        // A shared file may be data, never a source or executable in a run step.
+        assert.doesNotMatch(line, /^(?:exec |builtin |command )?(?:source|\.|bash|sh|node|python3?)\s+["']?\$\{?RUNNER_TEMP/, step.name);
+        if (!/^(?:(?:builtin|command)\s+)?(?:source\s|\.\s+["'/$])/.test(line)) continue;
+        if (line === 'source /dev/stdin <<< "${publication_library}"') continue; // Independently pinned below.
+        if (line === 'source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"') {
+          assert.deepEqual(lines.slice(index - 3, index), [
+            "verifier_digest=\"$(printf '%s\\n' \"${PM_GITHUB_SCOPE_VERIFIER:-}\" | command -p sha256sum)\"",
+            `[[ "\${verifier_digest%% *}" == "${verifierDigest}" ]] ||`,
+            '{ echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }',
+          ], step.name);
+          assert.equal(lines[index + 1], verify, step.name);
+          continue;
+        }
+        assert.equal(line, 'source /dev/stdin <<< "${verified_scope}"', step.name);
+        assert.equal(lines[index - 1], verify, step.name);
+        assert.equal(lines[index - 2], 'source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"', step.name);
+        if (step.name === producer) {
+          assert.equal(step.id, "sync_scope");
+          assert.ok(lines.some(line => line.includes(probeDigest)), "bind the verifier asset to its current content");
+          assert.ok(lines.some(line => line.startsWith("printf 'sha256=%s")));
+          assert.ok(lines.some(line => line.startsWith("printf 'verifier<<SCOPE_VERIFIER")));
+        } else {
+          assert.equal(step.env?.PM_GITHUB_SCOPE_SHA256, "${{ steps.sync_scope.outputs.sha256 }}", step.name);
+          assert.equal(step.env?.PM_GITHUB_SCOPE_VERIFIER, "${{ steps.sync_scope.outputs.verifier }}", step.name);
+        }
+        loads++;
+      }
+    }
+    assert.ok(loads >= 10, `${kind} must exercise the scope loader in both processing and publication steps`);
+  }
+});
+
 test("PR retry structural: every publication and closeout revocation uses the pinned shared wrapper", () => {
   for (const [kind, definition] of Object.entries(sourceFor)) {
     const steps = kind === "sync" ? [publication(kind)] : [publication(kind), disarm, cleanup];
     const helperSources = definition.split("\n").filter(line =>
-      /^\s*source\s/.test(line) && /publication[_-]library|pr-publication|\/dev\/stdin/.test(line));
+      /^\s*source\s/.test(line) && /publication[_-]library|pr-publication/.test(line));
     const sharedAliases = definition.split("\n").filter(line => line.trim() === "run: *closeout_disarm");
     assert.deepEqual(helperSources.map(line => line.trim()), steps.slice(sharedAliases.length).map(() => 'source /dev/stdin <<< "${publication_library}"'));
     for (const name of steps) {
@@ -202,7 +250,7 @@ check_sync_scope() { :; }
   writeFileSync(join(directory, "pm-github-sync-pr.md"), "Fixture closeout body\n");
   const downloadedFixture = join(directory, "served-publication-helper");
   writeFileSync(downloadedFixture, readFileSync(helper));
-  const loaderEnv = { ...env, HELPER_PATH: downloadedFixture };
+  const loaderEnv = { ...env, ...scopeFixtureEnvironment(directory), HELPER_PATH: downloadedFixture };
   writeFileSync(join(directory, "pm-github-pr-publication.sh"), "# Untrusted stale cache from another step\n");
   for (const [name, script] of Object.entries({
     gh: 'exec "$FIXTURE_NODE" "$FIXTURE_GH" "$@"',
@@ -220,6 +268,10 @@ check_sync_scope() { :; }
   writeFileSync(env.GITHUB_ENV, "");
   if (scenario === "tampered-download" || scenario.endsWith("-tampered")) {
     const earlierStep = await bash('printf "# Modified between steps\\n" >> "$HELPER_PATH"', root, loaderEnv);
+    assert.equal(earlierStep.code, 0, earlierStep.out);
+  }
+  if (scenario === "scope-modified") {
+    const earlierStep = await bash('printf "# Changed between steps\\n" >> "$RUNNER_TEMP/pm-github-sync-scope.sh"', root, loaderEnv);
     assert.equal(earlierStep.code, 0, earlierStep.out);
   }
   const steps = revocation ? [scenario.startsWith("fallback-final-") ? cleanup : disarm] : [publication(kind), "Dispatch caller CI and report parked runs", "Confirm caller CI registration and summarize handoff"];
@@ -245,8 +297,8 @@ fi
   assert.equal(git("ls-remote", "origin", "refs/heads/trunk").split("\t")[0], baseline);
   assert.doesNotMatch(result.out, /synthetic-private/);
   return { ...result, finalizerCode, finalizerCalls, baseline, publishedHead, head: git("rev-parse", "HEAD"), calls: read("calls").split("\n"),
-    sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"),
-    otherDisarmed: existsSync(join(directory, "disarmed-other")), pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; comments: unknown[] } : undefined };
+    sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"), summary: read("summary"),
+    otherDisarmed: existsSync(join(directory, "disarmed-other")), pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; head?: string; comments: unknown[] } : undefined };
 }
 
 const successes = [
@@ -423,7 +475,7 @@ for (const kind of ["sync", "closeout"] as const) {
       const r = await replay(t, kind, scenario);
       assert.equal(r.code, 1, r.out);
       assert.match(r.out, /Inline cleanup closed stale owned PR #7/);
-      assert.deepEqual(r.calls, ["list", "inline-disarm", "inline-close"]);
+      assert.deepEqual(r.calls, ["list", "inline-disarm", "inline-read", "inline-close"]);
       assert.equal(r.pr?.armed, false);
       assert.equal(r.pr.open, false);
       assert.equal(r.handoff, "");
@@ -463,6 +515,28 @@ test("PR retry replay: a transient 503 with Retry-After zero leaves finalizer re
   assert.deepEqual(r.finalizerCalls, ["early", "merge"]);
   assert.equal(r.pr?.armed, false);
 });
+
+for (const kind of ["sync", "closeout"] as const) {
+  test(`PR retry replay: ${kind} refuses a scope helper changed between steps`, async t => {
+    const r = await replay(t, kind, "scope-modified");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /::error title=PR_SCOPE_INTEGRITY::/);
+    assert.deepEqual(r.calls.filter(Boolean), []);
+    assert.equal(r.handoff, "");
+    assert.equal(r.publishedHead, "");
+  });
+
+  test(`PR retry replay: ${kind} fallback refuses an advanced head immediately before close`, async t => {
+    const r = await replay(t, kind, "fallback-noop-head-advanced");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /::error title=PR_CLEANUP_HEAD_CHANGED::/);
+    assert.match(r.summary, /PR_CLEANUP_HEAD_CHANGED.*#7/);
+    assert.deepEqual(r.calls, ["list", "inline-disarm", "inline-read"]);
+    assert.equal(r.pr?.head, "f".repeat(40));
+    assert.equal(r.pr.open, true);
+    assert.equal(r.handoff, "");
+  });
+}
 
 test("PR retry replay: stale PR fallback refuses a head outside the publication lease", async t => {
   const r = await replay(t, "sync", "fallback-noop-wrong-head");
