@@ -122,12 +122,15 @@ jobs:
           else
             # A finalizer can recover an early transient failure, but never
             # bypass a pending provider wait or repeat a refused inventory.
-            [[ "${CLOSEOUT_DISARM_NO_RETRY:-false}" != true ]] || exit 0
+            if [[ -n "${CLOSEOUT_DISARM_WAIT_UNTIL:-}" ]]; then
+              [[ "$CLOSEOUT_DISARM_WAIT_UNTIL" =~ ^[0-9]{1,12}$ ]] || exit 0
+              (( $(date +%s) >= 10#$CLOSEOUT_DISARM_WAIT_UNTIL )) || exit 0
+            fi
             [[ "${CLOSEOUT_DISARM_LOOKUP_REFUSED:-false}" != true ]] || exit 0
           fi
           # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
           cleanup_pr_api() (
-            local result trace status
+            local result trace status retry_at
             trace="$(mktemp)" || return 1
             trap 'rm -f -- "$trace"' EXIT
             if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
@@ -135,19 +138,32 @@ jobs:
               return 0
             fi
             # A provider wait stops the whole cleanup, not just this PR.
-            status="$(awk '
-              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; next }
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
               !/^< [[:alnum:]-]+:/ { headers=0 }
-              headers && ((tolower($2) == "retry-after:" && $3 !~ /^0+$/) || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
               /^(gh:|GraphQL:)/ {
                 msg=tolower($0)
                 if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
                 if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
               }
-              END { print denied ? 2 : wait ? 3 : (code >= 400 && code < 500 && code != 408 ? 2 : 1) }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                } else if (remaining == 0 && remaining != "") {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=(reset > now ? reset : now+1)
+                } else deadline=now+60
+                printf "3|%.0f\n", deadline
+              }
             ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
             if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
-              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
             fi
             return "$status"
           )
@@ -204,11 +220,25 @@ jobs:
                     printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
                   fi
                   failed=1
-                  continue
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
                 fi
-                printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
               fi
               if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
+                  ! jq -e --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" \
+                    --arg id "$id" --arg head "$head" --argjson number "$number" '
+                    .number == $number and .node_id == $id and .state == "open" and
+                    .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head and
+                    .base.repo.full_name == $repo and .base.ref == $base
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_HEAD_CHANGED::Inline cleanup refused closure of PR #%s because its inventoried open head could not be verified.\n' "$number" >&2
+                  printf -- '- `PR_CLEANUP_HEAD_CHANGED`: Left PR #%s open because its inventoried head could not be verified.\n' "$number" >> "$GITHUB_STEP_SUMMARY"
+                  return 1
+                fi
                 if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
                     closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
                   }')" || ! jq -e --arg id "$id" '
@@ -232,7 +262,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
-          [[ "${publication_digest%% *}" == "0b49f330e4f347f7d27356a6a9bc1655209ab7aa8eb30e1ba2b9ccba58a2550c" ]] ||
+          [[ "${publication_digest%% *}" == "e376cc138a55c21d6b07854000e2266309268726a6f3299f6044212d9a47a57c" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           disarm_closeout_prs || exit 1
@@ -495,6 +525,7 @@ jobs:
       # extensions, locks, checkpoints and extension setup files), declared
       # artifacts and, for legacy callers, CHANGELOG.md.
       - name: Resolve sync commit scope
+        id: sync_scope
         env:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         shell: bash
@@ -505,12 +536,16 @@ jobs:
           printf 'PM_SYNC_TRACKER=%s\n' "${PM_SYNC_TRACKER}" >> "${GITHUB_ENV}"
           # Load the shared probe from the reusable workflow commit.
           [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the changelog probe commit."; exit 1; }
-          changelog_probe="${RUNNER_TEMP}/pm-github-changelog-capability.mjs"
-          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
-            --output "${changelog_probe}" \
-            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs"
-          node "${changelog_probe}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-          cat >> "${RUNNER_TEMP}/pm-github-sync-scope.sh" <<'SCOPE'
+          changelog_probe="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs")"
+          probe_digest="$(printf '%s\n' "${changelog_probe}" | command -p sha256sum)"
+          [[ "${probe_digest%% *}" == "d3be84670ebbb65ab6c7521ab58b75b9373e78d651129dc4fd92d19dea82ff4b" ]] ||
+            { echo "::error::The changelog probe did not match its pinned digest."; exit 1; }
+          changelog_policy="$(node --input-type=module - <<< "${changelog_probe}")"
+          [[ "${changelog_policy}" == legacy_changelog=true || "${changelog_policy}" == legacy_changelog=false ]] ||
+            { echo "::error::Invalid changelog capability verdict."; exit 1; }
+          PM_GITHUB_SCOPE_VERIFIER="$(node --input-type=module - --print-scope-verifier <<< "${changelog_probe}")"
+          scope_body=$(command -p cat <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
             local publication="${4:-No branch was published.}" safe_fallback="${5:-}"
@@ -887,16 +922,39 @@ jobs:
             pm github gate --diff "${RUNNER_TEMP}/pm-github-sync.patch" --json
           }
           SCOPE
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          )
+          scope_contents="${changelog_policy}"$'\n'"${scope_body}"
+          printf '%s\n' "${scope_contents}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          # Bind the in-memory bytes, never a second read of mutable runner state.
+          scope_digest="$(printf '%s\n' "${scope_contents}" | command -p sha256sum)"
+          PM_GITHUB_SCOPE_SHA256="${scope_digest%% *}"
+          {
+            printf 'sha256=%s\n' "${PM_GITHUB_SCOPE_SHA256}"
+            printf 'verifier<<SCOPE_VERIFIER\n%s\nSCOPE_VERIFIER\n' "${PM_GITHUB_SCOPE_VERIFIER}"
+          } >> "${GITHUB_OUTPUT}"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_generated_paths_clean
 
       # Restore only these two files inside the bounded setup windows.
       # Refuse existing edits (including ignored files) before claiming ownership.
       - name: Require clean setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
 
       - name: Install pinned pm-github extension
@@ -925,13 +983,21 @@ jobs:
       # Runtime setup must be absent from every publication/privacy scan.
       # Save it outside the checkout only for the bounded strict-health step.
       - name: Isolate workflow setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p -- "${RUNNER_TEMP}/pm-github-setup"
           cp -p -- .gitattributes "${RUNNER_TEMP}/pm-github-setup/attributes"
           cp -p -- "${PM_SYNC_TRACKER}/extensions/.managed-extensions.json" "${RUNNER_TEMP}/pm-github-setup/registry"
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           restore_workflow_setup_artifacts
 
       - name: Verify gate is available
@@ -939,11 +1005,18 @@ jobs:
 
       - name: Close delivered tracker items
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           # Full history catches up after missed schedules; the command skips terminal items.
           # Keep the report private until the proposed change has passed the privacy gate.
           required_args=()
@@ -1014,11 +1087,18 @@ jobs:
 
       - name: Prepare bounded closeout publication
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow" "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
           check_sync_scope
           stage_sync_paths "${tracker_scope[@]}"
@@ -1187,17 +1267,33 @@ jobs:
 
       # The npm script and its lifecycle hooks can read and log the index.
       - name: Gate prepared closeout changes
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
 
       - name: Run caller post-closeout script
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           have_candidate=true
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
           run_caller_post_script "${POST_CLOSEOUT_SCRIPT:-}" "${have_candidate}"
@@ -1205,17 +1301,33 @@ jobs:
       # Check every changed path immediately after the caller script. Extension
       # setup files stay outside the patch and are restored before publication.
       - name: Gate proposed commit
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
 
       - name: Verify prepared closeout tracker
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           snapshot="${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
           if [[ -f "${snapshot}" ]]; then
             IFS= read -r prepared_tree < "${snapshot}"
@@ -1228,10 +1340,18 @@ jobs:
       # The caller check can log a diff. Run it after the privacy scan and only
       # when publication is needed, so no-op runs can clean up stale review PRs.
       - name: Check caller changelog policy
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           before="$(changelog_policy_hash)"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
             printf '%s\n' "${before}" > "${RUNNER_TEMP}/pm-github-changelog-policy.hash"
@@ -1251,10 +1371,18 @@ jobs:
       # No caller code runs while runtime setup is temporarily active for health.
       # Check the baseline first and restore even on failure, before any later gate.
       - name: Verify strict pm health
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
           trap restore_workflow_setup_artifacts EXIT
           cp -p -- "${RUNNER_TEMP}/pm-github-setup/attributes" .gitattributes
@@ -1303,18 +1431,25 @@ jobs:
 
       - name: Commit gated closeout changes and open review PR
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           CALLING_REPOSITORY: ${{ github.repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           verify_changelog_policy
           gate_sync_change
           # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
           cleanup_pr_api() (
-            local result trace status
+            local result trace status retry_at
             trace="$(mktemp)" || return 1
             trap 'rm -f -- "$trace"' EXIT
             if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
@@ -1322,19 +1457,32 @@ jobs:
               return 0
             fi
             # A provider wait stops the whole cleanup, not just this PR.
-            status="$(awk '
-              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; next }
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
               !/^< [[:alnum:]-]+:/ { headers=0 }
-              headers && ((tolower($2) == "retry-after:" && $3 !~ /^0+$/) || (tolower($2) == "x-ratelimit-remaining:" && $3 == 0)) { wait=1 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
               /^(gh:|GraphQL:)/ {
                 msg=tolower($0)
                 if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
                 if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
               }
-              END { print denied ? 2 : wait ? 3 : (code >= 400 && code < 500 && code != 408 ? 2 : 1) }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                } else if (remaining == 0 && remaining != "") {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=(reset > now ? reset : now+1)
+                } else deadline=now+60
+                printf "3|%.0f\n", deadline
+              }
             ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
             if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
-              printf 'CLOSEOUT_DISARM_NO_RETRY=true\n' >> "$GITHUB_ENV"
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
             fi
             return "$status"
           )
@@ -1391,11 +1539,25 @@ jobs:
                     printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
                   fi
                   failed=1
-                  continue
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
                 fi
-                printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
               fi
               if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
+                  ! jq -e --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" \
+                    --arg id "$id" --arg head "$head" --argjson number "$number" '
+                    .number == $number and .node_id == $id and .state == "open" and
+                    .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head and
+                    .base.repo.full_name == $repo and .base.ref == $base
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_HEAD_CHANGED::Inline cleanup refused closure of PR #%s because its inventoried open head could not be verified.\n' "$number" >&2
+                  printf -- '- `PR_CLEANUP_HEAD_CHANGED`: Left PR #%s open because its inventoried head could not be verified.\n' "$number" >> "$GITHUB_STEP_SUMMARY"
+                  return 1
+                fi
                 if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
                     closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
                   }')" || ! jq -e --arg id "$id" '
@@ -1423,7 +1585,7 @@ jobs:
             "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
             { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
           publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
-          [[ "${publication_digest%% *}" == "0b49f330e4f347f7d27356a6a9bc1655209ab7aa8eb30e1ba2b9ccba58a2550c" ]] ||
+          [[ "${publication_digest%% *}" == "e376cc138a55c21d6b07854000e2266309268726a6f3299f6044212d9a47a57c" ]] ||
             { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
           source /dev/stdin <<< "${publication_library}"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then

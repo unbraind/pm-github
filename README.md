@@ -1336,8 +1336,15 @@ the result and verifies the generator's tracker inputs before running the
 caller policy.
 
 The workflow privacy-scans the plan and final body, verifies the final size
-before pushing, and reuses the owned PR on retry. It gives rate-limit and
-authorization advice only when the GitHub response identifies that cause. The
+before pushing, and reuses the owned PR on retry. An unreadable pushed branch
+gets bounded transport retries, while a different head refuses publication
+immediately. A create response that says the PR already exists is reconciled
+against the owned PR after an ambiguous create. Closeout finalization respects
+the provider wait deadline and can retry when it has elapsed. The no-op
+fallback still tries to close its owned stale PR after a transient disarm
+failure and reports both outcomes.
+The workflows give rate-limit and authorization advice only when GitHub
+identifies that cause. The
 `post-closeout-script` input uses the same automatic policy as
 `post-import-script`. With pm-changelog 2026.12.4 or later, closeout normally
 publishes the tracker and any declared artifacts. Older callers can also
@@ -1466,6 +1473,12 @@ The reusable workflow's first step resolves the caller's default branch using th
 Fleet repos sync their issues into pm through ONE audited implementation: the reusable `workflow_call` workflow at [`.github/workflows/pm-github-sync.yml`](.github/workflows/pm-github-sync.yml). Its safety order is validate → dry-run plan → **gated import** → verify the repeat import is a no-op → caller post-import script → **full changed-path scope check and privacy gate** → caller changelog check for tracker changes → strict health → repeat scope check and scan immediately before commit/push/review PR → caller CI dispatch. Actions are pinned by commit SHA. The sync job requests `contents: write`, `pull-requests: write`, `issues: read`, and `actions: write` for dispatch. The separate failure-issue job inherits the caller grant and needs `issues: write` to create or update one tracking issue and close it after recovery. An owned alert is authored by GitHub Actions (`github-actions[bot]`) and carries the hidden body marker `<!-- pm-github-sync-status -->`. The job also recognizes legacy bot alerts by exact title and adds the marker on the next failure. It leaves same-title issues from other authors untouched and reports them in the job summary. The visible body contains the failing step, current-attempt run URL and rule names. Older read-only callers keep syncing but cannot write alerts; updating a workflow pin cannot elevate their permissions. See [daily sync recovery](docs/daily-sync-recovery.md) for source triage, no-op guarantees and rollout requirements.
 
 After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Legacy changelog changes are published only alongside tracker changes.
+
+Both reusable workflows verify the generated scope helper against its generation-step
+digest before sourcing it. Missing or changed bytes stop the step before publication.
+If the publication helper cannot load, fallback cleanup re-reads the inventoried PR
+immediately before closing it. An advanced or unverifiable head stays open and the step
+summary reports `PR_CLEANUP_HEAD_CHANGED`.
 
 The workflow passes the preview's source snapshot to both the apply and the
 repeat import. Source drift stops the run before publication. The repeat must
