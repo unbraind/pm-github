@@ -153,7 +153,7 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const branch = kind === "sync" ? "automation/pm-github-sync" : "pm-github/closeout";
   const noOp = scenario.startsWith("fallback-noop-") || ["no-op-504", "close-comment-applied", "close-wrapped-applied", "close-retargeted"].includes(scenario);
-  const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait",
+  const revocation = /^fallback-(early|final|disarm)-/.test(scenario) || ["early-504", "early-forbidden", "early-exhaust", "early-paginated", "early-transport", "early-rate-wait", "early-rate-expired",
     "disarm-applied", "disarm-retargeted", "disarm-multiple", "disarm-multiple-rate", "load-failure"].includes(scenario);
   const existing = noOp || revocation || scenario.startsWith("edit");
   const env = { ...process.env, RUNNER_TEMP: directory, PATH: directory + ":" + process.env.PATH,
@@ -202,14 +202,32 @@ check_sync_scope() { :; }
   writeFileSync(join(directory, "pm-github-sync-pr.md"), "Fixture closeout body\n");
   const downloadedFixture = join(directory, "served-publication-helper");
   writeFileSync(downloadedFixture, readFileSync(helper));
+  Object.assign(env, { REPLAY_REAL_GIT: command(root, "sh", ["-c", "command -v git"], env),
+    REPLAY_REAL_DATE: command(root, "sh", ["-c", "command -v date"], env) });
   const loaderEnv = { ...env, HELPER_PATH: downloadedFixture };
+  writeFileSync(join(directory, "clock"), "1800000000\n");
   writeFileSync(join(directory, "pm-github-pr-publication.sh"), "# Untrusted stale cache from another step\n");
   for (const [name, script] of Object.entries({
     gh: 'exec "$FIXTURE_NODE" "$FIXTURE_GH" "$@"',
+    date: 'if [[ "$*" == "+%s" ]]; then cat "$RUNNER_TEMP/clock"; else exec "$REPLAY_REAL_DATE" "$@"; fi',
+    git: `if [[ "$REPLAY_CASE" == post-push-read-* && "$1" == ls-remote && ( "$2" == --refs || "$2" == --exit-code ) && "\${!#}" == "refs/heads/$SYNC_BRANCH" ]]; then
+  first=false
+  [[ -f "$RUNNER_TEMP/branch-reads" ]] || first=true
+  printf 'read\n' >> "$RUNNER_TEMP/branch-reads"
+  if [[ "$REPLAY_CASE" == post-push-read-mismatch ]]; then
+    printf '%040d\t%s\n' 0 "\${!#}"
+    exit 0
+  fi
+  if [[ "$first" == true || "$REPLAY_CASE" == post-push-read-exhausted ]]; then
+    printf 'fatal: Connection reset by peer\n' >&2
+    exit 128
+  fi
+fi
+exec "$REPLAY_REAL_GIT" "$@"`,
     sleep: 'printf "%s\\n" "$1" >> "$RUNNER_TEMP/sleeps"',
     curl: '[[ "${!#}" == "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh" ]] || exit 99\n'
-      + 'if [[ ( "$REPLAY_CASE" == load-failure || "$REPLAY_CASE" == fallback-disarm-zero-wait ) && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
-      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered && "$REPLAY_CASE" != fallback-disarm-zero-wait ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ ( "$REPLAY_CASE" == load-failure || "$REPLAY_CASE" == fallback-disarm-zero-wait || "$REPLAY_CASE" == fallback-disarm-expired ) && ! -f "$RUNNER_TEMP/download" ]]; then touch "$RUNNER_TEMP/download"; exit 22; fi\n'
+      + 'if [[ "$REPLAY_CASE" == fallback-* && "$REPLAY_CASE" != *-tampered && "$REPLAY_CASE" != fallback-disarm-zero-wait && "$REPLAY_CASE" != fallback-disarm-expired ]]; then printf "fail\\n" >> "$RUNNER_TEMP/download"; exit 22; fi\n'
       + 'printf "load\\n" >> "$RUNNER_TEMP/download"\n'
       + 'cat -- "$HELPER_PATH"',
   })) {
@@ -235,7 +253,9 @@ fi
   const earlyCalls = read("calls").split("\n").filter(Boolean);
   let finalizerCode: number | null | undefined;
   if ((kind === "closeout" && scenario === "create-wait-budget-applied") || ["early-forbidden", "early-exhaust", "early-rate-wait", "early-transport",
-      "disarm-multiple", "disarm-multiple-rate", "load-failure", "fallback-disarm-rate", "fallback-disarm-zero-wait"].includes(scenario)) {
+      "disarm-multiple", "disarm-multiple-rate", "load-failure", "fallback-disarm-rate", "fallback-disarm-zero-wait",
+      "early-rate-expired", "fallback-disarm-expired"].includes(scenario)) {
+    if (scenario.endsWith("-expired")) writeFileSync(join(directory, "clock"), "1800000121\n");
     const finalizer = await bash('set -a\nsource "$GITHUB_ENV"\nset +a\n' + shell(cleanup, definition), root, loaderEnv);
     finalizerCode = finalizer.code;
     assert.equal(finalizer.code, 0, finalizer.out);
@@ -245,7 +265,7 @@ fi
   assert.equal(git("ls-remote", "origin", "refs/heads/trunk").split("\t")[0], baseline);
   assert.doesNotMatch(result.out, /synthetic-private/);
   return { ...result, finalizerCode, finalizerCalls, baseline, publishedHead, head: git("rev-parse", "HEAD"), calls: read("calls").split("\n"),
-    sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"),
+    sleeps: read("sleeps"), downloads: read("download"), handoff: read("outputs"), receipt: read("job-env"), branchReads: read("branch-reads"),
     otherDisarmed: existsSync(join(directory, "disarmed-other")), pr: read("pr") ? JSON.parse(read("pr")) as { armed: boolean; open: boolean; comments: unknown[] } : undefined };
 }
 
@@ -259,6 +279,7 @@ const successes = [
   ["create-applied", "list,create,list,list,dispatch"],
   ["create-wrapped-applied", "list,create,list,list,dispatch"],
   ["create-duplicate", "list,create,list,create,list,list,dispatch"],
+  ["create-duplicate-cli", "list,create,list,create,list,list,dispatch"],
   ["create-last-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
   ["create-last-wait-applied", "list,create,list,create,list,create,list,create,list,list,dispatch"],
   ["create-502", "list,create,list,create,list,dispatch"],
@@ -292,7 +313,7 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.publishedHead, r.head);
     assert.equal(r.pr?.open, true);
     assert.equal(r.handoff, "");
-    assert.equal(r.receipt.includes("CLOSEOUT_DISARM_NO_RETRY=true"), kind === "closeout");
+    assert.equal(r.receipt.includes("CLOSEOUT_DISARM_WAIT_UNTIL=1800000120"), kind === "closeout");
   });
   for (const [scenario, calls, error] of [
     ["exhaust", ["list", "list", "list", "list"], /Initial owned PR lookup failed after 4 attempt\(s\).*retry budget exhausted.*HTTP 504/],
@@ -325,7 +346,7 @@ for (const kind of ["sync", "closeout"] as const) {
     assert.equal(r.sleeps, ({ exhaust: "1\n2\n4", "wrong-final": "1\n2\n4", "edit-drift": "1\n1\n2\n4",
       "create-conflicting": "1", "create-duplicate-different": "1", "create-duplicate-wait": "1" } as Record<string, string>)[scenario] ?? "");
     const cleanupWait = kind === "closeout" && (scenario === "wait-budget" || scenario === "create-duplicate-wait");
-    assert.equal(r.receipt, cleanupWait ? "CLOSEOUT_DISARM_NO_RETRY=true" : "");
+    assert.equal(r.receipt, cleanupWait ? "CLOSEOUT_DISARM_WAIT_UNTIL=1800000120" : "");
     assert.equal(r.handoff, "");
   });
   for (const scenario of ["no-op-504", "close-comment-applied", "close-wrapped-applied"]) test(`PR retry replay: ${kind} ${scenario} closes once without dispatch`, async t => {
@@ -377,7 +398,7 @@ test("PR retry replay: a refused closeout PR does not block or repeat revocation
   assert.match(r.out, /Disarm closeout PR failed after 1 attempt\(s\).*HTTP 403/);
   assert.deepEqual(r.calls, ["early", "merge", "merge-other", "early"]);
   assert.match(r.receipt, /CLOSEOUT_DISARM_REFUSED_PRS=7/);
-  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_NO_RETRY/);
+  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_WAIT_UNTIL/);
   assert.equal(r.pr?.armed, true);
   assert.equal(r.otherDisarmed, true);
 });
@@ -388,7 +409,7 @@ for (const scenario of ["early-rate-wait", "disarm-multiple-rate"]) test(
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /(?:Closeout open PR lookup|Disarm closeout PR) failed after 1 attempt\(s\).*rate-limited/);
     assert.deepEqual(r.calls, scenario === "early-rate-wait" ? ["early"] : ["early", "merge"]);
-    assert.match(r.receipt, /CLOSEOUT_DISARM_NO_RETRY=true/);
+    assert.match(r.receipt, /CLOSEOUT_DISARM_WAIT_UNTIL=1800000120/);
     assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_REFUSED_PRS/);
     assert.equal(r.otherDisarmed, false);
     assert.equal(r.sleeps, "");
@@ -446,7 +467,7 @@ test("PR retry replay: fallback provider wait stops the next PR and the actual f
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
   assert.deepEqual(r.calls, ["early", "inline-disarm"]);
-  assert.match(r.receipt, /CLOSEOUT_DISARM_NO_RETRY=true/);
+  assert.match(r.receipt, /CLOSEOUT_DISARM_WAIT_UNTIL=1800000120/);
   assert.equal(r.finalizerCode, 0, "execute the finalizer with the early step's persisted environment");
   assert.deepEqual(r.finalizerCalls, []);
   assert.equal(r.otherDisarmed, false);
@@ -458,7 +479,7 @@ test("PR retry replay: a transient 503 with Retry-After zero leaves finalizer re
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /::error title=PR_CLEANUP_DISARM::/);
   assert.deepEqual(r.calls, ["early", "inline-disarm", "early", "merge"]);
-  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_NO_RETRY/);
+  assert.doesNotMatch(r.receipt, /CLOSEOUT_DISARM_WAIT_UNTIL/);
   assert.equal(r.finalizerCode, 0);
   assert.deepEqual(r.finalizerCalls, ["early", "merge"]);
   assert.equal(r.pr?.armed, false);
@@ -472,3 +493,45 @@ test("PR retry replay: stale PR fallback refuses a head outside the publication 
   assert.equal(r.pr?.armed, true);
   assert.equal(r.pr.open, true);
 });
+
+for (const scenario of ["early-rate-expired", "fallback-disarm-expired"]) {
+  test(`PR retry follow-up: ${scenario} allows finalizer revocation after the provider deadline`, async t => {
+    const r = await replay(t, "closeout", scenario);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.receipt, /CLOSEOUT_DISARM_WAIT_UNTIL=1800000120/);
+    assert.deepEqual(r.finalizerCalls, ["early", "merge"]);
+    assert.equal(r.pr?.armed, false);
+  });
+}
+
+for (const kind of ["sync", "closeout"] as const) {
+  test(`PR retry follow-up: ${kind} retries a reset while reading the pushed branch`, async t => {
+    const r = await replay(t, kind, "post-push-read-reset");
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.branchReads, "read\nread");
+    assert.deepEqual(r.calls, ["list", "create", "list", "dispatch"]);
+    assert.equal(r.publishedHead, r.head);
+  });
+
+  for (const [scenario, reads, diagnostic] of [
+    ["post-push-read-exhausted", 4, /Cannot read the automation branch head/],
+    ["post-push-read-mismatch", 1, /Automation branch head differs from the pushed head/],
+  ] as const) test(`PR retry follow-up: ${kind} distinguishes ${scenario} from a successful read`, async t => {
+    const r = await replay(t, kind, scenario);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, diagnostic);
+    assert.deepEqual(r.branchReads.split("\n"), Array(reads).fill("read"));
+    assert.deepEqual(r.calls, ["list"]);
+    assert.equal(r.handoff, "");
+  });
+
+  test(`PR retry follow-up: ${kind} fallback closes a stale PR after a transient disarm failure`, async t => {
+    const r = await replay(t, kind, "fallback-noop-disarm-transient");
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /PR_CLEANUP_DISARM/);
+    assert.match(r.out, /Inline cleanup closed stale owned PR #7/);
+    assert.equal(r.pr?.open, false);
+    assert.equal(r.pr.armed, false);
+    assert.equal(r.handoff, "");
+  });
+}

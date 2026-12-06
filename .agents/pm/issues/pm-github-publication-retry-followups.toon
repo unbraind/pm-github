@@ -1,0 +1,28 @@
+id: pm-github-publication-retry-followups
+title: Finish bounded recovery for gated PR publication
+description: "Preserve provider wait deadlines, retry post-push head reads, reconcile existing PR responses and still attempt stale closure after transient disarm failures."
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#357"
+created_at: "2026-12-06T10:54:15.767Z"
+updated_at: "2026-12-06T11:11:54.471Z"
+author: codex-sol
+comments[2]{created_at,author,text}:
+  "2026-12-06T10:55:13.031Z",codex-sol,Share the existing publication retry budget for the post-push Git read. Keep read failure separate from a different branch head. Persist provider wait deadlines for the closeout finalizer and reconcile the GitHub CLI existing-PR response after an ambiguous create.
+  "2026-12-06T11:10:52.398Z",codex-sol,"Revert proof: all 12 new replays fail with the original workflow and publication helper. All 12 pass through pm test with the fix. The broader focused run passed 17 including structural controls, a still-active provider wait and a zero Retry-After control. Lint, typecheck, test compilation and the regenerated ownership inventory passed."
+files[5]{path,scope}:
+  .github/scripts/pr-publication.sh,project
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/helpers/scripted-publication-gh.ts,project
+  test/pr-publication-retry.test.ts,project
+tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='PR retry follow-up|create-duplicate-cli' test/pr-publication-retry.test.ts,project,600,codex-sol,"2026-12-06T10:58:32.957Z",local_mutation,fix/publication-retry-followups
+  node --test test/identity-inventory.test.ts,project,300,codex-sol,"2026-12-06T11:06:01.568Z",local_mutation,fix/publication-retry-followups
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_number: 357
+github_url: "https://github.com/unbraind/pm-github/issues/357"
+body: ""
