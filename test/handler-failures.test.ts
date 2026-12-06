@@ -759,7 +759,7 @@ test("runSync reports planned:0 when no pm items link to the repo", async () => 
       const r = result as Record<string, unknown>;
       assert.strictEqual(r.planned, 0);
       assert.strictEqual(r.synced, 0);
-      assert.match(stderr.join("\n"), /Set github_url explicitly or use pm github import --gate --adopt-cited/);
+      assert.match(stderr.join("\n"), /Set github_url explicitly or use pm github import a\/b --gate --adopt-cited/);
       assert.match(stderr.join("\n"), /Reference tags grant no GitHub write authority/);
     });
   } finally {

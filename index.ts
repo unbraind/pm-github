@@ -5664,7 +5664,7 @@ async function runSync(ctx: CommandHandlerContext) {
   if (plan.length === 0) {
     const scopeNote = scopedIds.length > 0 ? ` from --ids (${scopedIds.join(", ")})` : "";
     console.error(
-      `No pm items${scopeNote} linked to ${repo}. Set github_url explicitly or use pm github import --gate --adopt-cited for eligible items. ` +
+      `No pm items${scopeNote} linked to ${repo}. Set github_url explicitly or use pm github import ${repo} --gate --adopt-cited for eligible items. ` +
         `Reference tags grant no GitHub write authority.`,
     );
     return {
