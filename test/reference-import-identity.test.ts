@@ -13,6 +13,8 @@ import { runImport, readBlockerPmItems, parseImportOptions, deriveAtomicItemId, 
 import { applyLocalIssueReferences, planLocalIssueReferences } from "../import-references.ts";
 import { selectRefreshTargets } from "../refresh.ts";
 import { buildGithubOwnershipIndex, ownershipStateOf } from "../import-ownership.ts";
+import { deliveryReferenceKeys, uniqueDeliveryReference } from "../import-fidelity.ts";
+import { withGithubInvocationScope } from "../workspace.ts";
 import { exploreGithubIdentities } from "../identity.ts";
 import { readGithubItemCorpus } from "../workspace.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
@@ -96,6 +98,28 @@ for (const ambiguous of [false, true]) {
     }
   }));
 }
+
+test("gated strict duplicate repair retains the explicitly selected tracker", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title }, { pmRoot: root })).item;
+  await assert.rejects(withGithubInvocationScope("alternate tracker", () => sync(root, issue, true, true, true)), (error: Error) => {
+    assert.ok(error.message.includes(`pm --pm-path "alternate tracker" update ${local.id} --field github_url=${issue.html_url} --field github_number=7`));
+    return true;
+  });
+}));
+
+test("delivery reference eligibility refuses competing, multi-target and pre-owned references", () => {
+  const local = { id: "fixture-local", tags: [tag] };
+  const key = "o/r#7";
+  for (const ineligible of [
+    { ...local, author: "pm-github" }, { ...local, github_link_only: true },
+    { ...local, githubUrl: "unusable locator" }, { ...local, tags: [tag, "gh:o/r#8"] },
+  ]) assert.equal(uniqueDeliveryReference(buildGithubOwnershipIndex([ineligible]), key), undefined);
+  const linked = { id: "fixture-owner", github_url: issue.html_url };
+  assert.equal(uniqueDeliveryReference(buildGithubOwnershipIndex([local, linked]), key), undefined);
+  assert.deepEqual(deliveryReferenceKeys({}), []);
+  assert.deepEqual(deliveryReferenceKeys({ tags: ["gh:O/R#7", "gh:o/r#invalid", "note"] }), [key]);
+});
 
 test("gated strict import refuses duplicate creates within a new batch before any live write", async () => tracker(true, async root => {
   enableStrictDuplicates(root);

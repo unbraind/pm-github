@@ -4953,7 +4953,7 @@ function githubImportDuplicatePreflight(workspace: Awaited<ReturnType<typeof rea
         const references = candidate ? deliveryReferenceKeys(candidate).map(value => `gh:${value}`) : [];
         const label = references.length ? `${id} (${references.join(", ")})` : id;
         const link = candidate && canFirstLinkDelivery(candidate, ownership)
-          ? renderPmCommand(["update", id, "--field", `github_url=${issue.html_url}`, "--field", `github_number=${issue.number}`])
+          ? renderPmCommand([...repairScopeArgs(githubInvocationPath()), "update", id, "--field", `github_url=${issue.html_url}`, "--field", `github_number=${issue.number}`])
           : undefined;
         return link ? `${label}: if this is the intended owner, run \`${link}\`` : `${label}: review its existing ownership`;
       });
