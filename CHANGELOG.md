@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserve first-pass closeout attribution evidence ([pm-github-closeout-attribution-receipt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-closeout-attribution-receipt.toon))
 - Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 

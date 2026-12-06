@@ -1,0 +1,34 @@
+id: pm-github-closeout-attribution-receipt
+title: Preserve first-pass closeout attribution evidence
+description: ""
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#327"
+created_at: "2026-12-06T17:38:38.468Z"
+updated_at: "2026-12-06T17:53:01.324Z"
+author: codex-sol
+comments[3]{created_at,author,text}:
+  "2026-12-06T17:38:45.892Z",codex-sol,"The selector still replaces a losing candidate's reason with duplicate_selection. Preserve an independent first-pass PR attribution ledger in full and compact receipts, keyed by PR number. This keeps incomplete reads visible without changing selection, automatic landing, or later workflow rechecks."
+  "2026-12-06T17:40:58.835Z",codex-sol,"Revert proof against origin/main: all four superseded-candidate tests reached the expected successful delivery decision but had no attribution receipt. They cover unavailable PR metadata, an unavailable commit read, a truncated list, and a competing commit read that succeeds during a second selection."
+  "2026-12-06T17:52:55.705Z",codex-sol,"The four named closeout and ownership suites passed through pm test (322 passed, zero skipped), including the packed CLI JSON and full and compact TOON receipts, typed HTTP refusal, and revision-bound re-selection. Lint and typecheck passed."
+files[6]{path,scope}:
+  closeout.ts,project
+  docs/explicit-closeout-attribution.md,project
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+  test/closeout-selection.test.ts,project
+  test/closeout.test.ts,project
+tests[5]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/closeout-selection.test.ts test/closeout.test.ts test/closeout-revision.test.ts test/identity-inventory.test.ts,project,codex-sol,"2026-12-06T17:41:03.068Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run build,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run lint,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run typecheck,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  "npm run changelog:check",project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+docs[3]{path,scope,note}:
+  docs/explicit-closeout-attribution.md,project,First-pass attribution outcomes
+  docs/identity-ownership-inventory.md,project,Regenerated closeout anchors
+  README.md,project,Machine-readable closeout receipt
+github_number: 327
+github_url: "https://github.com/unbraind/pm-github/issues/327"
+body: ""

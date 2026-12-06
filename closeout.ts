@@ -26,6 +26,13 @@ export interface CloseoutRow {
   code: CloseoutCode;
 }
 
+/** First-pass attribution reads, separate from item decisions and head checks. */
+export interface CloseoutAttributionEvidence {
+  pr: number;
+  pull_request: "read" | "unavailable";
+  commits: "read" | "not_attempted" | "refused" | "unavailable" | "incomplete";
+}
+
 /** Preserve the trigger PR and its evidence without nominating it as the dependent's delivery. */
 function automaticUnblockDecision(item: string, pr: number, action: "refuse" | "needs_review", code: CloseoutCode, reason: string, evidenceCode = code): CloseoutRow {
   return { item, pr, action, code, reason, missing_evidence: [{ pr, code: evidenceCode, reason }] };
@@ -132,12 +139,15 @@ function requiredContexts(value: unknown): string[] {
 
 /** A safe read diagnostic contains a known endpoint and no response or exception prose. */
 class CloseoutReadError extends Error {}
+
+/** A request failure is different from an incomplete or invalid evidence page. */
+class CloseoutRequestError extends CloseoutReadError {}
 /** Identify a failed read without copying tokens, API bodies or transport errors. */
 async function evidenceRead(api: CloseoutApi, url: string): Promise<{ body: string; linkHeader?: string }> {
   try { return await api.get(url); }
   catch (error: unknown) {
     const status = error instanceof Error ? /HTTP (\d{3})\b/.exec(error.message)?.[1] : undefined;
-    throw new CloseoutReadError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`,
+    throw new CloseoutRequestError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`,
       isGithubHttpRefusal(error) ? { cause: error } : undefined);
   }
 }
@@ -571,7 +581,8 @@ export function runCloseout(pmRoot: string, repo: string | undefined, options: R
 
 /** Re-select a conflicted item once; each attempt installs a lock-scoped SDK precondition. */
 async function closeoutAttempt(pmPath: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, unblocks: CloseoutUnblockResults, observer?: CloseoutObserver, onlyItem?: string): Promise<{
-  command: string; repo: string; dry_run: boolean; plan: CloseoutRow[]; checks: CheckGate[]; closed: number; failed: number;
+  command: string; repo: string; dry_run: boolean; plan: CloseoutRow[]; checks: CheckGate[];
+  attribution: CloseoutAttributionEvidence[]; closed: number; failed: number;
 }> {
   if (!repo || !/^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(repo)) throw new CloseoutUsageError("closeout requires --repo owner/repo or PM_GITHUB_REPO.");
   const numbers = usage(() => repeated(options, "pr")).map(value => {
@@ -629,13 +640,18 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   const plan: CloseoutRow[] = [];
   const checks: CheckGate[] = [];
+  const attribution: CloseoutAttributionEvidence[] = [];
   const closures: { row: CloseoutRow; reason: string; at: string; resolution: string; expectedResult: string; actualResult: string }[] = [];
   const candidates = new Map<string, { row: CloseoutRow; pr: PullRequest; declared: boolean; commitsReadable: boolean }[]>();
   const unreadable = new Map<number, string>();
   for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
     let evidence: unknown;
     try { evidence = await payload(api, `/repos/${repo}/pulls/${number}`); }
-    catch (error: unknown) { unreadable.set(number, error instanceof CloseoutReadError ? error.message : "Pull-request evidence unavailable or incomplete."); continue; }
+    catch (error: unknown) {
+      unreadable.set(number, error instanceof CloseoutReadError ? error.message : "Pull-request evidence unavailable or incomplete.");
+      attribution.push({ pr: number, pull_request: "unavailable", commits: "not_attempted" });
+      continue;
+    }
     const pr = pullRequest(evidence, repo, number);
     let gate: CheckGate = { pr: number, code: "incomplete_merge", rule: "unavailable", ok: false, passed: [], reason: `Missing or invalid merge evidence: ${mergeEvidenceGaps(pr).join(", ")}.` };
     if (mergeEvidence(pr)) gate = await checkCloseoutHead(api, repo, pr, declared);
@@ -643,15 +659,19 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     const refs = deliveryReferences(pr.body ?? "", repo, items.keys());
     // Commit messages can independently claim delivery. Missing commit evidence never upgrades a mention.
     let messages: string[] = [];
-    let commitsReadable = false;
+    let commitRead: CloseoutAttributionEvidence["commits"] = "not_attempted";
     try {
       if (pr.merged !== false) {
         const commits = await pages(api, `/repos/${repo}/pulls/${number}/commits?per_page=100`);
         if (pr.commits === null || commits.length !== pr.commits) throw new Error("Incomplete commit evidence.");
         messages = commits.map(value => text(record(record(value).commit).message));
-        commitsReadable = true;
+        commitRead = "read";
       }
-    } catch { /* Retain description references; unresolved commit evidence is held during attribution. */ }
+    } catch (error: unknown) {
+      commitRead = error instanceof CloseoutRequestError ? isGithubHttpRefusal(error.cause) ? "refused" : "unavailable" : "incomplete";
+    }
+    const commitsReadable = commitRead === "read";
+    attribution.push({ pr: number, pull_request: "read", commits: commitRead });
     for (const ref of deliveryReferences(messages.join("\n"), repo, items.keys())) {
       const existing = refs.find(entry => entry.item === ref.item && entry.repo.toLowerCase() === ref.repo.toLowerCase());
       if (existing) existing.declared ||= ref.declared;
@@ -760,6 +780,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     handled.add(id);
     const fresh = await closeoutAttempt(pmRoot, repo, options, api, unblocks, observer, id);
     checks.splice(0, checks.length, ...fresh.checks);
+    // Keep the first attribution observation even when a read succeeds on re-selection.
     // Native expectHash can fire before the ownership hook. Retain the side-effect
     // receipt only when fresh selection independently confirms the same refusal.
     const replacement = fresh.plan.map(row => priorRefusal?.pr === row.pr && priorRefusal.code === row.code ? priorRefusal : row);
@@ -867,7 +888,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   const finalPlan = retry
     ? [...plan.filter(row => !unblocks.refusals.has(row.item)), ...unblocks.refusals.values()]
     : plan.filter(row => row.item === onlyItem);
-  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, closed, failed };
+  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, attribution, closed, failed };
 }
 
 /** Keep actionable decisions and their checks while counting routine skips by stable code. */

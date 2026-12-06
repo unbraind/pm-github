@@ -144,12 +144,16 @@ as counts by stable code, for example `skipped: {already_terminal: 30,
 other_repository: 10, duplicate_selection: 5}`. Explicit exclusions use
 `explicit_skip`. Only checks for actionable rows are shown. Use `--full` for every
 plan row and selected PR check. Global `--json` always returns the full shape
-`{command, repo, dry_run, plan, checks, closed, failed}`. Each full plan row is
+`{command, repo, dry_run, plan, checks, attribution, closed, failed}`. Each full plan row is
 `{item, pr, action: "close" | "skip" | "needs_review" | "refuse", code, reason}`. Codes distinguish
 `head_evidence_unavailable`, `incomplete_merge`, `head_checks_failed`, and
 `head_checks_passed` without parsing explanations. `checks` reports each PR's rule,
-verdict, explanation and successful check names. `head_checks_passed` remains the success
-code for all passing policies; `rule: "declared"` proves the caller-declared contexts,
+verdict, explanation and successful check names. Both JSON and TOON keep
+`attribution` by PR number, including superseded candidates. It records the
+first PR metadata and commit-read outcomes independently of the final item
+decision, head checks and any later re-selection.
+
+`head_checks_passed` remains the success code for all passing policies; `rule: "declared"` proves the caller-declared contexts,
 while repository required-check metadata was unavailable. Dry-run rows describe intended
 closes; `closed` counts writes only with `--apply`. `--dry-run` overrides
 `--apply`. All API planning finishes before the first SDK close. Individual SDK

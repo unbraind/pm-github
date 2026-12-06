@@ -20,6 +20,14 @@ The complete selected PR set is evaluated before SDK writes. A `delivery-pr:` ta
 
 Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently.
 
+The closeout engine returns one `attribution` entry per selected PR in JSON
+and full or compact TOON. Join it to candidate rows by PR number.
+`pull_request` is `read` or `unavailable`. `commits` is `read`,
+`not_attempted` (for an unreadable or unmerged PR), `refused` (HTTP failure),
+`unavailable` (other request failure), or `incomplete` (unverifiable pages
+or commit data). These are first-pass observations. A later selection can use
+new evidence without replacing the original attribution report.
+
 When attribution is unresolved, all candidates for that item appear in
 `needs_review` plan rows and the item stays open. The closeout PR presents those
 rows inline when they fit. An oversized plan is
