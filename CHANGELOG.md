@@ -12,6 +12,10 @@
 - Projects pull-only sync overwrites native Status edits made after planning ([pm-github-github-ee4d59c27b67-320](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-320.toon))
 - Upgrade the PM SDK and preserve importer policy and revision-bound closeout ([pm-github-github-ee4d59c27b67-317](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-317.toon))
 
+### Other
+
+- Adopt the released reusable Daily Release caller ([pm-github-release-caller-rollout](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-rollout.toon))
+
 ## 2026.12.4 - 2026-12-04
 
 ### Dependencies
