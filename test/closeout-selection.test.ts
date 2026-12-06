@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { create, get, update, runWithReproducibleProcessEnvironment } from "@unbrained/pm-cli/sdk";
 import { compactCloseoutReport, runCloseout, type CloseoutApi } from "../closeout.ts";
+import { githubHttpRefusal } from "../github-http-error.ts";
 import { withEnv } from "./helpers/mock-github-server.ts";
 
 const repo = "example/delivery";
@@ -28,7 +29,7 @@ interface SelectionOptions {
   status?: "canceled";
   excluded?: boolean;
   container?: "epic" | "children";
-  gap?: "missing-merged" | "merge-sha" | "invalid-merge-sha" | "merge-time" | "invalid-time" | "head-sha" | "missing-head" | "null-head" | "missing-checks" | "failed-checks" | "required-metadata" | "checks-fetch" | "checks-pagination" | "commits-fetch" | "commits-recovered" | "invalid-commits" | "commits-pagination" | "commits-count" | "missing-commits-count" | "invalid-commits-count" | "pr-fetch";
+  gap?: "missing-merged" | "merge-sha" | "invalid-merge-sha" | "merge-time" | "invalid-time" | "head-sha" | "missing-head" | "null-head" | "missing-checks" | "failed-checks" | "required-metadata" | "checks-fetch" | "checks-pagination" | "commits-fetch" | "commits-refused" | "commits-recovered" | "invalid-commits" | "commits-pagination" | "commits-count" | "missing-commits-count" | "invalid-commits-count" | "pr-fetch";
 }
 
 /** Run selection with git absent from PATH and inspect all durable completion evidence. */
@@ -73,6 +74,7 @@ async function selection(options: SelectionOptions) {
       if (endpoint.includes("/commits?")) {
         if (number === 1 && ++competingCommitReads === 1 && options.gap === "commits-recovered") throw new Error("Initial commit read unavailable");
         if (number === 1 && options.gap === "invalid-commits") return { body: "[{}]" };
+        if (number === 1 && options.gap === "commits-refused") throw githubHttpRefusal(403, "GET", new URL(endpoint).pathname, "fixture");
         if (number === 1 && options.gap === "commits-fetch") throw new Error("Commits unavailable");
         if (number === 1 && options.gap === "commits-pagination") return { body: "[]", linkHeader: endpoint };
         if (options.commits === "error" && (options.errorPr === undefined || options.errorPr === number)) throw new Error("Unavailable commit evidence");
@@ -249,6 +251,7 @@ test("explicit delivery link cannot leave a held row for its closed item after a
 const competingEvidence = [
   ["pr-fetch", "unavailable", "not_attempted"],
   ["commits-fetch", "read", "unavailable"],
+  ["commits-refused", "read", "refused"],
   ["commits-count", "read", "incomplete"],
   ["commits-recovered", "read", "unavailable"],
 ] as const;
