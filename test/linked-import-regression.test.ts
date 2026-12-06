@@ -1,4 +1,5 @@
 /** Exercise reserved-ID recovery and repeat sync through a real PM CLI and tracker. */
+import { scopeFixtureEnvironment } from "./helpers/workflow-changelog-probe.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -160,7 +161,7 @@ test("reusable sync binds apply and repeat to the preview source and preserves a
     /** Execute the checked-in workflow steps with the real local CLI. */
     const step = (name: string) => boundedCli("bash", ["-c", workflow.jobs["gated-sync"].steps.find(step => step.name === name)!.run!],
       tracker.directory, { ...tracker.environment, PM_GITHUB_API_BASE: server.baseUrl, REPOSITORY: repo,
-        RUNNER_TEMP: runner, PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH });
+        ...scopeFixtureEnvironment(runner), RUNNER_TEMP: runner, PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH });
     const original = durable();
     const planned = await step(preview);
     assert.equal(planned.code, 0, planned.stdout + planned.stderr);
@@ -226,7 +227,7 @@ test("reusable sync diagnoses an incompatible published hold and rejects malform
   const before = tracker.snapshot();
   await source(async base => {
     const outcome = await boundedCli("bash", ["-c", script], tracker.directory, { ...environment,
-      PM_GITHUB_API_BASE: base, PM_GITHUB_VERSION: version, REPOSITORY: repo, RUNNER_TEMP: runner,
+      PM_GITHUB_API_BASE: base, PM_GITHUB_VERSION: version, REPOSITORY: repo, RUNNER_TEMP: runner, ...scopeFixtureEnvironment(runner),
       PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH });
     assert.equal(outcome.code, 1, outcome.stdout + outcome.stderr);
     assert.match(outcome.stdout, /pm-github 2026\.11\.26.*valid source_snapshot.*Remove the pm-github-version hold.*--expect-source.*No branch was published/);
@@ -268,7 +269,7 @@ test("reusable sync reports citation ownership remedies before checking snapshot
     { jobs: { "gated-sync": { steps: Array<{ name: string; run?: string }> } } };
   const script = workflow.jobs["gated-sync"].steps.find(step => step.name === "Preview GitHub to pm plan")!.run!;
   const environment = { ...tracker.environment, ADOPT_CITED: "true", PM_GITHUB_VERSION: "2026.11.27",
-    REPOSITORY: repo, RUNNER_TEMP: runner, PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH };
+    REPOSITORY: repo, ...scopeFixtureEnvironment(runner), RUNNER_TEMP: runner, PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH };
   const before = tracker.snapshot();
   const candidateBytes = files.map(file => readFileSync(file, "utf8"));
   await source(async base => {

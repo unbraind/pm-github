@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { decideDailyRelease } from "pm-ops/daily-release";
+import { scopeFixtureEnvironment } from "./helpers/workflow-changelog-probe.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const cli = join(root, "node_modules/.bin/pm");
@@ -175,7 +176,7 @@ for (const file of files) {
         packageFixture(cwd, scenario.expected!);
         const scope = shell(source, "Resolve sync commit scope").split("<<'SCOPE'\n")[1]!.split("\nSCOPE")[0]!;
         writeFileSync(join(cwd, "pm-github-sync-scope.sh"), scope);
-        const installed = bash(cwd, 'set -a; source "$GITHUB_ENV"; set +a\n' + shell(source, "Install pinned pm-github extension"), env);
+        const installed = bash(cwd, 'set -a; source "$GITHUB_ENV"; set +a\n' + shell(source, "Install pinned pm-github extension"), { ...env, ...scopeFixtureEnvironment(cwd) });
         assert.equal(installed.status, 0, installed.stderr + installed.stdout);
         assert.equal(readFileSync(join(cwd, "receipt"), "utf8").trim(), `npm:pm-github@${scenario.expected}`);
         const metadata = JSON.parse(readFileSync(join(cwd, ".agents/pm/extensions/pm-github/package.json"), "utf8")) as { version: string };
@@ -224,7 +225,7 @@ for (const file of files) {
       mkdirSync(join(cwd, ".agents/pm/extensions/pm-github"), { recursive: true });
       writeFileSync(join(cwd, ".agents/pm/extensions/pm-github/package.json"), `{"version":"${installed}"}`);
       writeFileSync(join(cwd, "bin/pm"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
-      const result = bash(cwd, shell(source, "Install pinned pm-github extension"), env);
+      const result = bash(cwd, shell(source, "Install pinned pm-github extension"), { ...env, ...scopeFixtureEnvironment(cwd) });
       assert.notEqual(result.status, 0);
       const output = result.stdout + result.stderr;
       assert.ok(output.includes(installed === "1999.1.1"

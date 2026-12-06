@@ -1,0 +1,32 @@
+id: pm-github-verify-workflow-scope
+title: Verify generated scope code before workflow steps load it
+description: Bind scope helper bytes to a trusted generation-step digest in both reusable workflows.
+type: Issue
+status: open
+priority: 1
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#352"
+created_at: "2026-12-06T10:40:32.016Z"
+updated_at: "2026-12-06T10:54:27.411Z"
+author: codex-sol
+comments[2]{created_at,author,text}:
+  "2026-12-06T10:40:56.158Z",codex-sol,Share one verifier through the immutable workflow asset and expose its version-bound code and the generated scope digest as step outputs. Source only the exact validated bytes so a second read cannot change what runs.
+  "2026-12-06T10:53:40.924Z",codex-sol,The structural test and both changed-scope publication replays passed through pm test. Replaying both against the original workflows with the publication library left intact reaches publication instead of stopping at scope verification. Lint and typecheck passed.
+files[11]{path,scope}:
+  .github/scripts/changelog-capability.mjs,project
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/changelog-placement.test.ts,project
+  test/helpers/closeout-workflow.ts,project
+  test/helpers/workflow-changelog-probe.ts,project
+  test/import-conflict-report.test.ts,project
+  test/import-gate.test.ts,project
+  test/linked-import-regression.test.ts,project
+  test/pr-publication-retry.test.ts,project
+  test/self-versioned-workflows.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='PR scope structure|scope helper changed' test/pr-publication-retry.test.ts,project,240,codex-sol,"2026-12-06T10:47:13.160Z",local_mutation,fix/workflow-scope-and-cleanup
+docs[1]{path,scope}:
+  README.md,project
+github_number: 352
+github_url: "https://github.com/unbraind/pm-github/issues/352"
+body: ""

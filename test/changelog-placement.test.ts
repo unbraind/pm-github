@@ -75,7 +75,7 @@ function postScript(kind: string, root: string, script = "@auto", scopeOnly = fa
   }).join("\n");
   return spawnSync("bash", ["-c", shell], { cwd: root, encoding: "utf8", env: { ...process.env,
     ...workflowChangelogProbe(join(root, ".git/probe-bin")),
-    GITHUB_WORKSPACE: root, GITHUB_ENV: join(root, ".git/workflow-env"), RUNNER_TEMP: join(root, ".git"),
+    GITHUB_WORKSPACE: root, GITHUB_ENV: join(root, ".git/workflow-env"), GITHUB_OUTPUT: join(root, ".git/scope-output"), RUNNER_TEMP: join(root, ".git"),
     PM_PATH: join(root, ".agents/pm"), NPM_PROJECT_PATH: root, POST_IMPORT_SCRIPT: script,
     POST_CLOSEOUT_SCRIPT: script, CLOSEOUT_CLOSED: "1",
   } });

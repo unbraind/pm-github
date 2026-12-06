@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 import { runWithReproducibleProcessEnvironment, create, get, update } from "@unbrained/pm-cli/sdk";
-import { workflowChangelogProbe } from "./workflow-changelog-probe.ts";
+import { loadScopeFixtureOutputs, workflowChangelogProbe } from "./workflow-changelog-probe.ts";
 import { jsonResponse, startMockGithub } from "./mock-github-server.ts";
 
 export const repoRoot = resolve(import.meta.dirname, "../..");
@@ -44,7 +44,7 @@ export function shell(name: string, source = workflow): string {
 /** Await a real shell while the HTTP evidence fixture continues serving requests. */
 export function bash(script: string, cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; out: string; stdout: string }> {
   return new Promise((resolveResult, reject) => {
-    const child = spawn("bash", ["-c", "set -euo pipefail\n" + script], { cwd, env });
+    const child = spawn("bash", ["-c", "set -euo pipefail\n" + loadScopeFixtureOutputs + script], { cwd, env });
     let out = "";
     let stdout = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; stdout += chunk; });
@@ -313,6 +313,7 @@ trap cleanup_landing EXIT
 set -a
 if [[ -f "$GITHUB_ENV" ]]; then source "$GITHUB_ENV"; fi
 set +a
+${loadScopeFixtureOutputs}
 ${shell(name, source)}
 )`).join("\n"), root, env);
   try { await fn({ root, base, pmRoot, id, env, run, git }); }
