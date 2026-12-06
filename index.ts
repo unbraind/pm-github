@@ -4571,7 +4571,13 @@ async function planPendingGithubAnnotations(pmRoot: string, entries: readonly Pr
   const pending = new Map<number, readonly GhComment[]>();
   for (const entry of entries) {
     if (!entry.syncAnnotations || !entry.comments.length) continue;
-    const stored = await readStoredComments(itemIds.get(entry.issueNumber)!, pmRoot).catch(error => {
+    const read = () => readStoredComments(itemIds.get(entry.issueNumber)!, pmRoot);
+    const stored = await read().catch(error => {
+      // Retry the observation once before authorizing any file move. Policy and
+      // integrity refusals, and errors without a known I/O code, are not retried.
+      if (classifyImportError(error, ["EAGAIN", "EBUSY", "EINTR", "EIO", "ESTALE"]) !== "recoverable-skip") throw error;
+      return read();
+    }).catch(error => {
       if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") {
         throwImportError(error, { diagnostic: `GitHub import could not read existing annotations for issue #${entry.issueNumber} during preflight.` });
       }
