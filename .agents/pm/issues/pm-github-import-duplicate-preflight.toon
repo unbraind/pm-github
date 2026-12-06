@@ -6,9 +6,9 @@ status: open
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#351"
 created_at: "2026-12-06T10:29:13.167Z"
-updated_at: "2026-12-06T14:15:10.824Z"
+updated_at: "2026-12-06T14:16:00.056Z"
 author: codex-sol
-comments[10]{created_at,author,text}:
+comments[11]{created_at,author,text}:
   "2026-12-06T10:29:17.185Z",codex-sol,Use the SDK duplicate policy for planned creates. Limit first-link selection to a unique requested reference and recheck it at the native write boundary without giving tags independent outbound authority.
   "2026-12-06T10:33:34.715Z",codex-sol,"Revert proof: with the three initial strict regressions added and the importer unchanged, all three fail. The reference case enters the SDK create transaction and refuses as a likely duplicate instead of planning a link. The title-only and shared-tag cases enter staged compensation instead of producing the early duplicate preflight receipt."
   "2026-12-06T10:38:35.191Z",codex-sol,"Linked test passed 43 of 43 through pm test with no failures or skips. Lint, typecheck, test compilation, docstrings and duplication checks passed. The native write guard also refuses a newly competing reference, and the staged strict check catches same-batch duplicate creates."
@@ -19,6 +19,7 @@ comments[10]{created_at,author,text}:
   "2026-12-06T13:32:46.486Z",codex-sol,"Independent revert proofs: removing just the finalizer peer argument makes opted plain apply and preview both fail with github_import_owner_conflict. Removing only consent checks makes the atomic off case and retained-plan replay both fail to reject. Restoring the fixes makes all four regressions pass."
   "2026-12-06T13:53:25.749Z",codex-sol,"Validation completed through pm test. Reference/import identity: 67 passed, including all 18 adoption matrix cells. Sync handlers: 39 passed. Named import fidelity, linked import, citation adoption, gate, ownership and inventory suites: 346 passed and 0 skipped. Lint and typecheck passed. The sync diagnostic now names explicit github_url linking and gated opt-in, without granting authority to tags."
   "2026-12-06T14:15:06.347Z",codex-sol,"Exact-head CI measured 100 percent in all four coverage dimensions. The Node 26 release gate failed only its changelog check after main released 2026.12.6. Git's test merge placed this branch's pending row under that new release. Regenerate after bringing the current base into the feature branch, keeping this item under Unreleased and leaving the PR open."
+  "2026-12-06T14:15:57.798Z",codex-sol,The pending-only changelog check does not remove rows already under a published header. Seed regeneration with the current main changelog and verify the published sections stay byte-identical. This leaves the delivery fix exactly once under Unreleased.
 files[8]{path,scope}:
   .github/workflows/pm-github-sync.yml,project
   import-fidelity.ts,project
