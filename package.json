@@ -33,7 +33,7 @@
     "pack:dry-run": "npm pack --dry-run",
     "verify:release-publish-attestation": "node scripts/verify-release-publish-attestation.ts",
     "changelog:full": "node scripts/generate-changelog.ts --include-empty",
-    "changelog:check": "npm run changelog:full -- --check --include-empty",
+    "changelog:check": "npm run changelog:full -- --check",
     "release:check": "npm run release:check:before-coverage && npm run coverage:check && npm run release:check:after-coverage",
     "release:check:before-coverage": "npm run typecheck && npm run build && npm run docstring && npm run lint && npm run duplication && npm run privacy",
     "release:check:after-coverage": "npm run audit:prod && npm run pack:dry-run && npm run changelog:check && npm run verify:release-publish-attestation",
