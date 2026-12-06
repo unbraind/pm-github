@@ -14,9 +14,8 @@ import { applyLocalIssueReferences, planLocalIssueReferences } from "../import-r
 import { selectRefreshTargets } from "../refresh.ts";
 import { buildGithubOwnershipIndex, ownershipStateOf } from "../import-ownership.ts";
 import { deliveryReferenceKeys, uniqueDeliveryReference } from "../import-fidelity.ts";
-import { withGithubInvocationScope } from "../workspace.ts";
 import { exploreGithubIdentities } from "../identity.ts";
-import { readGithubItemCorpus } from "../workspace.ts";
+import { readGithubItemCorpus, withGithubInvocationScope } from "../workspace.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
 
 const repo = "o/r";
@@ -120,6 +119,29 @@ test("delivery reference eligibility refuses competing, multi-target and pre-own
   assert.deepEqual(deliveryReferenceKeys({}), []);
   assert.deepEqual(deliveryReferenceKeys({ tags: ["gh:O/R#7", "gh:o/r#invalid", "note"] }), [key]);
 });
+
+test("gated strict duplicate preflight reports a candidate missing from the planning snapshot", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
+  await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true, "dry-run": true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [issue], readItems: () => [],
+  }), (error: Error) => {
+    assert.ok(error.message.includes(`${local.id}: review its existing ownership`));
+    assert.doesNotMatch(error.message, /pm update/);
+    return true;
+  });
+}));
+
+test("gated strict PR import does not adopt an issue reference tag", async () => tracker(true, async root => {
+  enableStrictDuplicates(root);
+  const local = (await create({ title: issue.title, tags: tag }, { pmRoot: root })).item;
+  const before = await bytes(root, local.id);
+  const pull = { ...issue, html_url: "https://github.com/o/r/pull/7", pull_request: {} };
+  await assert.rejects(runImport(repo, root, parseImportOptions({ atomic: true, gate: true, "dry-run": true, "include-prs": true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [pull],
+  }), /GitHub import duplicate preflight/);
+  assert.deepEqual(await bytes(root, local.id), before);
+}));
 
 test("gated strict import refuses duplicate creates within a new batch before any live write", async () => tracker(true, async root => {
   enableStrictDuplicates(root);
