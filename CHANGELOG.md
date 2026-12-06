@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
+
+## 2026.12.6 - 2026-12-06
+
+### Fixed
+
 - Fix guarded Projects Status writes and receipts ([pm-github-projects-346](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-346.toon))
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 - Recover gated sync and closeout PR publication after transient GitHub GraphQL failures ([pm-github-pr-publication-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-publication-retry.toon))
