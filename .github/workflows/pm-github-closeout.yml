@@ -22,10 +22,10 @@ on:
         required: false
         default: "."
       post-closeout-script:
-        description: "Caller npm script after closeout. Required for generated paths on tracker changes. Otherwise a missing or empty script skips the hook"
+        description: "Caller npm post-script. Omit for automatic policy (no changelog hook on pm-changelog 2026.12.4+ unless generating artifacts). Empty disables the hook. A named script still runs."
         type: string
         required: false
-        default: "changelog:full"
+        default: "@auto"
       generated-paths:
         description: "Whitespace-separated root artifact filenames produced by the caller post-script"
         type: string
@@ -110,21 +110,166 @@ jobs:
       # Revoke a previous run's request before guards, installs, evidence reads or pushes.
       - name: Disarm previous closeout auto-merge
         env:
+          CALLING_REPOSITORY: ${{ github.repository }}
+          PR_DISARM_PHASE: early
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
+        run: &closeout_disarm |
           set -euo pipefail
-          printf 'CLOSEOUT_AUTOMERGE_ALLOWED=false\n' >> "${GITHUB_ENV}"
-          # Use the caller identity and fixed branch, even when input validation fails.
-          # Filter same-repository heads; a fork using the same branch is never ours.
-          numbers="$(gh pr list -R "${CALLING_REPOSITORY}" --head pm-github/closeout --state open \
-            --json number,headRepository,headRepositoryOwner,isCrossRepository,autoMergeRequest \
-            | jq -r --arg repository "${CALLING_REPOSITORY}" \
-              '.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository and .autoMergeRequest != null) | .number')"
-          while IFS= read -r number; do
-            [[ -n "${number}" ]] || continue
-            gh pr merge "${number}" -R "${CALLING_REPOSITORY}" --disable-auto
-          done <<< "${numbers}"
+          if [[ "$PR_DISARM_PHASE" == early ]]; then
+            printf 'CLOSEOUT_AUTOMERGE_ALLOWED=false\n' >> "$GITHUB_ENV"
+          else
+            # A finalizer can recover an early transient failure, but never
+            # bypass a pending provider wait or repeat a refused inventory.
+            if [[ -n "${CLOSEOUT_DISARM_WAIT_UNTIL:-}" ]]; then
+              [[ "$CLOSEOUT_DISARM_WAIT_UNTIL" =~ ^[0-9]{1,12}$ ]] || exit 0
+              (( $(date +%s) >= 10#$CLOSEOUT_DISARM_WAIT_UNTIL )) || exit 0
+            fi
+            [[ "${CLOSEOUT_DISARM_LOOKUP_REFUSED:-false}" != true ]] || exit 0
+          fi
+          # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
+          cleanup_pr_api() (
+            local result trace status retry_at
+            trace="$(mktemp)" || return 1
+            trap 'rm -f -- "$trace"' EXIT
+            if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
+              printf '%s' "$result"
+              return 0
+            fi
+            # A provider wait stops the whole cleanup, not just this PR.
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
+              !/^< [[:alnum:]-]+:/ { headers=0 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
+              /^(gh:|GraphQL:)/ {
+                msg=tolower($0)
+                if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
+                if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
+              }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                quota_exhausted=(remaining == 0 && remaining != "")
+                deadline=(quota_exhausted ? now : now+60)
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                }
+                if (quota_exhausted) {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  quota_deadline=(reset > now ? reset : now+1)
+                  if (quota_deadline > deadline) deadline=quota_deadline
+                }
+                printf "3|%.0f\n", deadline
+              }
+            ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
+            if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
+            fi
+            return "$status"
+          )
+
+          cleanup_owned_prs_inline() {
+            local cleanup_branch="$1" mode="$2" base="${3:-}" lease="${4:-}"
+            local repo="$CALLING_REPOSITORY" pages owned number id head armed receipt status failed=0
+            local refused="${CLOSEOUT_DISARM_REFUSED_PRS:-}"
+            local -a filters=(-f "head=${repo%%/*}:$cleanup_branch" -f state=open -F per_page=100)
+            if [[ -z "$repo" || -z "$cleanup_branch" || ( "$mode" == close && -z "$base" ) ]]; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup is missing the repository or expected branches.' >&2
+              return 1
+            fi
+            [[ -z "$base" ]] || filters+=(-f "base=$base")
+            pages="$(cleanup_pr_api "repos/$repo/pulls" --method GET --paginate "${filters[@]}")" || {
+              status=$?
+              if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout && -z "$base" ]]; then
+                printf 'CLOSEOUT_DISARM_LOOKUP_REFUSED=true\n' >> "$GITHUB_ENV"
+              fi
+              echo '::error title=PR_CLEANUP_LOOKUP::Inline cleanup could not read open PRs. Inspect the automation PRs before rerunning.' >&2
+              return 1
+            }
+            owned="$(jq -ces --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" '
+              if length == 0 or any(.[]; type != "array") then error("Invalid PR pages") else
+                [.[][] | select(.state == "open" and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+                  and .head.ref == $branch and ($base == "" or .base.ref == $base)) |
+                  if (.number | type == "number" and . > 0 and floor == .)
+                    and (.node_id | type == "string" and test("^[A-Za-z0-9_+/=-]+$"))
+                    and (.head.sha | type == "string" and test("^[a-f0-9]{40}$")) and has("auto_merge")
+                  then [.number, .node_id, .head.sha, (.auto_merge != null)] else error("Invalid PR identity") end]
+              end' <<< "$pages" 2>/dev/null)" || {
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup could not verify the owned PR inventory.' >&2
+              return 1
+            }
+            if [[ "$mode" == close ]] && ! jq -e --arg lease "$lease" '
+                length == 0 or (length == 1 and .[0][2] == $lease)' <<< "$owned" >/dev/null; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup refused to close without a unique PR at the tracked head.' >&2
+              return 1
+            fi
+            while IFS=$'\t' read -r number id head armed; do
+              [[ -n "$number" && ",$refused," != *",$number,"* ]] || continue
+              if [[ "$armed" == true ]]; then
+                status=0
+                receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id autoMergeRequest { enabledAt } } }
+                }')" || status=$?
+                if [[ "$status" != 0 ]] || ! jq -e --arg id "$id" '
+                    .data.disablePullRequestAutoMerge.pullRequest | .id == $id and has("autoMergeRequest") and .autoMergeRequest == null
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_DISARM::Inline cleanup could not verify revocation for owned PR #%s.\n' "$number" >&2
+                  [[ "$status" != 3 ]] || return 1
+                  if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout ]]; then
+                    refused="${refused:+$refused,}$number"
+                    printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
+                  fi
+                  failed=1
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
+                fi
+              fi
+              if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
+                  ! jq -e --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" \
+                    --arg id "$id" --arg head "$head" --argjson number "$number" '
+                    .number == $number and .node_id == $id and .state == "open" and
+                    .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head and
+                    .base.repo.full_name == $repo and .base.ref == $base
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_HEAD_CHANGED::Inline cleanup refused closure of PR #%s because its inventoried open head could not be verified.\n' "$number" >&2
+                  printf -- '- `PR_CLEANUP_HEAD_CHANGED`: Left PR #%s open because its inventoried head could not be verified.\n' "$number" >> "$GITHUB_STEP_SUMMARY"
+                  return 1
+                fi
+                if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                    closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
+                  }')" || ! jq -e --arg id "$id" '
+                    .data.closePullRequest.pullRequest | .id == $id and .state == "CLOSED"
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_CLOSE::Inline cleanup could not verify closure of owned PR #%s.\n' "$number" >&2
+                  return 1
+                fi
+                printf '::notice::Inline cleanup closed stale owned PR #%s.\n' "$number"
+              fi
+            done < <(jq -r '.[] | @tsv' <<< "$owned")
+            return "$failed"
+          }
+          # END inline PR cleanup.
+          helper_cleanup_fallback() {
+            cleanup_owned_prs_inline pm-github/closeout disarm || true
+            exit 1
+          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; helper_cleanup_fallback; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
+          [[ "${publication_digest%% *}" == "3095e5f79ce213f0e126ccfe5f0a350d56b7e3222b1c23a04d8889409a05b86e" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
+          source /dev/stdin <<< "${publication_library}"
+          disarm_closeout_prs || exit 1
 
       - name: Require caller default branch
         id: caller_branch
@@ -198,6 +343,7 @@ jobs:
           package="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             "https://registry.npmjs.org/pm-github/${PM_GITHUB_VERSION}")" || { echo "::error::Selected pm-github extension ${PM_GITHUB_VERSION} is unavailable; refusing tracker writes."; exit 1; }
           jq -se --arg version "${PM_GITHUB_VERSION}" 'length == 1 and .[0].name == "pm-github" and .[0].version == $version' <<< "${package}" >/dev/null 2>&1 || { echo "::error::Registry metadata does not identify the selected pm-github version; refusing tracker writes."; exit 1; }
+          printf '%s\n' "${package}" > "${RUNNER_TEMP}/pm-github-release.json"
           printf 'PM_GITHUB_VERSION=%s\n' "${PM_GITHUB_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Validate closeout inputs
@@ -209,7 +355,7 @@ jobs:
           [[ "${SYNC_BRANCH}" == pm-github/closeout ]] || { echo "::error::Closeout branch must be pm-github/closeout."; exit 1; }
           git check-ref-format "refs/heads/${SYNC_BRANCH}"
           [[ "${SYNC_BRANCH}" != "${DEFAULT_BRANCH}" ]] || { echo "::error::The closeout bot branch cannot be the caller default branch."; exit 1; }
-          [[ -z "${POST_CLOSEOUT_SCRIPT:-}" || "${POST_CLOSEOUT_SCRIPT:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$ ]] || { echo "::error::post-closeout-script must be an npm script name, not a shell command."; exit 1; }
+          [[ -z "${POST_CLOSEOUT_SCRIPT:-}" || "${POST_CLOSEOUT_SCRIPT}" == @auto || "${POST_CLOSEOUT_SCRIPT:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$ ]] || { echo "::error::post-closeout-script must be an npm script name, not a shell command."; exit 1; }
           IFS=$' \t\n' read -r -d '' -a generated_paths < <(printf '%s\0' "${GENERATED_PATHS:-}")
           if [[ -n "${generated_paths[0]:-}" && -z "${POST_CLOSEOUT_SCRIPT:-}" ]]; then
             echo "::error::generated-paths requires a caller npm post-script."
@@ -284,46 +430,299 @@ jobs:
           (cd "${NPM_PROJECT_PATH}" && npm ci --ignore-scripts)
           printf '%s/node_modules/.bin\n' "${NPM_PROJECT_PATH}" >> "${GITHUB_PATH}"
 
+      - name: Check pm CLI host compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, NPM_PROJECT_PATH, PM_GITHUB_VERSION, RUNNER_TEMP } = process.env;
+          const hold = Boolean(process.env.REQUESTED_PM_GITHUB_VERSION);
+          const cli = "@unbrained/pm-cli";
+          const versionPattern = /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0-9]+)?$/;
+          const isVersion = value => typeof value === "string" && versionPattern.test(value) && !/\s/.test(value);
+          const isStable = value => isVersion(value) && !value.includes("-");
+          let release;
+          try { release = JSON.parse(readFileSync(join(RUNNER_TEMP, "pm-github-release.json"), "utf8")); }
+          catch { /* Missing or unreadable selected release metadata. */ }
+          const peer = release?.peerDependencies?.[cli];
+          const minimum = typeof peer === "string" && peer.startsWith(">=") ? peer.slice(2) : undefined;
+          const maximum = release?.devDependencies?.[cli];
+          // A reviewed release may declare the first pm CLI version it is known not to work with.
+          const declared = release?.pmCliIncompatibleFrom;
+          const compare = (left, right) => {
+            const parts = right.split(".").map(BigInt);
+            return left.split(".").map((part, i) => BigInt(part) - parts[i]).find(part => part !== 0n) ?? 0n;
+          };
+          // A declaration at or below the tested ceiling contradicts the recorded range.
+          const range = isStable(minimum) && isStable(maximum) && compare(minimum, maximum) <= 0n
+            && (declared === undefined || isStable(declared) && compare(declared, maximum) > 0n)
+            ? { minimum, maximum } : null;
+
+          let installed = null;
+          try {
+            // Execute the very launcher npm ci added to PATH, without global fallback.
+            // A hard kill bounds this version-only probe: a launcher that traps or
+            // ignores SIGTERM must never hold the job until its own timeout.
+            const version = execFileSync(join(NPM_PROJECT_PATH, "node_modules/.bin/pm"), ["--version"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000, maxBuffer: 4096, killSignal: "SIGKILL" });
+            // Allow one line ending from the CLI; never print malformed output.
+            const line = version.replace(/\r?\n$/, "");
+            if (isVersion(line)) installed = line;
+          } catch { /* Missing, failing or unreadable launcher. */ }
+
+          // A supported host stays silent; every other outcome names its case in the JSON report.
+          let outcome;
+          if (!range || !installed || !isStable(installed)) outcome = "unreadable";
+          else if (compare(installed, minimum) < 0n) outcome = "below_minimum";
+          else if (declared !== undefined && compare(installed, declared) >= 0n) outcome = "declared_incompatible";
+          else if (compare(installed, maximum) > 0n) outcome = "newer_untested";
+
+          if (outcome === "newer_untested") {
+            // One warning annotation and one job-summary line; the run continues.
+            const hint = `pm CLI ${installed} is newer than the newest host this pm-github release was tested with (${maximum}); continuing. `
+              + (hold
+                ? `If the apply step fails, remove or update the pm-github-version hold that selected pm-github ${PM_GITHUB_VERSION}, or move the workflow pin to a newer pm-github release.`
+                : "If the apply step fails, move the workflow pin to a newer pm-github release.");
+            writeFileSync(join(RUNNER_TEMP, "pm-cli-host-compatibility-hint"), `${hint}\n`);
+            // Later failure reports and the alert job quote only this workflow-built text.
+            if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `hint=${hint}\n`);
+            appendFileSync(GITHUB_STEP_SUMMARY, `### pm CLI host compatibility (pm-github ${PM_GITHUB_VERSION})\n\n${hint}\n`);
+            console.log(JSON.stringify({ case: outcome, pm_github_version: PM_GITHUB_VERSION, pm_cli_version: installed, tested_host_range: range, reason: hint }));
+            console.error(`::warning::${hint}`);
+          } else if (outcome) {
+            const evidence = range
+              ? (outcome === "declared_incompatible"
+                ? `pm-github ${PM_GITHUB_VERSION} was tested with pm CLI ${minimum} through ${maximum} and declares pm CLI ${declared} or newer known-incompatible.`
+                : `pm-github ${PM_GITHUB_VERSION} was tested with pm CLI ${minimum} through ${maximum}.`)
+              : `The tested host range for pm-github ${PM_GITHUB_VERSION} could not be verified.`;
+            const host = installed === null
+              ? "The installed pm CLI version is unreadable."
+              : isStable(installed) ? `This repository installs pm CLI ${installed}.`
+                : `This repository installs pm CLI ${installed}, which is not a stable release.`;
+            // Recover the launcher before recommending release changes
+            // based on the installed CLI version.
+            const remedy = installed === null
+              ? "Restore a working caller pm CLI install, then rerun with the current pm-github release."
+              // No extension selection can support a prerelease host; only a stable CLI fixes it.
+              : !isStable(installed)
+                ? (range
+                  ? `Install a stable pm CLI release within the tested range ${minimum} through ${maximum}.`
+                  : "Install a stable pm CLI release, then retry with a release whose tested host range is readable.")
+              : (hold
+                ? `Remove or update the pm-github-version hold that selected pm-github ${PM_GITHUB_VERSION}, or move the workflow pin to a release that supports ${installed}.`
+                : `Move the workflow pin to a release that supports ${installed}.`);
+            const reason = `${evidence} ${host} ${remedy}`;
+            const report = { case: outcome, pm_github_version: PM_GITHUB_VERSION, pm_cli_version: installed, tested_host_range: range, reason };
+            if (outcome === "declared_incompatible") report.declared_incompatible_from = declared;
+            appendFileSync(GITHUB_STEP_SUMMARY, `### pm CLI host compatibility\n\n${reason}\n`);
+            console.log(JSON.stringify(report));
+            console.error(`::error::${reason}`);
+            process.exitCode = 1;
+          }
+          '
+
       # The explicit publication allowlist is the SDK-resolved tracker (except
-      # extensions, locks, checkpoints and extension setup files) and CHANGELOG.md. Nothing else may
-      # change, even if unstaged or untracked. Keep all boundaries on this list.
+      # extensions, locks, checkpoints and extension setup files), declared
+      # artifacts and, for legacy callers, CHANGELOG.md.
       - name: Resolve sync commit scope
+        id: sync_scope
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           PM_SYNC_TRACKER="$(cd "${NPM_PROJECT_PATH}" && node --input-type=module -e 'import { resolvePmRoot } from "@unbrained/pm-cli/sdk"; import { relative } from "node:path"; const p = relative(process.env.GITHUB_WORKSPACE, resolvePmRoot(process.env.GITHUB_WORKSPACE)); if (!p || p === ".." || p.startsWith("../") || /[\r\n]/.test(p)) throw new Error("Sync tracker must be inside the repository"); process.stdout.write(p);')"
           export PM_SYNC_TRACKER
           printf 'PM_SYNC_TRACKER=%s\n' "${PM_SYNC_TRACKER}" >> "${GITHUB_ENV}"
-          cat > "${RUNNER_TEMP}/pm-github-sync-scope.sh" <<'SCOPE'
+          # Load the shared probe from the reusable workflow commit.
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the changelog probe commit."; exit 1; }
+          changelog_probe="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs")"
+          probe_digest="$(printf '%s\n' "${changelog_probe}" | command -p sha256sum)"
+          [[ "${probe_digest%% *}" == "d3be84670ebbb65ab6c7521ab58b75b9373e78d651129dc4fd92d19dea82ff4b" ]] ||
+            { echo "::error::The changelog probe did not match its pinned digest."; exit 1; }
+          changelog_policy="$(node --input-type=module - <<< "${changelog_probe}")"
+          [[ "${changelog_policy}" == legacy_changelog=true || "${changelog_policy}" == legacy_changelog=false ]] ||
+            { echo "::error::Invalid changelog capability verdict."; exit 1; }
+          PM_GITHUB_SCOPE_VERIFIER="$(node --input-type=module - --print-scope-verifier <<< "${changelog_probe}")"
+          scope_body=$(command -p cat <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
-            local diagnostic="${RUNNER_TEMP}/pm-github-diagnostic.json"
-            local patch="${RUNNER_TEMP}/pm-github-diagnostic.patch"
-            pm github workflow-diagnostic --report "${report_file}" --error-file "${error_file}" --diff "${diff_file}" --json > "${diagnostic}"
+            local publication="${4:-No branch was published.}" safe_fallback="${5:-}"
+            local diagnostic="${RUNNER_TEMP}/pm-github-diagnostic.json" patch="${RUNNER_TEMP}/pm-github-diagnostic.patch" compatibility_hint=""
+            # Only the preflight hint grammar is allowed in a failure annotation.
+            local hint_pattern='^pm CLI (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2} is newer than the newest host this pm-github release was tested with \((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\); continuing\. If the apply step fails, (move the workflow pin to a newer pm-github release\.|remove or update the pm-github-version hold that selected pm-github (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9]+)?, or move the workflow pin to a newer pm-github release\.)$'
+            if [[ -s "${RUNNER_TEMP}/pm-cli-host-compatibility-hint" ]]; then
+              IFS= read -r compatibility_hint < "${RUNNER_TEMP}/pm-cli-host-compatibility-hint" && [[ "${compatibility_hint}" =~ ${hint_pattern} ]] || compatibility_hint=""
+            fi
+            if ! pm github workflow-diagnostic --report "${report_file}" --error-file "${error_file}" --diff "${diff_file}" --json > "${diagnostic}" 2>/dev/null ||
+              ! jq -se 'length == 1 and (.[0].reason | type == "string")' "${diagnostic}" >/dev/null 2>&1; then
+              printf '::error::%s%s %s\n' "${compatibility_hint:+${compatibility_hint} }" "${safe_fallback:-Failure diagnostic unavailable. Review the failed step before retrying.}" "${publication}"
+              return 0
+            fi
             { printf '%s\n' '--- /dev/null' '+++ b/workflow-diagnostic.txt' '@@ -0,0 +1 @@'; jq -r '"+" + (.reason | gsub("[\\r\\n]"; " "))' "${diagnostic}"; } > "${patch}"
             if pm github gate --diff "${patch}" --json > "${RUNNER_TEMP}/pm-github-diagnostic-gate.json" 2> "${RUNNER_TEMP}/pm-github-diagnostic-gate.err"; then
-              jq -r '"::error::" + (.reason | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
+              jq -r --arg hint "${compatibility_hint}" --arg publication "${publication}" '"::error::" + (if $hint == "" then "" else $hint + " " end) + (.reason | sub("No branch was published\\.$"; $publication) | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
             else
-              echo "::error::Failure diagnostic blocked by the privacy gate; review source content before retrying. No branch was published."
+              echo "::error::${compatibility_hint:+${compatibility_hint} }Failure diagnostic blocked by the privacy gate; review source content before retrying. ${publication}"
             fi
+          }
+          # Scan complete generated text in the same added-diff form as a tracker change.
+          gate_closeout_text() {
+            local content_file="$1" public_name="$2" patch="${RUNNER_TEMP}/pm-github-closeout-text.patch"
+            {
+              printf '%s\n' '--- /dev/null' "+++ b/${public_name}"
+              printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${content_file}")"
+              sed 's/^/+/' "${content_file}"
+            } > "${patch}"
+            pm github gate --diff "${patch}" --json
+          }
+          # Compare the bytes Git would stage, including its clean conversion.
+          # An existing index entry must already match before we reuse its path.
+          place_closeout_report() {
+            local input="$1" target="$2" expected="$3"
+            # Git exempts tracked paths from ignore rules. Accept only status 1
+            # (not ignored), and let reservation try the alternate otherwise.
+            if git check-ignore --quiet -- "./${target}"; then
+              return 1
+            else
+              [[ $? == 1 ]] || return 1
+            fi
+            if git --literal-pathspecs ls-files --error-unmatch -- "${target}" >/dev/null 2>&1; then
+              [[ "$(git rev-parse --verify ":${target}" 2>/dev/null)" == "${expected}" ]] || return 1
+            elif git cat-file -e "HEAD:${target}" 2>/dev/null; then
+              # Respect a staged deletion even if a worktree file is present.
+              return 1
+            elif [[ ! -e "${target}" && ! -L "${target}" ]]; then
+              [[ "$(git hash-object --path="${target}" -- "${input}" 2>/dev/null)" == "${expected}" ]] || return 1
+              cp --no-clobber --no-target-directory -- "${input}" "${target}" || return 1
+            fi
+            [[ -f "${target}" && ! -L "${target}" ]] &&
+              [[ "$(git hash-object --path="${target}" -- "${target}" 2>/dev/null)" == "${expected}" ]]
+          }
+          # Each blob stays below GitHub’s 50 MiB warning and 100 MiB block.
+          closeout_report_blob_limit=16777216
+          reserve_closeout_report() {
+            local input="$1" target="$2" expected fingerprint bytes
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes > closeout_report_blob_limit )); then
+              echo "::error::A closeout report file exceeds the Git blob budget." >&2
+              return 1
+            fi
+            expected="$(git hash-object --no-filters -- "${input}")" || return 1
+            if ! place_closeout_report "${input}" "${target}" "${expected}"; then
+              fingerprint="$(sha256sum < "${input}")" || return 1
+              target="${target%.*}-${fingerprint%% *}.${target##*.}"
+              if ! place_closeout_report "${input}" "${target}" "${expected}"; then
+                echo "::error::Cannot reserve the closeout report path. Both destinations are ignored, occupied by different content, or unavailable." >&2
+                return 1
+              fi
+            fi
+            printf '%s\n' "${target}"
+          }
+          # Record every output so the staged and committed blobs can be verified.
+          record_closeout_report_file() {
+            local input="$1" target="$2" receipt="$3" stored
+            stored="$(reserve_closeout_report "${input}" "${target}")" || return 1
+            printf '%s\0%s\0' "${input}" "${stored}" >> "${receipt}" || return 1
+            printf '%s\n' "${stored}"
+          }
+          # Keep ordinary reports as JSON. Larger reports use ordered UTF-8 parts
+          # and a Markdown table of contents with links relative to the index.
+          prepare_closeout_report() {
+            local input="$1" target="$2" receipt="$3" bytes directory digest piece stored
+            local marker='-- end of closeout part --'
+            : > "${receipt}" || return 1
+            bytes="$(wc -c < "${input}")" || return 1
+            if (( bytes <= closeout_report_blob_limit )); then
+              record_closeout_report_file "${input}" "${target}" "${receipt}"
+              return
+            fi
+            digest="$(sha256sum < "${input}")" || return 1
+            digest="${digest%% *}"
+            directory="$(mktemp -d "${RUNNER_TEMP}/pm-github-closeout-parts.XXXXXXXX")" || return 1
+            if ! node --input-type=module - "${input}" "${directory}" "${closeout_report_blob_limit}" "${marker}" <<'REPORT_PARTS'
+          import { closeSync, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          const [input, directory, byteLimit, marker] = process.argv.slice(2);
+          // A cut inside a JSON string can leave significant trailing spaces.
+          const trailer = Buffer.from(marker + "\n");
+          const limit = Number(byteLimit) - trailer.length;
+          const buffer = Buffer.alloc(limit + 1);
+          const fd = openSync(input, "r");
+          try {
+            const { size } = fstatSync(fd);
+            for (let offset = 0, part = 1; offset < size; part++) {
+              const length = Math.min(buffer.length, size - offset);
+              for (let read = 0; read < length;) {
+                const count = readSync(fd, buffer, read, length - read, offset + read);
+                if (count === 0) throw new Error("Closeout report ended unexpectedly.");
+                read += count;
+              }
+              let end = Math.min(limit, length);
+              if (end < length) {
+                // Prefer a nearby newline. A single long line can still span parts.
+                const newline = buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
+                if (newline >= limit / 2) end = newline;
+                else while ((buffer[end] & 0xc0) === 0x80) end--;
+              }
+              const name = "part-" + String(part).padStart(8, "0") + ".txt";
+              writeFileSync(join(directory, name), Buffer.concat([buffer.subarray(0, end), trailer]));
+              offset += end;
+            }
+          } finally {
+            closeSync(fd);
+          }
+          REPORT_PARTS
+            then
+              return 1
+            fi
+            {
+              printf '# Closeout report parts\n\n'
+              printf 'Download the raw parts. Remove the final `%s` marker and its terminating newline from each part. Concatenate the remaining bytes in the listed order to recover the JSON report.\n\n' "${marker}"
+              printf 'Bytes: %s\n\nSHA-256: `%s`\n\n' "${bytes}" "${digest}"
+              local number=0
+              for piece in "${directory}"/part-*.txt; do
+                stored="$(record_closeout_report_file "${piece}" "${target%.json}-${digest}-${piece##*/}" "${receipt}")" || return 1
+                number=$((number + 1))
+                printf -- '- [Part %s](%s)\n' "${number}" "${stored##*/}"
+              done
+            } > "${directory}/index.md" || return 1
+            record_closeout_report_file "${directory}/index.md" "${target%.json}-parts.md" "${receipt}"
+          }
+          verify_closeout_report() {
+            local revision="$1" receipt="$2" input target
+            [[ -s "${receipt}" ]] || return 1
+            while IFS= read -r -d '' input; do
+              IFS= read -r -d '' target || return 1
+              git show "${revision}:${target}" 2>/dev/null | cmp -s -- "${input}" - || return 1
+            done < "${receipt}"
+            [[ -z "${input}" ]]
           }
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
-          mapfile -t sync_scope < <(printf '%s\n' \
+          legacy_changelog="${legacy_changelog:-true}"
+          mapfile -t tracker_scope < <(printf '%s\n' \
             ":(top,literal)${PM_SYNC_TRACKER}" \
-            ':(top,literal)CHANGELOG.md' \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/extensions" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/locks" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/checkpoints" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/settings.json" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/history/_workspace.jsonl")
-          tracker_scope=("${sync_scope[0]}" "${sync_scope[@]:2}")
           IFS=$' \t\n' read -r -d '' -a generated_paths < <(printf '%s\0' "${GENERATED_PATHS:-}")
           generated_scope=()
           for generated_path in "${generated_paths[@]}"; do
             generated_scope+=(":(top,literal)${generated_path}")
           done
-          sync_scope+=("${generated_scope[@]}")
+          sync_scope=("${tracker_scope[0]}")
+          if [[ "${legacy_changelog}" == true ]]; then
+            sync_scope+=(':(top,literal)CHANGELOG.md')
+          fi
+          sync_scope+=("${tracker_scope[@]:1}" "${generated_scope[@]}")
           check_generated_paths_clean() {
             [[ -n "${generated_paths[0]:-}" ]] || return 0
             local changed generated_path
@@ -370,8 +769,29 @@ jobs:
               fi
             done
           }
+          caller_changelog_status() {
+            git --literal-pathspecs status --porcelain=v1 --untracked-files=all --ignored=matching -- CHANGELOG.md
+          }
+          check_pending_changelog_clean() {
+            [[ "${legacy_changelog}" == false ]] || return 0
+            local changed
+            changed="$(caller_changelog_status)" || return 1
+            if [[ -n "${changed}" || ( -d CHANGELOG.md && ! -L CHANGELOG.md ) ]]; then
+              echo "::error::Changed path outside sync commit scope: CHANGELOG.md"
+              return 1
+            fi
+          }
+          restore_caller_changelog() {
+            if git cat-file -e HEAD:CHANGELOG.md 2>/dev/null; then
+              git --literal-pathspecs restore --source=HEAD --staged --worktree -- CHANGELOG.md
+            else
+              git --literal-pathspecs rm -q --cached --ignore-unmatch -- CHANGELOG.md
+              rm -f -- CHANGELOG.md
+            fi
+          }
           check_sync_scope() {
-            check_sync_setup_clean
+            check_sync_setup_clean || return 1
+            check_pending_changelog_clean || return 1
             local entry path failed=0
             git status --porcelain=v1 -z --untracked-files=all > "${RUNNER_TEMP}/pm-github-sync-status"
             while IFS= read -r -d '' entry; do
@@ -390,7 +810,7 @@ jobs:
                   "$1" == "${PM_SYNC_TRACKER}/locks" || "$1" == "${PM_SYNC_TRACKER}/locks/"* || \
                   "$1" == "${PM_SYNC_TRACKER}/checkpoints" || "$1" == "${PM_SYNC_TRACKER}/checkpoints/"* ]]; then
               : # Runtime paths are deliberately outside the publication allowlist.
-            elif [[ "$1" == "${PM_SYNC_TRACKER}/"* || "$1" == CHANGELOG.md ]]; then
+            elif [[ "$1" == "${PM_SYNC_TRACKER}/"* || ( "$1" == CHANGELOG.md && "${legacy_changelog}" == true ) ]]; then
               return 0
             fi
             local generated_path
@@ -402,7 +822,7 @@ jobs:
           }
           changelog_policy_hash() {
             local index_hash worktree_hash
-            index_hash="$(git ls-files --stage -z -- "${sync_scope[@]}" | sha256sum)" || return 1
+            index_hash="$(git ls-files --stage -z -- "${sync_scope[@]}" ':(top,literal)CHANGELOG.md' | sha256sum)" || return 1
             # Hash raw bytes in addition to index entries so clean filters cannot
             # hide changes from the policy, and new paths and deletions are visible.
             worktree_hash="$(
@@ -457,10 +877,44 @@ jobs:
               fi
             done
           }
+          run_caller_post_script() {
+            local script="$1" have_candidate="$2" changed
+            check_pending_changelog_clean || return 1
+            if [[ "${legacy_changelog}" == true ]]; then
+              echo "::notice::Keeping legacy changelog behavior. Install pm-changelog 2026.12.4 or newer for tracker-only changelog publication."
+            fi
+            if [[ "${script}" == @auto ]]; then
+              if [[ "${legacy_changelog}" == false && -z "${generated_paths[0]:-}" ]]; then
+                return 0
+              fi
+              script=changelog:full
+            elif [[ "${script}" == changelog:full && "${legacy_changelog}" == false ]]; then
+              echo "::notice::Explicit changelog:full is deprecated for changelog-only automation. The hook still runs and its CHANGELOG.md output is discarded. Omit the override if it only regenerates the changelog."
+            fi
+            if [[ -n "${generated_paths[0]:-}" ]]; then
+              run_generated_post_script "${script}" "${have_candidate}"
+            elif [[ -n "${script}" ]]; then
+              (cd "${NPM_PROJECT_PATH}" && npm run --if-present "${script}")
+            else
+              return 0
+            fi
+            if [[ "${legacy_changelog}" == false ]]; then
+              # The clean precondition makes this hook's output safe to discard.
+              # Reject a directory instead of treating nested files as changelog output.
+              if [[ -d CHANGELOG.md && ! -L CHANGELOG.md ]]; then
+                check_pending_changelog_clean || return 1
+              fi
+              changed="$(caller_changelog_status)"
+              if [[ -n "${changed}" ]]; then
+                restore_caller_changelog
+              fi
+            fi
+          }
           gate_sync_change() {
             check_sync_scope
             stage_sync_paths "${tracker_scope[@]}" "${generated_scope[@]}"
-            if [[ -e CHANGELOG.md ]] || git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; then
+            if [[ "${legacy_changelog}" == true ]] &&
+              { [[ -e CHANGELOG.md ]] || git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; }; then
               git --literal-pathspecs add -- CHANGELOG.md
             fi
             git diff --cached --name-only -z --no-renames -- "${sync_scope[@]}" > "${RUNNER_TEMP}/pm-github-sync-commit-paths"
@@ -472,16 +926,39 @@ jobs:
             pm github gate --diff "${RUNNER_TEMP}/pm-github-sync.patch" --json
           }
           SCOPE
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          )
+          scope_contents="${changelog_policy}"$'\n'"${scope_body}"
+          printf '%s\n' "${scope_contents}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          # Bind the in-memory bytes, never a second read of mutable runner state.
+          scope_digest="$(printf '%s\n' "${scope_contents}" | command -p sha256sum)"
+          PM_GITHUB_SCOPE_SHA256="${scope_digest%% *}"
+          {
+            printf 'sha256=%s\n' "${PM_GITHUB_SCOPE_SHA256}"
+            printf 'verifier<<SCOPE_VERIFIER\n%s\nSCOPE_VERIFIER\n' "${PM_GITHUB_SCOPE_VERIFIER}"
+          } >> "${GITHUB_OUTPUT}"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_generated_paths_clean
 
       # Restore only these two files inside the bounded setup windows.
       # Refuse existing edits (including ignored files) before claiming ownership.
       - name: Require clean setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
 
       - name: Install pinned pm-github extension
@@ -510,13 +987,21 @@ jobs:
       # Runtime setup must be absent from every publication/privacy scan.
       # Save it outside the checkout only for the bounded strict-health step.
       - name: Isolate workflow setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p -- "${RUNNER_TEMP}/pm-github-setup"
           cp -p -- .gitattributes "${RUNNER_TEMP}/pm-github-setup/attributes"
           cp -p -- "${PM_SYNC_TRACKER}/extensions/.managed-extensions.json" "${RUNNER_TEMP}/pm-github-setup/registry"
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           restore_workflow_setup_artifacts
 
       - name: Verify gate is available
@@ -524,11 +1009,18 @@ jobs:
 
       - name: Close delivered tracker items
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           # Full history catches up after missed schedules; the command skips terminal items.
           # Keep the report private until the proposed change has passed the privacy gate.
           required_args=()
@@ -540,10 +1032,28 @@ jobs:
             report_workflow_failure "${RUNNER_TEMP}/pm-github-closeout.json" "${RUNNER_TEMP}/pm-github-closeout.err"
             exit 1
           fi
-          jq -e '.command == "github closeout" and .dry_run == false and .failed == 0 and (.closed | type == "number")' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null
+          # Require a single complete closeout receipt before projecting public evidence.
+          # A dependent-hold row carries its blocker evidence in missing_evidence without
+          # delivery candidates, so candidate-less review rows are valid only with evidence.
+          if ! jq -se '
+            def number_id: type == "number" and . >= 1 and floor == .;
+            length == 1 and (.[0] | .command == "github closeout" and .dry_run == false and .failed == 0
+              and (.closed | type == "number" and . >= 0 and floor == .)
+              and (if has("checks") then (.checks | type == "array" and all(.[];
+                (.pr | number_id) and (.code | type == "string") and (.rule | type == "string") and (.reason | type == "string"))) else true end)
+              and (.plan | type == "array" and all(.[];
+                (.item | type == "string") and (.pr | number_id) and (.code | type == "string")
+                and (.reason | type == "string")
+                and (.action == "close" or .action == "skip" or .action == "needs_review" or .action == "refuse")
+                and (if has("candidates") then (.candidates | type == "array" and all(.[]; number_id)) else .action != "needs_review" or has("missing_evidence") end)
+                and (if has("missing_evidence") then (.missing_evidence | type == "array" and all(.[];
+                  (.pr | number_id) and (.code | type == "string") and (.reason | type == "string"))) else true end))))
+          ' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null 2>&1; then
+            echo "::error::Malformed closeout receipt. Cannot publish review evidence."
+            exit 1
+          fi
           # Only a local tracker refusal makes missing head evidence actionable.
           # Foreign, terminal, excluded and unlinked PRs cannot block this run.
-          jq -e 'all(.plan[]; (.code | type) == "string")' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null
           if jq -e 'any(.plan[]; .action == "skip" and (.code == "head_evidence_unavailable" or .code == "required_checks_unverified"))' "${RUNNER_TEMP}/pm-github-closeout.json" >/dev/null; then
             report_workflow_failure "${RUNNER_TEMP}/pm-github-closeout.json" /dev/null
             exit 1
@@ -556,60 +1066,303 @@ jobs:
           # Persist only safe attribution facts so an all-held run can still open a review PR.
           # A close-policy refusal is per-item actionable data, so it joins the same review
           # artifact: the item stays open and the refusal must stay visible after publication.
-          review_file="${PM_SYNC_TRACKER}/closeout-review.json"
+          review_file=""
           review_count="$(jq '([.plan[] | select(.action == "needs_review")] | length) + ([.plan[] | select(.action == "refuse")] | length)' "${RUNNER_TEMP}/pm-github-closeout.json")"
           if [[ "${review_count}" != 0 ]]; then
             jq '
+              def distinct_decisions: unique_by([.item, .reason, .pr, .candidates, .missing_evidence]);
               ([.plan[] | select(.action == "refuse")
                 | {item, action, pr: (first(.missing_evidence[]? | select(.code == "close_refused") | .pr) // .pr), reason}
                   + (if .candidates then {candidates} else {} end)
-                  + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item)) as $refused
+                  + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions) as $refused
               | {needs_review: ([.plan[] | select(.action == "needs_review")
-                  | {item, action, candidates} + (if .missing_evidence then {missing_evidence} else {} end)] | unique_by(.item))}
+                  | {item, action, reason}
+                    + (if .candidates then {candidates} else {} end)
+                    + (if .missing_evidence then {missing_evidence} else {} end)] | distinct_decisions)}
                 + (if ($refused | length) > 0 then {refused: $refused} else {} end)
-            ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${review_file}"
-          elif [[ -f "${review_file}" ]]; then
-            rm -- "${review_file}"
+            ' "${RUNNER_TEMP}/pm-github-closeout.json" > "${RUNNER_TEMP}/pm-github-closeout-review.json"
+            gate_closeout_text "${RUNNER_TEMP}/pm-github-closeout-review.json" closeout-review.json
+            review_file="$(prepare_closeout_report "${RUNNER_TEMP}/pm-github-closeout-review.json" \
+              "${PM_SYNC_TRACKER}/closeout-review.json" "${RUNNER_TEMP}/pm-github-closeout-review.paths")"
           fi
           printf 'CLOSEOUT_REVIEW=%s\n' "${review_count}" >> "${GITHUB_ENV}"
+          printf 'CLOSEOUT_REVIEW_FILE=%s\n' "${review_file}" >> "${GITHUB_ENV}"
           printf 'CLOSEOUT_CLOSED=%s\n' "$(jq -r '.closed' "${RUNNER_TEMP}/pm-github-closeout.json")" >> "${GITHUB_ENV}"
 
-      - name: Run caller post-closeout script
+      - name: Prepare bounded closeout publication
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GENERATED_PATHS:-}" =~ [^[:space:]] ]]; then
-            source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-            have_candidate=true
-            if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
-            run_generated_post_script "${POST_CLOSEOUT_SCRIPT}" "${have_candidate}"
-          elif [[ -n "${POST_CLOSEOUT_SCRIPT}" ]]; then
-            (cd "${NPM_PROJECT_PATH}" && npm run --if-present "${POST_CLOSEOUT_SCRIPT}")
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          rm -f -- "${RUNNER_TEMP}/pm-github-closeout-overflow" "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          check_sync_scope
+          stage_sync_paths "${tracker_scope[@]}"
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
+             ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
+            echo "::error::The staged closeout review report differs from the generated evidence."
+            exit 1
           fi
+          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
+            exit 0
+          fi
+          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
+          : > "${links_file}"
+          while IFS= read -r changed; do
+            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
+              item_id="${changed##*/}"
+              item_id="${item_id%.toon}"
+              # The default-branch link is the permanent one after merge; the branch link
+              # shows the proposed item while the review PR is open.
+              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
+            fi
+          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+            review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${review_url_path}" >> "${links_file}"
+          fi
+          if [[ ! -s "${links_file}" ]]; then
+            echo "::error::Closeout changed tracker state but no item link could be generated."
+            exit 1
+          fi
+          # The receipt retains head checks after selection but omits the
+          # original commit read for superseded candidates. Report a separate,
+          # bounded recheck without publishing any GitHub response content.
+          commit_reads="${RUNNER_TEMP}/pm-github-closeout-commit-reads.jsonl"
+          : > "${commit_reads}"
+          recheck_request() {
+            case "${recheck_kind}" in
+              metadata)
+                gh api "${recheck_endpoint}" |
+                  jq -ser --argjson pr "${recheck_value}" --arg repo "${REPOSITORY}" '
+                    select(length == 1) | .[0] | select(.number == $pr and .merged == true
+                      and (.base.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))
+                    | .commits | select(type == "number" and . >= 0 and floor == .)'
+                ;;
+              commits)
+                gh api "${recheck_endpoint}" --paginate |
+                  jq -se --argjson expected "${recheck_value}" '
+                    length > 0 and all(.[]; type == "array") and
+                    (add | length == $expected and all(.[]; .commit.message | type == "string" and length > 0))'
+                ;;
+              *) return 2 ;;
+            esac
+          }
+          export -f recheck_request
+          recheck_deadline=$((SECONDS + 30))
+          # A single hard timeout covers each API call and its validation.
+          # Literal durations keep the command visible to release attestation.
+          recheck_api() {
+            local -x recheck_kind="$1" recheck_endpoint="$2" recheck_value="$3"
+            local remaining=$((recheck_deadline - SECONDS))
+            (( remaining > 0 )) || return 124
+            case "${remaining}" in
+              1) timeout --signal=KILL 1s bash -o pipefail -c recheck_request ;;
+              2) timeout --signal=KILL 2s bash -o pipefail -c recheck_request ;;
+              3) timeout --signal=KILL 3s bash -o pipefail -c recheck_request ;;
+              4) timeout --signal=KILL 4s bash -o pipefail -c recheck_request ;;
+              *) timeout --signal=KILL 5s bash -o pipefail -c recheck_request ;;
+            esac 2>/dev/null
+          }
+          while IFS= read -r pr; do
+            (( SECONDS < recheck_deadline )) || break
+            endpoint="repos/${REPOSITORY}/pulls/${pr}"
+            status=unavailable
+            if expected="$(recheck_api metadata "${endpoint}" "${pr}")" &&
+              recheck_api commits "${endpoint}/commits?per_page=100" "${expected}" >/dev/null; then
+              status=readable
+            fi
+            jq -nc --argjson pr "${pr}" --arg status "${status}" '{$pr, $status}' >> "${commit_reads}"
+          done < <(jq -r '[.plan[] | select(.code == "duplicate_selection") | .pr] | unique[]' "${RUNNER_TEMP}/pm-github-closeout.json")
+
+          # Keep actionable decisions, informational candidate evidence, and counts.
+          summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
+          jq --slurpfile commit_reads "${commit_reads}" '.plan as $all
+            | def routine: .code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged";
+              def decision_fields: {item, pr, action, code} + (if has("candidates") then {candidates} else {} end)
+                + (if has("missing_evidence") then {missing_evidence} else {} end);
+              INDEX(.checks[]?; .pr | tostring) as $checks
+            | INDEX($commit_reads[]; .pr | tostring) as $reads
+            | [$all[] | select(routine | not) | {reason} as $explanation | decision_fields
+                | if .action == "skip" and .code != "not_delivery" then .action = "refuse" else . end
+                | if .action == "needs_review" or .action == "refuse" then . + $explanation else . end] as $plan
+            | {plan: $plan,
+               counts: {close: ([$plan[] | select(.action == "close")] | length),
+                        refuse: ([$plan[] | select(.action == "refuse")] | length),
+                        skip: ([$plan[] | select(.action == "skip")] | length),
+                        needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
+               skipped: ([$all[] | select(routine)] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}
+              + ([$all[] | select(routine and (.code == "duplicate_selection" or has("candidates") or has("missing_evidence")))
+                  | decision_fields | (.pr | tostring) as $pr
+                  | if .code == "duplicate_selection" then
+                      . + {commit_evidence: {selection: "unreported", recheck: ($reads[$pr].status // "not_checked")}}
+                        + (if $checks[$pr] then {check_evidence: ($checks[$pr] | {code, rule, reason})} else {} end)
+                    else . end]
+                 | if length == 0 then {} else {skipped_evidence: .} end)' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
+          # The PR title, summary sentence and commit message all come from the
+          # per-action counts the projection above derived from the same plan
+          # JSON the run wrote, never from a second computation. A plan without
+          # a close action publishes review evidence, never closure wording.
+          closeout_publication_text() {
+            local counts
+            counts="$(jq -r '"close \(.counts.close), skip \(.counts.skip), refuse \(.counts.refuse), needs_review \(.counts.needs_review)"' "${summary_file}")"
+            if [[ "$(jq -r '.counts.close' "${summary_file}")" != 0 ]]; then
+              printf '%s\n' "chore(pm): close items delivered by merged pull requests"
+              printf '%s\n' "The closeout command verified delivery and head checks for closed items. Items held for review remain open. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
+            else
+              printf '%s\n' "chore(pm): record merged-PR closeout review candidates"
+              printf '%s\n' "No items were closed by this closeout run; it records merged-PR closeout review candidates only. Plan actions: ${counts}; items held for review remain open. The proposed commit passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
+            fi
+          }
+          mapfile -t closeout_publication < <(closeout_publication_text)
+          if [[ ${#closeout_publication[@]} != 2 || -z "${closeout_publication[0]}" || -z "${closeout_publication[1]}" ]]; then
+            echo "::error::Cannot derive the closeout PR title and summary from the plan action counts."
+            exit 1
+          fi
+          printf '%s\n' "${closeout_publication[0]}" > "${RUNNER_TEMP}/pm-github-closeout-title"
+          closeout_summary="${closeout_publication[1]}"
+          gate_closeout_text "${summary_file}" closeout-summary.json
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          closeout_body_intro() {
+            printf '%s\n\n' "Automated pm-github merged-PR closeout for ${REPOSITORY}."
+            printf '%s\n\n' "${closeout_summary}"
+            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+              printf '%s\n\n' "Automatic merge is disabled because the plan holds items for review (delivery attribution or policy-refused closes); every candidate, evidence gap and refusal requires human review before landing. Any previous auto-merge request was explicitly disabled before this run."
+            fi
+          }
+          {
+            closeout_body_intro
+            printf '%s\n\n' "Tracker items changed:"
+            cat "${links_file}"
+            printf '\n%s\n\n%s\n' 'Closeout plan (routine skips counted by reason):' '```json'
+            cat "${summary_file}"
+            printf '%s\n' '```'
+          } > "${body_file}"
+          # UTF-8 bytes conservatively bound GitHub's character count. Compare
+          # the complete rendered body, including its Markdown and trailing newline.
+          if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
+            report_path="$(prepare_closeout_report "${summary_file}" "${PM_SYNC_TRACKER}/closeout-summary.json" \
+              "${RUNNER_TEMP}/pm-github-closeout-summary.paths")"
+            stage_sync_paths "${tracker_scope[@]}"
+            if ! verify_closeout_report "" "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
+              echo "::error::The staged closeout summary differs from the generated evidence."
+              exit 1
+            fi
+            {
+              closeout_body_intro
+              printf '%s\n\n' "The inline decisions and tracker links exceeded the PR body budget. The complete report linked below contains all actionable decisions and the reported candidate evidence."
+              printf '%s\n\n%s\n' 'Routine skip counts and action totals:' '```json'
+              jq 'del(.plan, .skipped_evidence)' "${summary_file}"
+              printf '%s\n\n' '```'
+            } > "${body_file}"
+            printf '%s\n' "${report_path}" > "${RUNNER_TEMP}/pm-github-closeout-overflow"
+          fi
+          # Caller generators can read the index. Freeze their tracker inputs
+          # only after every workflow-owned report has been staged.
+          git write-tree > "${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+
+      # The npm script and its lifecycle hooks can read and log the index.
+      - name: Gate prepared closeout changes
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          gate_sync_change
+
+      - name: Run caller post-closeout script
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          have_candidate=true
+          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]]; then have_candidate=false; fi
+          run_caller_post_script "${POST_CLOSEOUT_SCRIPT:-}" "${have_candidate}"
 
       # Check every changed path immediately after the caller script. Extension
       # setup files stay outside the patch and are restored before publication.
-      - name: Gate tracker and regenerated changelog
+      - name: Gate proposed commit
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
+
+      - name: Verify prepared closeout tracker
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          snapshot="${RUNNER_TEMP}/pm-github-closeout-tracker.tree"
+          if [[ -f "${snapshot}" ]]; then
+            IFS= read -r prepared_tree < "${snapshot}"
+            if ! git diff --cached --quiet "${prepared_tree}" -- "${tracker_scope[@]}"; then
+              echo "::error::The caller post-script changed the prepared tracker. Generate artifacts from the staged tracker without changing its inputs."
+              exit 1
+            fi
+          fi
 
       # The caller check can log a diff. Run it after the privacy scan and only
       # when publication is needed, so no-op runs can clean up stale review PRs.
       - name: Check caller changelog policy
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           before="$(changelog_policy_hash)"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
             printf '%s\n' "${before}" > "${RUNNER_TEMP}/pm-github-changelog-policy.hash"
             exit 0
           fi
           if ! (cd "${NPM_PROJECT_PATH}" && npm run --if-present changelog:check); then
-            echo "::error::Caller changelog policy failed (npm run changelog:check). Verify that the declared post-script produces the expected changelog."
+            echo "::error::Caller changelog policy failed (npm run changelog:check). Verify the caller uses a read-only policy that accepts the proposed changes."
             exit 1
           fi
           after="$(changelog_policy_hash)"
@@ -622,10 +1375,18 @@ jobs:
       # No caller code runs while runtime setup is temporarily active for health.
       # Check the baseline first and restore even on failure, before any later gate.
       - name: Verify strict pm health
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
           trap restore_workflow_setup_artifacts EXIT
           cp -p -- "${RUNNER_TEMP}/pm-github-setup/attributes" .gitattributes
@@ -674,108 +1435,185 @@ jobs:
 
       - name: Commit gated closeout changes and open review PR
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+          CALLING_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          trap 'echo "::error::Closeout publication refused; token requires contents:write and pull-requests:write, and repository settings must allow Actions to create PRs."' ERR
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           verify_changelog_policy
           gate_sync_change
-          # gh pr list --head matches branch names, and a fork can open a PR
-          # from a branch with the same name, so filter the results to PRs whose
-          # head repository is this repository (never trust .[0] alone).
-          own_open_pr() {
-            gh pr list -R "${REPOSITORY}" --head "${SYNC_BRANCH}" --base "${DEFAULT_BRANCH}" --state open \
-              --json number,headRepository,headRepositoryOwner,isCrossRepository \
-              | jq -r --arg repository "${REPOSITORY}" \
-                '[ .[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository) | .number ][0] // empty'
-          }
-          close_own_open_pr() {
-            local number
-            number="$(own_open_pr)"
-            if [[ -n "${number}" ]]; then
-              gh pr close "${number}" -R "${REPOSITORY}" --comment "No delivered tracker items remain to close; closing this review PR."
+          # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
+          cleanup_pr_api() (
+            local result trace status retry_at
+            trace="$(mktemp)" || return 1
+            trap 'rm -f -- "$trace"' EXIT
+            if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
+              printf '%s' "$result"
+              return 0
             fi
+            # A provider wait stops the whole cleanup, not just this PR.
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
+              !/^< [[:alnum:]-]+:/ { headers=0 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
+              /^(gh:|GraphQL:)/ {
+                msg=tolower($0)
+                if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
+                if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
+              }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                quota_exhausted=(remaining == 0 && remaining != "")
+                deadline=(quota_exhausted ? now : now+60)
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                }
+                if (quota_exhausted) {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  quota_deadline=(reset > now ? reset : now+1)
+                  if (quota_deadline > deadline) deadline=quota_deadline
+                }
+                printf "3|%.0f\n", deadline
+              }
+            ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
+            if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
+            fi
+            return "$status"
+          )
+
+          cleanup_owned_prs_inline() {
+            local cleanup_branch="$1" mode="$2" base="${3:-}" lease="${4:-}"
+            local repo="$CALLING_REPOSITORY" pages owned number id head armed receipt status failed=0
+            local refused="${CLOSEOUT_DISARM_REFUSED_PRS:-}"
+            local -a filters=(-f "head=${repo%%/*}:$cleanup_branch" -f state=open -F per_page=100)
+            if [[ -z "$repo" || -z "$cleanup_branch" || ( "$mode" == close && -z "$base" ) ]]; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup is missing the repository or expected branches.' >&2
+              return 1
+            fi
+            [[ -z "$base" ]] || filters+=(-f "base=$base")
+            pages="$(cleanup_pr_api "repos/$repo/pulls" --method GET --paginate "${filters[@]}")" || {
+              status=$?
+              if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout && -z "$base" ]]; then
+                printf 'CLOSEOUT_DISARM_LOOKUP_REFUSED=true\n' >> "$GITHUB_ENV"
+              fi
+              echo '::error title=PR_CLEANUP_LOOKUP::Inline cleanup could not read open PRs. Inspect the automation PRs before rerunning.' >&2
+              return 1
+            }
+            owned="$(jq -ces --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" '
+              if length == 0 or any(.[]; type != "array") then error("Invalid PR pages") else
+                [.[][] | select(.state == "open" and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+                  and .head.ref == $branch and ($base == "" or .base.ref == $base)) |
+                  if (.number | type == "number" and . > 0 and floor == .)
+                    and (.node_id | type == "string" and test("^[A-Za-z0-9_+/=-]+$"))
+                    and (.head.sha | type == "string" and test("^[a-f0-9]{40}$")) and has("auto_merge")
+                  then [.number, .node_id, .head.sha, (.auto_merge != null)] else error("Invalid PR identity") end]
+              end' <<< "$pages" 2>/dev/null)" || {
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup could not verify the owned PR inventory.' >&2
+              return 1
+            }
+            if [[ "$mode" == close ]] && ! jq -e --arg lease "$lease" '
+                length == 0 or (length == 1 and .[0][2] == $lease)' <<< "$owned" >/dev/null; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup refused to close without a unique PR at the tracked head.' >&2
+              return 1
+            fi
+            while IFS=$'\t' read -r number id head armed; do
+              [[ -n "$number" && ",$refused," != *",$number,"* ]] || continue
+              if [[ "$armed" == true ]]; then
+                status=0
+                receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id autoMergeRequest { enabledAt } } }
+                }')" || status=$?
+                if [[ "$status" != 0 ]] || ! jq -e --arg id "$id" '
+                    .data.disablePullRequestAutoMerge.pullRequest | .id == $id and has("autoMergeRequest") and .autoMergeRequest == null
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_DISARM::Inline cleanup could not verify revocation for owned PR #%s.\n' "$number" >&2
+                  [[ "$status" != 3 ]] || return 1
+                  if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout ]]; then
+                    refused="${refused:+$refused,}$number"
+                    printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
+                  fi
+                  failed=1
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
+                fi
+              fi
+              if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
+                  ! jq -e --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" \
+                    --arg id "$id" --arg head "$head" --argjson number "$number" '
+                    .number == $number and .node_id == $id and .state == "open" and
+                    .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head and
+                    .base.repo.full_name == $repo and .base.ref == $base
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_HEAD_CHANGED::Inline cleanup refused closure of PR #%s because its inventoried open head could not be verified.\n' "$number" >&2
+                  printf -- '- `PR_CLEANUP_HEAD_CHANGED`: Left PR #%s open because its inventoried head could not be verified.\n' "$number" >> "$GITHUB_STEP_SUMMARY"
+                  return 1
+                fi
+                if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                    closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
+                  }')" || ! jq -e --arg id "$id" '
+                    .data.closePullRequest.pullRequest | .id == $id and .state == "CLOSED"
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_CLOSE::Inline cleanup could not verify closure of owned PR #%s.\n' "$number" >&2
+                  return 1
+                fi
+                printf '::notice::Inline cleanup closed stale owned PR #%s.\n' "$number"
+              fi
+            done < <(jq -r '.[] | @tsv' <<< "$owned")
+            return "$failed"
           }
+          # END inline PR cleanup.
+          helper_cleanup_fallback() {
+            if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
+              cleanup_owned_prs_inline pm-github/closeout close "$DEFAULT_BRANCH" "$SYNC_LEASE" || true
+            else
+              cleanup_owned_prs_inline pm-github/closeout disarm || true
+            fi
+            exit 1
+          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; helper_cleanup_fallback; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
+          [[ "${publication_digest%% *}" == "3095e5f79ce213f0e126ccfe5f0a350d56b7e3222b1c23a04d8889409a05b86e" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
+          source /dev/stdin <<< "${publication_library}"
           if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;
             # publish regenerated output only alongside tracker changes.
             if ! git diff --cached --quiet -- CHANGELOG.md; then
-              if git cat-file -e HEAD:CHANGELOG.md 2>/dev/null; then
-                git --literal-pathspecs restore --source=HEAD --staged --worktree -- CHANGELOG.md
-              else
-                git --literal-pathspecs rm -q --cached --ignore-unmatch -- CHANGELOG.md
-                rm -f -- CHANGELOG.md
-              fi
+              restore_caller_changelog
               echo "::notice::The caller's changelog differs from a fresh regeneration; the repository's own changelog:check owns that drift. Discarding CHANGELOG.md because no tracker item changed."
             fi
             restore_sync_setup
             echo "No delivered tracker items closed; no branch or PR is needed."
             # A stale own review PR would still look actionable although this
             # run has no change to propose, so close it before returning.
-            close_own_open_pr
+            close_own_open_pr "No delivered tracker items remain to close; closing this review PR."
             exit 0
           fi
           git diff --cached --check
-          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
-          : > "${links_file}"
-          while IFS= read -r changed; do
-            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
-              item_id="${changed##*/}"
-              item_id="${item_id%.toon}"
-              # The default-branch link is the permanent one after merge; the branch link
-              # shows the proposed item while the review PR is open.
-              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
-            fi
-          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
-          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-            printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s/closeout-review.json)\n' "${REPOSITORY}" "${SYNC_BRANCH}" "${PM_SYNC_TRACKER}" >> "${links_file}"
-          fi
-          if [[ ! -s "${links_file}" ]]; then
-            echo "::error::Closeout changed tracker state but no item link could be generated."
-            exit 1
-          fi
-          # Publish only actionable decisions and counts, with no API prose.
-          summary_file="${RUNNER_TEMP}/pm-github-closeout-summary.json"
-          jq '.plan as $all
-            | [$all[] | select(.code != "already_terminal" and .code != "other_repository" and .code != "duplicate_selection" and .code != "explicit_skip" and .code != "not_merged") | {item, pr, action: (if .action == "skip" and .code != "not_delivery" then "refuse" else .action end), code} + (if .candidates then {candidates} else {} end) + (if .missing_evidence then {missing_evidence} else {} end)] as $plan
-            | {plan: $plan,
-               counts: {close: ([$plan[] | select(.action == "close")] | length),
-                        refuse: ([$plan[] | select(.action == "refuse")] | length),
-                        skip: ([$plan[] | select(.action == "skip")] | length),
-                        needs_review: ([$plan[] | select(.action == "needs_review")] | length)},
-               skipped: ([$all[] | select(.code == "already_terminal" or .code == "other_repository" or .code == "duplicate_selection" or .code == "explicit_skip" or .code == "not_merged")] | group_by(.code) | map({key: .[0].code, value: length}) | from_entries)}' "${RUNNER_TEMP}/pm-github-closeout.json" > "${summary_file}"
-          # The PR title, summary sentence and commit message all come from the
-          # per-action counts the projection above derived from the same plan
-          # JSON the run wrote, never from a second computation. A plan without
-          # a close action publishes review evidence, never closure wording.
-          closeout_publication_text() {
-            local counts
-            counts="$(jq -r '"close \(.counts.close), skip \(.counts.skip), refuse \(.counts.refuse), needs_review \(.counts.needs_review)"' "${summary_file}")"
-            if [[ "$(jq -r '.counts.close' "${summary_file}")" != 0 ]]; then
-              printf '%s\n' "chore(pm): close items delivered by merged pull requests"
-              printf '%s\n' "The closeout command verified delivery and head checks for closed items; needs_review items remain open with every candidate listed below. The proposed tracker change and regenerated changelog passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            else
-              printf '%s\n' "chore(pm): record merged-PR closeout review candidates"
-              printf '%s\n' "No items were closed by this closeout run; it records merged-PR closeout review candidates only. Plan actions: ${counts}; needs_review items remain open with every candidate listed below. The proposed tracker change and regenerated changelog passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            fi
-          }
-          mapfile -t closeout_publication < <(closeout_publication_text)
-          if [[ ${#closeout_publication[@]} != 2 || -z "${closeout_publication[0]}" || -z "${closeout_publication[1]}" ]]; then
-            echo "::error::Cannot derive the closeout PR title and summary from the plan action counts."
-            exit 1
-          fi
-          closeout_title="${closeout_publication[0]}"
-          closeout_summary="${closeout_publication[1]}"
-          # Scan the public summary as added diff content before any publication.
-          summary_patch="${RUNNER_TEMP}/pm-github-closeout-summary.patch"
-          {
-            printf '%s\n' '--- /dev/null' '+++ b/closeout-summary.json'
-            printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${summary_file}")"
-            sed 's/^/+/' "${summary_file}"
-          } > "${summary_patch}"
-          pm github gate --diff "${summary_patch}" --json
+          IFS= read -r closeout_title < "${RUNNER_TEMP}/pm-github-closeout-title"
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          [[ -s "${body_file}" ]]
           # Re-enumerate all status paths, re-stage and re-scan immediately before
           # committing. --only prevents any unrelated staged path from leaking
           # even if the scope check is bypassed. NUL paths preserve odd filenames.
@@ -790,29 +1628,38 @@ jobs:
             echo "::error::Cannot publish: committed changelog or tracker differs from the verified index, or a declared generated file differs."
             exit 1
           fi
-          gh auth setup-git
-          git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"
-          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
-          {
-            printf '%s\n\n' "Automated pm-github merged-PR closeout for ${REPOSITORY}."
-            printf '%s\n\n' "${closeout_summary}"
-            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
-              printf '%s\n\n' "Automatic merge is disabled because the plan holds items for review (delivery attribution or policy-refused closes); every candidate, evidence gap and refusal requires human review before landing. Any previous auto-merge request was explicitly disabled before this run."
-            fi
-            printf '%s\n\n' "Tracker items changed:"
-            cat "${links_file}"
-            printf '\n%s\n\n%s\n' 'Closeout plan (routine skips counted by reason):' '```json'
-            cat "${summary_file}"
-            printf '%s\n' '```'
-          } > "${body_file}"
-          pr_number="$(own_open_pr)"
-          if [[ -z "${pr_number}" ]]; then
-            gh pr create -R "${REPOSITORY}" --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}" --title "${closeout_title}" --body-file "${body_file}"
-          else
-            gh pr edit "${pr_number}" -R "${REPOSITORY}" --title "${closeout_title}" --body-file "${body_file}"
+          if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]] &&
+             ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-review.paths"; then
+            echo "::error::The committed closeout review report differs from the generated evidence."
+            exit 1
           fi
-          pr_number="$(own_open_pr)"
-          [[ "${pr_number}" =~ ^[0-9]+$ ]] || { echo "::error::Cannot resolve the owned automation PR number."; exit 1; }
+          if [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]; then
+            IFS= read -r report_path < "${RUNNER_TEMP}/pm-github-closeout-overflow"
+            if ! verify_closeout_report HEAD "${RUNNER_TEMP}/pm-github-closeout-summary.paths"; then
+              echo "::error::The committed closeout summary differs from the generated evidence."
+              exit 1
+            fi
+            revision="$(git rev-parse HEAD)"
+            base_revision="$(git rev-parse HEAD^)"
+            report_url_path="$(jq -nr --arg path "${report_path}" '$path | split("/") | map(@uri) | join("/")')"
+            printf -- '- [Complete closeout report](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${report_url_path}" >> "${body_file}"
+            if [[ "${CLOSEOUT_REVIEW:-0}" != 0 ]]; then
+              review_url_path="$(jq -nr --arg path "${CLOSEOUT_REVIEW_FILE}" '$path | split("/") | map(@uri) | join("/")')"
+              printf -- '- [Closeout review: attribution needing review or refused closes](https://github.com/%s/blob/%s/%s)\n' "${REPOSITORY}" "${revision}" "${review_url_path}" >> "${body_file}"
+            fi
+            printf -- '- [Tracker changes at the proposed revision](https://github.com/%s/compare/%s...%s)\n' "${REPOSITORY}" "${base_revision}" "${revision}" >> "${body_file}"
+          fi
+          if [[ "$(wc -c < "${body_file}")" -ge 65536 ]]; then
+            echo "::error::The rendered closeout PR body exceeds its size budget. The workflow stopped before pushing the branch."
+            exit 1
+          fi
+          gate_closeout_text "${body_file}" closeout-pr.md
+          gh auth setup-git
+          if ! git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"; then
+            echo "::error::Closeout branch push failed. Check the branch lease. If the remote denies write access, the token requires contents:write access."
+            exit 1
+          fi
+          pr_number="$(publish_owned_pr "${closeout_title}" "${body_file}" "${closeout_title}" "$(git rev-parse HEAD)" "The closeout branch was pushed. Rerun closeout to retry publication.")"
           export SYNC_PR_NUMBER="${pr_number}"
           printf 'SYNC_PR_NUMBER=%s\n' "${pr_number}" >> "${GITHUB_ENV}"
           export SYNC_PUBLISHED=true
@@ -1045,17 +1892,9 @@ jobs:
       - name: Disarm closeout auto-merge on unsuccessful landing
         if: ${{ always() && (failure() || cancelled() || env.CLOSEOUT_AUTOMERGE_ALLOWED != 'true') }}
         env:
+          CALLING_REPOSITORY: ${{ github.repository }}
+          PR_DISARM_PHASE: final
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          # Use the caller identity and fixed branch, even when input validation fails.
-          # Filter same-repository heads; a fork using the same branch is never ours.
-          numbers="$(gh pr list -R "${CALLING_REPOSITORY}" --head pm-github/closeout --state open \
-            --json number,headRepository,headRepositoryOwner,isCrossRepository,autoMergeRequest \
-            | jq -r --arg repository "${CALLING_REPOSITORY}" \
-              '.[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository and .autoMergeRequest != null) | .number')"
-          while IFS= read -r number; do
-            [[ -n "${number}" ]] || continue
-            gh pr merge "${number}" -R "${CALLING_REPOSITORY}" --disable-auto
-          done <<< "${numbers}"
+        run: *closeout_disarm

@@ -44,7 +44,13 @@ for (const atomic of [false, true]) test(`random issue sets imported twice produ
         const owner = (await create({ title: "Old native owner", type: "Issue", tags: "gh:fixture/project#1" }, { pmRoot: root, noExtensions: true })).item;
         const deps = { fetchIssues: async () => source, resolveToken: () => undefined };
         const options = parseImportOptions({ atomic });
-        await captureStderr(() => runImport("fixture/project", root, options, deps));
+        const initial = snapshot(root);
+        const expected = (await captureStderr(() => runImport("fixture/project", root, { ...options, dryRun: true }, deps))).result;
+        assert.deepEqual(snapshot(root), initial, "the initial preview writes no edges");
+        const first = (await captureStderr(() => runImport("fixture/project", root, options, deps))).result;
+        assert.ok("local_issue_references" in first && "local_issue_references" in expected);
+        assert.deepEqual(first.local_issue_references, expected.local_issue_references);
+        assert.equal(first.local_issue_references?.[0]?.local_item, owner.id);
         const before = snapshot(root);
         const second = (await captureStderr(() => runImport("fixture/project", root, options, deps))).result;
         assert.deepEqual(snapshot(root), before, `seed ${seed}: identical issues must not stamp updated_at or append history`);
@@ -61,6 +67,24 @@ for (const atomic of [false, true]) test(`random issue sets imported twice produ
       }
     });
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("plain import does not plan a write solely to change a creation-only item type", async () => {
+  const root = mkdtempSync(join(tmpdir(), "plain-import-type-"));
+  try {
+    const initialized = spawnSync(join(packageRoot, "node_modules/.bin/pm"), ["--path", root, "init", "fixture"], { encoding: "utf8" });
+    assert.equal(initialized.status, 0, initialized.stderr);
+    const deps = { fetchIssues: async () => issues(17).slice(0, 1), resolveToken: () => undefined };
+    const apply = (options: Record<string, unknown>) =>
+      captureStderr(() => runImport("fixture/project", root, parseImportOptions(options), deps));
+    await apply({ type: "Task" });
+    const before = snapshot(root);
+    const preview = await apply({ "dry-run": true, gate: true });
+    assert.equal("wouldUpdate" in preview.result && preview.result.wouldUpdate, 0);
+    const repeat = await apply({});
+    assert.equal("updated" in repeat.result && repeat.result.updated, 0);
+    assert.deepEqual(snapshot(root), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("gated preview and apply share privacy verdicts for generated non-git source plans", async () => {

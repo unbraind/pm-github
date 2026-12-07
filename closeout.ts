@@ -1,11 +1,13 @@
-import { parseGithubUrl, parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
-import { readGithubWorkspace, githubStatusIsTerminal } from "./workspace.ts";
+import { stat } from "node:fs/promises";
+import { redactWorkflowFailure } from "./workflow-diagnostic.ts";
+import { githubUrlHasUnsafePath, parseGithubUrl, parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
+import { readGithubItemCorpus, readGithubWorkspace, withGithubTrackerSchema, githubStatusIsTerminal } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { GithubIdentityConflictError, normalizeImportValue } from "./import-fidelity.ts";
-import { buildGithubOwnershipIndex, type GithubOwnershipIndex, withGithubOwnershipLock, assertGithubOwnershipConsistency, githubOwnershipClaims, GithubImportOwnershipError } from "./import-ownership.ts";
+import { buildGithubOwnershipIndex, type GithubOwnershipIndex, withGithubOwnershipLock, assertGithubOwnershipConsistency, ownershipStateOf, GithubImportOwnershipError, GithubMutationGuardError, preserveGithubMutationGuardFailure } from "./import-ownership.ts";
 /** Close delivered tracker items using merged pull requests and head-check evidence. */
-import { close, hashDocument, locateItem, readLocatedItem, runWithActiveExtensions, setActiveExtensionHooks, listAllComplete, certifyCompleteListResult, getHistoryPath, readHistoryEntries, verifyHistoryEntries, PmCliError, EXIT_CODE, type ItemDocument } from "@unbrained/pm-cli/sdk";
-
+import { PmClient, hashDocument, locateItem, readLocatedItem, setActiveExtensionHooks, getHistoryPath, readHistoryEntries, verifyHistoryEntries, PmCliError, EXIT_CODE, type ItemDocument } from "@unbrained/pm-cli/sdk";
+import { isGithubHttpRefusal } from "./github-http-error.ts";
 /** Existing GitHub REST transport, supplied by the extension entry point. */
 export interface CloseoutApi {
   base: string;
@@ -24,16 +26,28 @@ export interface CloseoutRow {
   code: CloseoutCode;
 }
 
+/** First observed attribution reads, separate from item decisions and head checks. */
+export interface CloseoutAttributionEvidence {
+  pr: number;
+  pull_request: "read" | "unavailable";
+  commits: "read" | "not_attempted" | "refused" | "unavailable" | "incomplete";
+}
+
+/** Preserve the trigger PR and its evidence without nominating it as the dependent's delivery. */
+function automaticUnblockDecision(item: string, pr: number, action: "refuse" | "needs_review", code: CloseoutCode, reason: string, evidenceCode = code): CloseoutRow {
+  return { item, pr, action, code, reason, missing_evidence: [{ pr, code: evidenceCode, reason }] };
+}
+
 /** Stable decisions used by automation and compact skip counts. */
 export type CloseoutCode = "already_terminal" | "other_repository" | "duplicate_selection" | "explicit_skip"
-  | "github_import_owner_conflict" | "github_identity_conflict"
+  | "github_import_owner_conflict" | "github_identity_conflict" | "item_revision_conflict"
   | "needs_review" | "unknown_item" | "epic" | "active_children" | "not_delivery" | "close_failed" | "close_refused"
   | "head_checks_passed" | "head_checks_failed" | "head_evidence_unavailable" | "required_checks_unverified" | "not_merged" | "incomplete_merge";
 
 /** Explicit delivery may close local items, but never an issue owned by a different repository. */
 export function assertCloseoutGithubOwner(item: ItemDocument["metadata"], repo: string, peers: readonly ItemDocument["metadata"][] | GithubOwnershipIndex = []): void {
   const ownership = Array.isArray(peers) ? buildGithubOwnershipIndex(peers, [repo]) : peers as GithubOwnershipIndex;
-  const state = ownership.states.get(item) ?? githubOwnershipClaims(item, false, false, [repo]);
+  const state = ownershipStateOf(ownership, item);
   const owners = state.owners;
   if (state.evidence && owners.length !== 1) throw new GithubImportOwnershipError(item.id, `${repo.toLowerCase()} (delivery repository)`, state.claims);
   assertGithubOwnershipConsistency(item, undefined, ownership);
@@ -126,12 +140,15 @@ function requiredContexts(value: unknown): string[] {
 /** A safe read diagnostic contains a known endpoint and no response or exception prose. */
 class CloseoutReadError extends Error {}
 
+/** A request failure is different from an incomplete or invalid evidence page. */
+class CloseoutRequestError extends CloseoutReadError {}
 /** Identify a failed read without copying tokens, API bodies or transport errors. */
 async function evidenceRead(api: CloseoutApi, url: string): Promise<{ body: string; linkHeader?: string }> {
   try { return await api.get(url); }
   catch (error: unknown) {
     const status = error instanceof Error ? /HTTP (\d{3})\b/.exec(error.message)?.[1] : undefined;
-    throw new CloseoutReadError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`);
+    throw new CloseoutRequestError(`GitHub GET ${new URL(url).pathname} failed; verify token read access and retry${status ? `: HTTP ${status}` : "."}`,
+      isGithubHttpRefusal(error) ? { cause: error } : undefined);
   }
 }
 
@@ -149,6 +166,7 @@ async function pages(api: CloseoutApi, endpoint: string, checks = false, done?: 
   let total: number | undefined;
   let numericPath: string | undefined;
   while (next) {
+    if (githubUrlHasUnsafePath(next)) throw new CloseoutReadError(`Unverifiable GitHub pagination for GET ${initial.pathname}; next-page URL contains an invalid authority or path.`);
     const url = new URL(next);
     if (url.origin !== initial.origin || seen.has(next)) throw new CloseoutReadError(`Unverifiable GitHub pagination for GET ${initial.pathname}; retry with a same-repository next-page link.`);
     if (url.pathname !== initial.pathname && url.pathname !== numericPath) {
@@ -476,8 +494,9 @@ function closeReason(pr: PullRequest, passed: string[]): string {
     head_sha: pr.head.sha, merged_at: pr.merged_at, checks: passed });
 }
 
-/** Report SDK refusal codes without exposing paths, identities or arbitrary error prose. */
+/** Redact package guard failures and report safe codes for other SDK refusals. */
 export function closeoutFailureReason(error: unknown): string {
+  if (error instanceof GithubMutationGuardError) return redactWorkflowFailure(error.message);
   if (error instanceof PmCliError) {
     const code = error.code;
     if (typeof code === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(code)) {
@@ -538,17 +557,32 @@ function reportItemDecision(rows: CloseoutRow[], decision: ItemDecision): void {
   }
 }
 
+/** Witness the append-only stream as well as the document, including same-content edits and stream replacement. */
+async function historyRevision(pmRoot: string, id: string): Promise<string | undefined> {
+  try {
+    const file = await stat(getHistoryPath(pmRoot, id), { bigint: true });
+    return `${file.ino}:${file.size}:${file.ctimeNs}`;
+  } catch { return undefined; }
+}
+
 /** Deterministic scheduling observer; it never replaces SDK reads or writes. */
 export type CloseoutObserver = (boundary: "listed" | "snapshot" | "history" | "selection" | "before_close" | "locked") => Promise<void>;
 
+/** Deferred SDK side effects remain separate from the direct item selected by a retry. */
+interface CloseoutUnblockResults {
+  revisions: Map<string, { pr: number; recheck: boolean }>;
+  refusals: Map<string, CloseoutRow>;
+}
+
 /** Plan selected PRs and apply only decisions whose exact item snapshot still matches. */
 export function runCloseout(pmRoot: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, observer?: CloseoutObserver) {
-  return closeoutAttempt(pmRoot, repo, options, api, true, observer);
+  return closeoutAttempt(pmRoot, repo, options, api, { revisions: new Map(), refusals: new Map() }, observer);
 }
 
 /** Re-select a conflicted item once; each attempt installs a lock-scoped SDK precondition. */
-async function closeoutAttempt(pmPath: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, retry: boolean, observer?: CloseoutObserver, onlyItem?: string): Promise<{
-  command: string; repo: string; dry_run: boolean; plan: CloseoutRow[]; checks: CheckGate[]; closed: number; failed: number;
+async function closeoutAttempt(pmPath: string, repo: string | undefined, options: Record<string, unknown>, api: CloseoutApi, unblocks: CloseoutUnblockResults, observer?: CloseoutObserver, onlyItem?: string): Promise<{
+  command: string; repo: string; dry_run: boolean; plan: CloseoutRow[]; checks: CheckGate[];
+  attribution: CloseoutAttributionEvidence[]; closed: number; failed: number;
 }> {
   if (!repo || !/^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/.test(repo)) throw new CloseoutUsageError("closeout requires --repo owner/repo or PM_GITHUB_REPO.");
   const numbers = usage(() => repeated(options, "pr")).map(value => {
@@ -576,22 +610,23 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
-  const corpus = certifyCompleteListResult(await listAllComplete({}, { pmRoot, noExtensions: true }));
+  const corpus = await readGithubItemCorpus(pmRoot, false);
   await observer?.("listed");
   const { settings, types: registry } = workspace;
   const types = registry.type_to_folder;
   const typeNames = new Map(Object.entries(registry.alias_to_type));
   /** Container eligibility uses the same registry as persisted item types. */
   const isEpic = (type: unknown) => normalizeImportValue("type", type, typeNames) === normalizeImportValue("type", "Epic", typeNames);
-  const snapshots = new Map<string, string>();
+  const snapshots = new Map<string, { itemHash: string; history: string | undefined }>();
   const documents = new Map<string, ItemDocument>();
   const items = new Map(corpus.items.map(item => [item.id, item]));
   // Selection and its guard must use the same authoritative document, including collections and body.
   for (const id of items.keys()) {
     const located = await locateItem(pmRoot, id, settings.id_prefix, settings.item_format, types);
     if (!located) throw new Error("Closeout item snapshot unavailable.");
+    const history = apply ? await historyRevision(pmRoot, id) : undefined;
     const { document } = await readLocatedItem(located, { schema: settings.schema });
-    snapshots.set(id, hashDocument(document));
+    snapshots.set(id, { itemHash: hashDocument(document), history });
     documents.set(id, document);
     items.set(id, document.metadata);
   }
@@ -605,13 +640,18 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   const plan: CloseoutRow[] = [];
   const checks: CheckGate[] = [];
+  const attribution = new Map<number, CloseoutAttributionEvidence>();
   const closures: { row: CloseoutRow; reason: string; at: string; resolution: string; expectedResult: string; actualResult: string }[] = [];
   const candidates = new Map<string, { row: CloseoutRow; pr: PullRequest; declared: boolean; commitsReadable: boolean }[]>();
   const unreadable = new Map<number, string>();
   for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
     let evidence: unknown;
     try { evidence = await payload(api, `/repos/${repo}/pulls/${number}`); }
-    catch (error: unknown) { unreadable.set(number, error instanceof CloseoutReadError ? error.message : "Pull-request evidence unavailable or incomplete."); continue; }
+    catch (error: unknown) {
+      unreadable.set(number, error instanceof CloseoutReadError ? error.message : "Pull-request evidence unavailable or incomplete.");
+      attribution.set(number, { pr: number, pull_request: "unavailable", commits: "not_attempted" });
+      continue;
+    }
     const pr = pullRequest(evidence, repo, number);
     let gate: CheckGate = { pr: number, code: "incomplete_merge", rule: "unavailable", ok: false, passed: [], reason: `Missing or invalid merge evidence: ${mergeEvidenceGaps(pr).join(", ")}.` };
     if (mergeEvidence(pr)) gate = await checkCloseoutHead(api, repo, pr, declared);
@@ -619,15 +659,19 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     const refs = deliveryReferences(pr.body ?? "", repo, items.keys());
     // Commit messages can independently claim delivery. Missing commit evidence never upgrades a mention.
     let messages: string[] = [];
-    let commitsReadable = false;
+    let commitRead: CloseoutAttributionEvidence["commits"] = "not_attempted";
     try {
       if (pr.merged !== false) {
         const commits = await pages(api, `/repos/${repo}/pulls/${number}/commits?per_page=100`);
         if (pr.commits === null || commits.length !== pr.commits) throw new Error("Incomplete commit evidence.");
         messages = commits.map(value => text(record(record(value).commit).message));
-        commitsReadable = true;
+        commitRead = "read";
       }
-    } catch { /* Retain description references; unresolved commit evidence is held during attribution. */ }
+    } catch (error: unknown) {
+      commitRead = error instanceof CloseoutRequestError ? isGithubHttpRefusal(error.cause) ? "refused" : "unavailable" : "incomplete";
+    }
+    const commitsReadable = commitRead === "read";
+    attribution.set(number, { pr: number, pull_request: "read", commits: commitRead });
     for (const ref of deliveryReferences(messages.join("\n"), repo, items.keys())) {
       const existing = refs.find(entry => entry.item === ref.item && entry.repo.toLowerCase() === ref.repo.toLowerCase());
       if (existing) existing.declared ||= ref.declared;
@@ -730,61 +774,92 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   let closed = 0;
   let failed = 0;
   const handled = new Set<string>();
-  const dependentConflicts = new Map<string, number>();
+  const retry = onlyItem === undefined;
   /** Replace stale decisions with one fresh selection, retaining a reason when linkage disappeared. */
-  async function reselect(id: string, pr: number): Promise<void> {
+  async function reselect(id: string, pr: number, automaticUnblock = false, priorRefusal?: CloseoutRow): Promise<void> {
     handled.add(id);
-    const fresh = await closeoutAttempt(pmRoot, repo, options, api, false, observer, id);
+    const fresh = await closeoutAttempt(pmRoot, repo, options, api, unblocks, observer, id);
     checks.splice(0, checks.length, ...fresh.checks);
-    const replacement = fresh.plan;
-    if (!replacement.some(row => row.item === id)) replacement.push({ item: id, pr, action: "needs_review", code: "needs_review",
-      candidates: [pr], reason: "Item revision changed; fresh selection found no delivery evidence. Hold for review." });
-    const replaced = new Set(replacement.map(row => row.item));
-    const retained = plan.filter(row => !replaced.has(row.item));
+    // Keep the first observation for each PR, including PRs first listed by a retry.
+    for (const evidence of fresh.attribution) {
+      if (!attribution.has(evidence.pr)) attribution.set(evidence.pr, evidence);
+    }
+    // Native expectHash can fire before the ownership hook. Retain the side-effect
+    // receipt only when fresh selection independently confirms the same refusal.
+    const replacement = fresh.plan.map(row => priorRefusal?.pr === row.pr && priorRefusal.code === row.code ? priorRefusal : row);
+    if (replacement.length === 0) {
+      const reason = "Item revision changed; fresh selection found no delivery evidence. Hold for review.";
+      replacement.push(automaticUnblock ? automaticUnblockDecision(id, pr, "needs_review", "needs_review", reason)
+        : { item: id, pr, action: "needs_review", code: "needs_review", candidates: [pr], reason });
+    }
+    const retained = plan.filter(row => row.item !== id);
     plan.splice(0, plan.length, ...retained, ...replacement);
     closed += fresh.closed;
     failed += fresh.failed;
   }
   if (apply) {
     for (const entry of closures) {
-      if (entry.row.action !== "close" || (onlyItem !== undefined && entry.row.item !== onlyItem)) continue;
+      if (entry.row.action !== "close" || (!retry && entry.row.item !== onlyItem)) continue;
+      handled.add(entry.row.item);
+      // A refused side effect is evidence about its own attempt. Always run
+      // an independently selected close against the current locked document.
+      const priorUnblockRefusal = unblocks.refusals.get(entry.row.item);
+      unblocks.refusals.delete(entry.row.item);
+      const refusedForClose = new Map<string, CloseoutRow>();
       try {
         await observer?.("before_close");
-        // The pinned SDK has no public close(expectedRevision). Its transactional hook runs
-        // inside the same per-item lock as lifecycle validation, persistence and history.
-        await withGithubOwnershipLock(pmRoot, () => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+        // Dispatch in the scope that owns the guard, including each implicit dependent write.
+        await withGithubOwnershipLock(pmRoot, () => withGithubTrackerSchema(pmRoot, async () => {
+          const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
           setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
-            beforeMutation: [{ layer: "project", name: "closeout-revision", run: async context => {
+            beforeMutation: [{ layer: "project", name: "closeout-revision", run: preserveGithubMutationGuardFailure("closeout-revision", async context => {
               await observer?.("locked");
               // SDK close may also auto-unblock dependents. Every resulting write needs its own snapshot.
               const before = context.before!;
-              assertCloseoutGithubOwner(before.metadata, repo, await context.sdk.list());
               const id = before.metadata.id;
-              if (hashDocument(before) !== snapshots.get(id)) {
-                if (id !== entry.row.item) dependentConflicts.set(id, entry.row.pr);
+              const peers = await context.sdk.list();
+              try { assertCloseoutGithubOwner(before.metadata, repo, peers); }
+              catch (error: unknown) {
+                if (id !== entry.row.item && error instanceof GithubImportOwnershipError) {
+                  const reason = "Automatic unblock refused because the dependent has conflicting or foreign GitHub ownership.";
+                  refusedForClose.set(id, automaticUnblockDecision(id, entry.row.pr, "refuse", error.code, reason));
+                }
+                throw error;
+              }
+              const expected = snapshots.get(id);
+              // The floor predates native expectHash. Dependents also need their own locked check.
+              if (!expected?.history || expected.history !== await historyRevision(pmRoot, id) || expected.itemHash !== hashDocument(before)) {
+                if (id !== entry.row.item) unblocks.revisions.set(id, { pr: entry.row.pr, recheck: retry });
                 throw new PmCliError("Closeout item revision changed.", 1, { code: "closeout_revision_changed" });
               }
-            } }],
+            }) }],
           });
-          await close(entry.row.item, entry.reason, { author: "pm-github", completedAt: entry.at,
-            resolution: entry.resolution, expectedResult: entry.expectedResult, actualResult: entry.actualResult,
-          }, { pmRoot, noExtensions: true });
+          await client.run("close", { id: entry.row.item, reason: entry.reason,
+            expectHash: snapshots.get(entry.row.item)!.itemHash,
+            options: { author: "pm-github", completedAt: entry.at, resolution: entry.resolution,
+              expectedResult: entry.expectedResult, actualResult: entry.actualResult },
+          });
         }));
         closed++;
-        handled.add(entry.row.item);
+        for (const [id, row] of refusedForClose) unblocks.refusals.set(id, row);
       } catch (error: unknown) {
         if (error instanceof GithubImportOwnershipError || error instanceof GithubIdentityConflictError) {
-          entry.row.action = "skip"; entry.row.code = error.code; entry.row.reason = error.message;
-          handled.add(entry.row.item); continue;
+          if (priorUnblockRefusal?.pr === entry.row.pr && priorUnblockRefusal.code === error.code) {
+            Object.assign(entry.row, priorUnblockRefusal);
+          } else {
+            Object.assign(entry.row, { action: "skip", code: error.code, reason: error.message });
+          }
+          continue;
         }
-        if (error instanceof PmCliError && (error.code === "closeout_revision_changed"
+        if (error instanceof PmCliError && (error.code === "item_revision_conflict" || error.code === "closeout_revision_changed"
           || (error.code === undefined && error.exitCode === EXIT_CODE.CONFLICT))) {
           if (retry) {
-            await reselect(entry.row.item, entry.row.pr);
+            await reselect(entry.row.item, entry.row.pr, false, priorUnblockRefusal);
             continue;
           }
+          const reason = "Item revision changed again after one delivery re-selection; hold for review.";
           reportItemDecision(plan.filter(row => row.item === entry.row.item && row.code !== "not_delivery"), { kind: "blocking_hold",
-            reason: "Item revision changed again after one delivery re-selection; hold for review.", missing: [] });
+            reason, missing: [{ pr: entry.row.pr, code: "item_revision_conflict", reason }] });
           continue;
         }
         // A deterministic close-policy refusal is per-item, locally actionable data; it keeps the item
@@ -793,7 +868,6 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           const reason = closeoutFailureReason(error);
           reportItemDecision(plan.filter(row => row.item === entry.row.item && row.code !== "not_delivery"), { kind: "refused", reason,
             missing: [{ pr: entry.row.pr, code: "close_refused", reason }] });
-          handled.add(entry.row.item);
           continue;
         }
         failed++;
@@ -802,15 +876,22 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
           missing: [{ pr: entry.row.pr, code: "close_failed", reason }] });
       }
     }
-    for (const [id, pr] of dependentConflicts) {
-      if (handled.has(id)) continue;
-      if (retry) await reselect(id, pr);
-      else plan.push({ item: id, pr, action: "needs_review", code: "needs_review", candidates: [pr],
-        reason: "Dependent item revision changed during re-selection; automatic unblock held for review." });
+    if (retry) {
+      for (const [id, { pr, recheck }] of unblocks.revisions) {
+        if (handled.has(id) || unblocks.refusals.has(id)) continue;
+        if (recheck) await reselect(id, pr, true);
+        else plan.push(automaticUnblockDecision(id, pr, "needs_review", "needs_review",
+          "Dependent item revision changed during re-selection; automatic unblock held for review.", "item_revision_conflict"));
+      }
     }
   }
-  return { command: "github closeout", repo, dry_run: !apply,
-    plan: onlyItem === undefined ? plan : plan.filter(row => row.item === onlyItem || dependentConflicts.has(row.item)), checks, closed, failed };
+  if (retry) {
+    for (const id of handled) unblocks.refusals.delete(id);
+  }
+  const finalPlan = retry
+    ? [...plan.filter(row => !unblocks.refusals.has(row.item)), ...unblocks.refusals.values()]
+    : plan.filter(row => row.item === onlyItem);
+  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, attribution: [...attribution.values()], closed, failed };
 }
 
 /** Keep actionable decisions and their checks while counting routine skips by stable code. */

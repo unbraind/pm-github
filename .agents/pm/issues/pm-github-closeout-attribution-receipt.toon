@@ -1,0 +1,40 @@
+id: pm-github-closeout-attribution-receipt
+title: Preserve first-pass closeout attribution evidence
+description: ""
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#327"
+created_at: "2026-12-06T17:38:38.468Z"
+updated_at: "2026-12-06T18:18:45.696Z"
+author: codex-sol
+comments[7]{created_at,author,text}:
+  "2026-12-06T17:38:45.892Z",codex-sol,"The selector still replaces a losing candidate's reason with duplicate_selection. Preserve an independent first-pass PR attribution ledger in full and compact receipts, keyed by PR number. This keeps incomplete reads visible without changing selection, automatic landing, or later workflow rechecks."
+  "2026-12-06T17:40:58.835Z",codex-sol,"Revert proof against origin/main: all four superseded-candidate tests reached the expected successful delivery decision but had no attribution receipt. They cover unavailable PR metadata, an unavailable commit read, a truncated list, and a competing commit read that succeeds during a second selection."
+  "2026-12-06T17:52:55.705Z",codex-sol,"The four named closeout and ownership suites passed through pm test (322 passed, zero skipped), including the packed CLI JSON and full and compact TOON receipts, typed HTTP refusal, and revision-bound re-selection. Lint and typecheck passed."
+  "2026-12-06T18:14:52.048Z",codex-sol,Exact-head CI caught test-only TypeScript target errors from Array.toSorted and overbroad TOON decode casts. Keep the receipt assertions and use ES-compatible sorting and the small decoded shapes they actually inspect.
+  "2026-12-06T18:16:19.808Z",codex-sol,"Reproduced the exact CI test compilation failure and corrected the fixture types without changing receipt behavior. npm run build:test, lint and typecheck pass. The five superseded-candidate and packed JSON/TOON regressions pass again via pm test."
+  "2026-12-06T18:17:31.741Z",codex-sol,"Exercise the typed HTTP refusal in the source-level selector matrix too. The packed consumer independently verifies the same receipt, but its installed source path is outside the package-local coverage inventory."
+  "2026-12-06T18:18:42.961Z",codex-sol,"Added a source-level typed HTTP refusal to the superseded candidate matrix. All six attribution and packed-receipt replays passed through pm test, with test compilation and lint passing. The closeout engine is unchanged from the first pushed commit."
+files[6]{path,scope}:
+  closeout.ts,project
+  docs/explicit-closeout-attribution.md,project
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+  test/closeout-selection.test.ts,project
+  test/closeout.test.ts,project
+tests[7]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/closeout-selection.test.ts test/closeout.test.ts test/closeout-revision.test.ts test/identity-inventory.test.ts,project,codex-sol,"2026-12-06T17:41:03.068Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run build,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run lint,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  npm run typecheck,project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  "npm run changelog:check",project,codex-sol,"2026-12-06T17:52:52.146Z",local_mutation,fix/closeout-attribution-receipt-327
+  "npm run build:test",project,codex-sol,"2026-12-06T18:14:57.957Z",local_mutation,fix/closeout-attribution-receipt-327
+  node --test --test-name-pattern='keeps original attribution evidence|packed CLI preserves repeatable selectors' test/closeout-selection.test.ts test/closeout.test.ts,project,codex-sol,"2026-12-06T18:15:00.009Z",local_mutation,fix/closeout-attribution-receipt-327
+docs[3]{path,scope,note}:
+  docs/explicit-closeout-attribution.md,project,First-pass attribution outcomes
+  docs/identity-ownership-inventory.md,project,Regenerated closeout anchors
+  README.md,project,Machine-readable closeout receipt
+github_number: 327
+github_url: "https://github.com/unbraind/pm-github/issues/327"
+body: ""

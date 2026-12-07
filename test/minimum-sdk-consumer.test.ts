@@ -109,13 +109,30 @@ test("packed package type-checks and imports against its exact declared minimum 
     run(node, [join(consumer, "node_modules/typescript/bin/tsc"), "--project", "tsconfig.json"], consumer, environment);
     writeFileSync(join(consumer, "probe.mjs"), `import assert from "node:assert/strict";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import extension, { planGithubLabelMigration, validateGithubLabelMigrationReport, buildAtomicImportMutations } from "pm-github";
 import { readGithubImportOwner, mutateGithubOwnedItem } from "pm-github/dist/import-ownership.js";
-import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease } from "@unbrained/pm-cli/sdk";
+import { readGithubItemCorpus } from "pm-github/dist/workspace.js";
+import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { init, create, update, get, mutateItem, readSettings, encodePmTableRows, normalizeItemId, acquireLockLease, getItemPath, getHistoryPath, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionRegistrations } from "@unbrained/pm-cli/sdk";
 assert.ok(extension);
 const root = join(process.cwd(), "tracker");
 await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { pmRoot: root, cwd: process.cwd(), noExtensions: true });
+const host = await createExtensionTestHarness({
+  manifest: { name: "floor-corpus", version: "1.0.0", capabilities: ["schema"] },
+  activate(api) { api.registerItemTypes([{ name: "Investigation", folder: "investigations", aliases: ["investigation"] }]); },
+}, { capabilities: ["schema"] });
+await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+  setActiveExtensionRegistrations(host.activation.registrations);
+  const { item } = await create({ title: "Runtime-only item on the floor SDK", type: "Investigation" }, { pmRoot: root });
+  let readHooks = 0;
+  setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onWrite: [], onIndex: [], beforeMutation: [],
+    onRead: [{ name: "observe", layer: "project", run: () => { readHooks++; } }] });
+  const result = await readGithubItemCorpus(root);
+  assert.ok(result.items.some(row => row.id === item.id && row.type === "Investigation"));
+  assert.equal(readHooks, 0);
+});
 const lease = await acquireLockLease(root, "minimum-fence", 30, "fixture", false, false, 0);
 let fenced = 0;
 await lease.fence(async () => { fenced++; });
@@ -168,12 +185,29 @@ const revision = await readGithubImportOwner(root, target);
 assert.match(revision, /^[a-f0-9]{64}$/);
 await mutateGithubOwnedItem(root, target, "update", { title: "Owned minimum-SDK update" }, revision);
 assert.equal((await get(item.id, {}, { pmRoot: root })).item.title, "Owned minimum-SDK update");
+const files = [getItemPath(root, item.type, item.id), getHistoryPath(root, item.id)];
+const before = files.map(file => readFileSync(file));
 await assert.rejects(() => mutateGithubOwnedItem(root, target, "update", { title: "Stale revision rejected" }, revision), /revision|hash|changed/i);
+assert.deepEqual(files.map(file => readFileSync(file)), before, "stale refusal must preserve item and append-only history bytes");
 
 console.log(JSON.stringify({ sdk: ${JSON.stringify(minimum)}, extension_import: true, encoded_rows: true, native_comma: true, json_tag: true, non_git: true }));
 `);
     console.log(`minimum SDK ${minimum}: importing and exercising the installed artifact`);
     const result = JSON.parse(run(process.execPath, ["probe.mjs"], consumer, { ...environment, PATH: consumer })) as { sdk: string; extension_import: boolean; encoded_rows: boolean; native_comma: boolean; json_tag: boolean; non_git: boolean };
     assert.deepEqual(result, { sdk: minimum, extension_import: true, encoded_rows: true, native_comma: true, json_tag: true, non_git: true });
+
+    // Run the same replay cases on the real floor SDK. Keep the source URLs in
+    // the repository so the legacy branch counts toward authored coverage.
+    writeFileSync(join(consumer, "floor-sdk.mjs"), `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, nextResolve) {
+  return nextResolve(specifier, specifier.startsWith("@unbrained/pm-cli/")
+    ? { ...context, parentURL: import.meta.url } : context);
+} });
+`);
+    const coverage = process.env.NODE_V8_COVERAGE;
+    const replay = run(process.execPath, ["--import", "./floor-sdk.mjs", "--test", "--test-concurrency=1", "--test-reporter=tap",
+      "--test-name-pattern=gated stale-body recovery", join(repo, "test/import-gate.test.ts")], consumer,
+      { ...environment, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1", ...(coverage ? { NODE_V8_COVERAGE: coverage } : {}) });
+    assert.match(replay, /^# pass 4$/m, replay);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

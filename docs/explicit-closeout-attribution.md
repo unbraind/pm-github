@@ -18,7 +18,42 @@ Declaration keywords are close, fix, resolve and deliver, including their existi
 
 The complete selected PR set is evaluated before SDK writes. A `delivery-pr:` tag is an explicit item-owned delivery link and can supply attribution without a body declaration. Multiple tags or a tag outside the selected set cannot silently fall back. Generic `pr_url` metadata remains contextual. Without an explicit delivery link, immutable SDK history determines the last acceptance-criteria change (or item creation when no later edit exists). Exactly one linked merged PR must claim the exact item in its description or commit messages and merge strictly after that cutoff. Unrelated later edits do not move it. Unavailable history holds delivery.
 
-Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently. All candidates appear in `needs_review` plan rows and the compact closeout PR body; the item stays open. For an all-held workflow run, a privacy-gated tracker `closeout-review.json` artifact provides a reviewable diff without changing any item or item history.
+Passing checks do not resolve attribution. Competing claims, equal merge times and multiple post-criteria claims require review even if one has failing checks. A uniquely attributed PR must still satisfy the existing merge and check policy. The selected PR supplies completed_at, resolution, actual_result, close_reason and the close event consistently.
+
+The closeout engine returns one `attribution` entry per selected PR in JSON
+and full or compact TOON. Join it to candidate rows by PR number.
+`pull_request` is `read` or `unavailable`. `commits` is `read`,
+`not_attempted` (for an unreadable or unmerged PR), `refused` (HTTP failure),
+`unavailable` (other request failure), or `incomplete` (unverifiable pages
+or commit data). The report keeps the first observation of each PR. A later
+selection can use new evidence without replacing an earlier observation, and
+PRs first selected by a retry add their own entries.
+
+When attribution is unresolved, all candidates for that item appear in
+`needs_review` plan rows and the item stays open. The closeout PR presents those
+rows inline when they fit. An oversized plan is
+available through the PR’s link to the complete privacy-gated report at the
+proposed commit. The workflow preserves existing files and tries a filename
+with the report's SHA-256 digest when the standard path would stage different
+bytes or Git ignores the untracked path. Checkout conversions such as CRLF
+preserve reuse when the index and the bytes Git would stage match the report.
+The workflow scans the staged tracker before the caller generator runs. It
+scans generated changes before the caller policy runs. When one PR wins attribution, superseded candidates remain
+`duplicate_selection` skips. The publication keeps their reported gaps and
+head-check results. The legacy receipt omits the original commit read for these
+candidates, so `commit_evidence.selection` is `unreported`. The workflow rechecks
+the PR metadata and complete commit list within a shared time budget and records
+`readable`, `unavailable`, or `not_checked` as `commit_evidence.recheck`.
+A readable recheck describes current access to the commit list. A policy refusal
+uses `refuse` rows and also keeps the item open for review. The separate JSON
+review report records the reasons and evidence for holds and refusals. The PR
+links to the report. The tracker diff shows the changes proposed by the run.
+Both linked reports use ordinary JSON up to 16 MiB. For larger reports, the
+link opens a Markdown index with ordered UTF-8 parts. Remove the final marker
+and newline from each raw part, then concatenate the remaining bytes in that
+order. Verify the recovered JSON against the SHA-256 shown in the index.
+The workflow scans the complete report before splitting it and verifies
+every part and the index in Git before publication.
 
 `test/closeout-selection.test.ts` uses real SDK trackers, deterministic SDK clocks for creation and criteria edits, synthetic PR/commit metadata, `GIT_CEILING_DIRECTORIES`, and a PATH containing no git. It covers one PR, an earlier claim before changed criteria plus later implementation, ambiguity, explicit overrides, missing history, and commit claims. The historical receipts below describe earlier matcher revisions; their latest-merge behavior is superseded by this policy.
 
@@ -65,7 +100,7 @@ Unreadable commit messages on a linked mention can hide a competing post-criteri
 
 Candidate collection is independent of merge/check eligibility. A merged PR claiming delivery with missing or invalid merge facts, head checks, protection metadata, or commit pages remains in the ambiguity set. A fully inspected mention/link-only PR does not enter that set. Unknown merged flags and timestamps also remain plausible; `--since` fetches uncertain listing entries instead of discarding them. Only a validated timestamp can place a claim before the criteria cutoff. Commit pagination must match the PR detail response's declared commit count; missing counts or truncated pages remain unreadable evidence, including a cut that could hide a declaration after a body mention. Unreadable commit sets also retain possible commit-only links when descriptions contain no references. A failed PR read cannot prove linkage is absent, so it conservatively holds eligible active items with the unreadable PR number. Foreign, terminal, explicitly excluded, epic and active-parent items remain ineligible. An explicit valid item-owned delivery link can still resolve competing candidates, but cannot waive its chosen PR's evidence requirements.
 
-Review rows retain every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
+Review rows retain the decision reason, every candidate number and `missing_evidence` entries with the PR number, evidence code and safe reason. Missing merge evidence names the affected fields. The compact PR summary and review artifact retain these gaps. Complete evidence of a failing check holds an otherwise uniquely attributed PR; passing another PR never resolves competing claims.
 
 The workflow explicitly calls `gh pr merge --disable-auto` for owned closeout PRs before any guard, installation, evidence query or caller-check dispatch. Only an existing `autoMergeRequest` is revoked; an unarmed PR needs no disabling mutation. An `always()` cleanup repeats revocation on a hold, no publication, disabled CI, failure or cancellation, including failure after auto-merge was armed during the dispatch step. It uses the caller repository identity and fixed closeout branch, filters out fork heads, and fails before publication if initial revocation is denied. Successful App runs may arm only after caller checks are dispatched and the review hold is clear. The armed flag records only an observed successful arm: a failed or unavailable arm leaves the flag unset, so the always() cleanup revokes any request armed earlier in the same run instead of letting it survive. Held PR bodies state that automatic merge is disabled because attribution needs review.
 
@@ -82,15 +117,15 @@ Confirmed unmerged PRs discovered while checking uncertain `--since` timestamps 
 
 ## Item revision binding (review round 2)
 
-Closeout reads an authoritative SDK document for each item before fetching PR evidence. Selection uses that document's metadata and retains its complete `hashDocument` hash, including tags, criteria, annotations, links and body. Immediately before SDK persistence, a request-scoped `beforeMutation` guard compares `context.before` with that hash under the SDK's existing per-item lock. Refusal changes neither the item nor its history. A new read outside the lock cannot substitute for this check.
+Before fetching PR evidence, closeout snapshots each item's document and history. It passes the selected document hash as `expectHash` to the SDK close. The active-host client dispatches the close inside the extension scope that owns the guard. [SDK revision contract](https://github.com/unbraind/pm-cli/issues/1576)
 
-The pinned SDK 2026.10.20 has no public `close` expected-revision option. `BulkItemUpdateMutation.match` guards updates only; `BulkItemCloseMutation` has no match field. The internal `runWithItemMutationPrecondition` is not exported publicly. The implementation therefore uses the public `runWithActiveExtensions` / `setActiveExtensionHooks` guard API and the ordinary SDK close lock. The upstream API needed is `close(id, reason, { expectedItemHash }, clientOptions)`, with an atomic hash comparison inside the close lock and a stable revision-conflict code. Dependency pins remain unchanged.
+Under the SDK item lock, the guard checks current ownership, the document hash and the history file's inode, size and change time. A peer can restore the original document while advancing history. The guard detects that edit on both the development SDK and the declared floor, which predates native expected revisions. Each automatic dependent unblock must also match its own snapshot.
 
-On revision refusal, closeout re-runs the full evidence and attribution selection once for that item. A unique fresh selection can close with fresh criteria and provenance; competing claims remain held. A second refusal marks all candidate rows `needs_review` with the revision-change reason. A peer's terminal closure is preserved and reported as `already_terminal`. Re-selection cannot close unrelated items or repeat their closures.
+A revision conflict triggers one fresh delivery selection for the affected item. A unique delivery closes with its current criteria and PR provenance. A peer closure yields `already_terminal`. A second direct conflict produces `needs_review` with `item_revision_conflict` evidence in JSON and TOON. A refused write adds no close or unblock history event.
 
 The read-to-write audit covers delivery tags, generic PR links, body/commit declarations, acceptance-criteria chronology, terminal status, annotations and linked resources. Closeout does not independently mutate tags, links, criteria or comments. The main write path is SDK `close`, which writes completion time, resolution, expected/actual results and close reason together with its immutable history event. SDK close can also auto-unblock dependents: those writes compare each dependent's own snapshot under its item lock. A refused dependent write gets one fresh delivery selection or an explicit hold; a new prerequisite cannot be erased by stale unblocking. Normal SDK close validation, ownership and workflow policies remain active. The guard is request-scoped and cannot leak into an independent caller or tracker.
 
-`test/closeout-revision.test.ts` schedules six peer edits (retag, acceptance criteria, second delivery claim, peer closure, comment, linked documentation) at 17 boundaries: the document snapshot, every PR/protection/rules/checks/statuses/commits fetch for two PRs, history read, completed selection, immediately before close, and inside the close lock. All use real SDK operations in a non-git tracker. The locked edits must be refused; successful close history must chain to the final selected revision and retain matching delivery tag, criteria and PR provenance. Additional controls cover a second change, independent concurrent writes, item-scoped retry, a deleted snapshot and four dependent-update scenarios (unchanged, concurrent prerequisite edit, conflict during re-selection and an independently handled closure). The suite contains 110 tests. A real SDK `history_append` barrier also pauses a peer after its item write but before its history append. `verifyHistoryEntries(history, selectedDocument)` refuses mixed document/history revisions, so old criteria chronology cannot authorize new criteria.
+`test/closeout-revision.test.ts` schedules six peer edits (retag, acceptance criteria, second delivery claim, peer closure, comment, linked documentation) at 17 boundaries: the document snapshot, every PR/protection/rules/checks/statuses/commits fetch for two PRs, history read, completed selection, immediately before close, and inside the close lock. All use real SDK operations in a non-git tracker. The locked edits must be refused; successful close history must chain to the final selected revision and retain matching delivery tag, criteria and PR provenance. Additional controls cover a second change, independent concurrent writes, item-scoped retry, a deleted snapshot and four dependent-update scenarios (unchanged, concurrent prerequisite edit, conflict during re-selection and an independently handled closure). A fixed-clock case restores the original document twice while advancing its history. A dependent created after selection remains blocked with its history intact. A real SDK `history_append` barrier also pauses a peer after its item write but before its history append. `verifyHistoryEntries(history, selectedDocument)` refuses mixed document/history revisions, so old criteria chronology cannot authorize new criteria.
 
 A guard-only behavioral revert retains the observers and removes only the locked hash comparison. The retag and dependent-update regressions both fail: PR 1 provenance survives a retag to PR 2, and stale automatic unblocking erases a peer prerequisite. Restoring the comparison passes both tests. The PM comments retain the exact commands and counts.
 
@@ -102,7 +137,7 @@ Candidate evidence and item decisions have different roles. `CheckGate` retains 
 | Final item decision | Candidate role | Report action / code | Publication |
 | --- | --- | --- | --- |
 | Chosen, with complete passing evidence | Chosen PR | `close` / `head_checks_passed` | Closed item and its chosen provenance |
-| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count, without a refusal or review hold |
+| Chosen, with complete passing evidence | Every other candidate, regardless of evidence gaps | `skip` / `duplicate_selection` (superseded informational) | Routine skip count and informational candidate evidence |
 | Blocking hold | Every candidate | `needs_review` / `needs_review`, all candidate numbers and applicable evidence gaps | Open item and review artifact |
 | Close-policy refusal (`workflow_policy_refused`) | Every candidate | `refuse` / `close_refused`, the sanitized SDK reason and missing-field evidence | Open item; the refusal is published in the review artifact and PR summary while the remaining plan still closes |
 

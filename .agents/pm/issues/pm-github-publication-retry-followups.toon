@@ -1,0 +1,36 @@
+id: pm-github-publication-retry-followups
+title: Finish bounded recovery for gated PR publication
+description: "Preserve provider wait deadlines, retry post-push head reads, reconcile existing PR responses and still attempt stale closure after transient disarm failures."
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#357"
+created_at: "2026-12-06T10:54:15.767Z"
+updated_at: "2026-12-06T15:09:01.840Z"
+author: codex-sol
+comments[6]{created_at,author,text}:
+  "2026-12-06T10:55:13.031Z",codex-sol,Share the existing publication retry budget for the post-push Git read. Keep read failure separate from a different branch head. Persist provider wait deadlines for the closeout finalizer and reconcile the GitHub CLI existing-PR response after an ambiguous create.
+  "2026-12-06T11:10:52.398Z",codex-sol,"Revert proof: all 12 new replays fail with the original workflow and publication helper. All 12 pass through pm test with the fix. The broader focused run passed 17 including structural controls, a still-active provider wait and a zero Retry-After control. Lint, typecheck, test compilation and the regenerated ownership inventory passed."
+  "2026-12-06T11:26:58.040Z",codex-sol,"Review follow-up: classify Git DNS, HTTPS and RPC diagnostics at the branch-read transport boundary. Transient failures retry within the existing budget, and a Git HTTP 403 stays definitive. The eight new replay assertions fail on the original PR head and pass through pm test on the fix. The broader focused run passed 11, and lint, typecheck, test compilation, release attestation and ownership inventory passed."
+  "2026-12-06T15:01:40.346Z",codex-sol,Continue after the release base advanced. Integrate current main without rewriting the published branch. Retain both the fallback-close head re-read and the bounded publication retry regressions. Regenerate the identity inventory and seed the final changelog from main's published notes.
+  "2026-12-06T15:02:39.734Z",codex-sol,"Resolved all three conflicted files. The retry fixture now retains both the verified scope environment and the deterministic clock and Git request fixtures, and exposes both the fallback summary and branch-read receipts. The ownership ledger is regenerated from the combined sources. The tracker merged without conflicts with the worktree's pm 2026.12.5 drivers configured."
+  "2026-12-06T15:08:57.321Z",codex-sol,"Post-merge validation: the full named retry and identity-inventory suites passed 128 tests with 0 skipped. The fallback head re-read assertions, scope verification structure and all existing publication retry replays stayed in the suite. Lint and typecheck passed. Original red/green revert receipts remain linked."
+files[5]{path,scope}:
+  .github/scripts/pr-publication.sh,project
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/helpers/scripted-publication-gh.ts,project
+  test/pr-publication-retry.test.ts,project
+tests[6]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='PR retry follow-up|create-duplicate-cli' test/pr-publication-retry.test.ts,project,600,codex-sol,"2026-12-06T10:58:32.957Z",local_mutation,fix/publication-retry-followups
+  node --test test/identity-inventory.test.ts,project,300,codex-sol,"2026-12-06T11:06:01.568Z",local_mutation,fix/publication-retry-followups
+  node --test --test-name-pattern='retries a Git|post-push-read-forbidden' test/pr-publication-retry.test.ts,project,600,codex-sol,"2026-12-06T11:23:58.138Z",local_mutation,fix/publication-retry-followups
+  node --test --test-concurrency=2 test/pr-publication-retry.test.ts test/identity-inventory.test.ts,project,1200,codex-sol,"2026-12-06T15:02:42.293Z",local_mutation,fix/publication-retry-followups
+  npm run lint && npm run typecheck,project,600,codex-sol,"2026-12-06T15:02:44.890Z",local_mutation,fix/publication-retry-followups
+  "npm run changelog:check",project,600,codex-sol,"2026-12-06T15:02:48.045Z",local_mutation,fix/publication-retry-followups
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_number: 357
+github_url: "https://github.com/unbraind/pm-github/issues/357"
+body: ""

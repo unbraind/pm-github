@@ -8,7 +8,7 @@ Import issues from any GitHub repo as pm items, export pm items back to GitHub (
 
 ## Issue import identity
 
-A `gh:owner/repo#N` tag always means a mention. Any number of items may share it; it never establishes ownership or causes a conflict, even beside explicit provenance. Ownership comes from whole-value GitHub URL fields, leading legacy native declarations, repository plus issue number, GitHub `external_ref`, or a proven importer-created `<prefix>-github-<repo-hash>-<N>` ID. The ID's repository hash must match the importer's SHA-256 repository hash; existing importer author/metadata proves creation. Legacy items without `github_number` therefore still match in place. A reference may supply a repository candidate for checking that hash, but neither its repository nor number becomes a claim. Contradictory explicit/ID claims or competing owners refuse in-scope items with `github_import_owner_conflict`, naming the claims and remedy. Scope is selected IDs, board candidates or incoming import targets; unrelated owner conflicts warn with both item IDs. Declared issue numbers, URL numbers and verified importer suffixes must agree and be positive safe integers; invalid native declarations produce no claim and a warning. Set `github_url` explicitly to link a local item. Its value must be the whole issue/PR URL; prose before or after it never grants ownership. Generic `links`, `external_links`, `external_url` and `provenance` URLs remain references. Legacy descriptions beginning with `GitHub issue <url>` or `GH issue #N: <url>` retain ownership through their first URL, including trailing prose and punctuation; they need no `github_link_only` marker. Copied provider markers cannot displace an established direct GitHub owner.
+A `gh:owner/repo#N` tag always means a mention. Any number of items may share it; it never establishes ownership or causes a conflict, even beside explicit provenance. Ownership comes from whole-value GitHub URL fields, leading legacy native declarations, repository plus issue number, GitHub `external_ref`, or a proven importer-created `<prefix>-github-<repo-hash>-<N>` ID. The ID's repository hash must match the importer's SHA-256 repository hash; existing importer author/metadata proves creation. Legacy items without `github_number` therefore still match in place. A reference may supply a repository candidate for checking that hash, but neither its repository nor number becomes a claim. Contradictory explicit/ID claims or competing owners refuse in-scope items with `github_import_owner_conflict`, naming the claims and remedy. Scope is selected IDs, board candidates or incoming import targets; unrelated owner conflicts warn with both item IDs. Declared issue numbers, URL numbers and verified importer suffixes must agree and be positive safe integers; invalid native declarations produce no claim and a warning. An explicit `github_url` can select a local owner in the absence of a verified mirror. Its value must be the whole issue/PR URL; prose before or after it never grants ownership. Generic `links`, `external_links`, `external_url` and `provenance` URLs remain references. Legacy descriptions beginning with `GitHub issue <url>` or `GH issue #N: <url>` retain ownership through their first URL, including trailing prose and punctuation; they need no `github_link_only` marker. Copied provider markers cannot displace an established direct GitHub owner.
 
 Full content mirroring requires durable creation provenance (`author: pm-github` or `github_import: true`); an ID pattern never proves who created an item. New imports record their package creator at creation, while records without creation proof retain curated content. Other linked items keep their title, description, type/folder, body, creation time and existing tags; imports merge GitHub provenance, lifecycle, and native comments/annotations (existing completion time stays). Body-mode comments on a curated item are stored as native annotations so its body stays intact. Source closures before local creation stay in `github_closed_at`. Cross-provider links retain their provider lifecycle. Title/state conflicts appear in the sync PR body for review.
 
@@ -16,9 +16,9 @@ Full content mirroring requires durable creation provenance (`author: pm-github`
 
 A deterministic ID is a destination, never permission to overwrite its occupant, even when it also carries a matching reference tag. Every existing target must still name the incoming issue through authoritative provenance or a proven importer-created ID with a verified repository hash. An occupied ID owned by another issue or a curated/unowned item refuses with `github_import_owner_conflict`, naming the requested and current owners. Restore intended provenance only when the item belongs to this issue; otherwise use a different configured ID prefix or tracker, preserving the existing item and history. The importer does not allocate suffixes, keeping IDs and re-imports stable. The same check protects previews, plain/atomic writes, refresh, recovery, metadata, annotations and dependency updates; closeout checks every eligible item and refuses GitHub owners outside its delivery repository. Native writes recheck agreement and uniqueness against current metadata inside the item lock, including gated replay. First links using supported provider backlinks or explicit citation adoption retain their existing authorization rules, and never override an established GitHub owner.
 
-Dry runs read a real tracker and validate the same ownership destinations as apply; they never mutate item documents, history or transaction plans. All atomic imports, including ungated ones, require a passing privacy preflight before publishing a plan or starting the transaction. After an item transaction commits, native annotation failures are reported as `commentWriteFailures`, without retaining the committed plan for retry. A later normal sync repairs missing annotations. Gated callers still refuse incomplete side data before publication. Each changed or unchanged entry synchronizes annotations once. Ambiguous dependency owners remain unresolved and are reported as `ambiguous_github_dependency_owner`, rather than selecting the first claimant.
+Dry runs read a real tracker and validate the same ownership destinations as apply; they never mutate item documents, history or transaction plans. All atomic imports, including ungated ones, require a passing privacy preflight before publishing a plan or starting the transaction. After an item transaction commits, recoverable annotation failures are reported as `commentWriteFailures`. A project guard refusal fails the command with its original code. Both retire the committed recovery plan so a later normal sync can repair missing annotations. Gated callers still refuse incomplete side data before publication. Each changed or unchanged entry synchronizes annotations once. Ambiguous dependency owners remain unresolved and are reported as `ambiguous_github_dependency_owner`, rather than selecting the first claimant.
 
-Contradictory explicit identities remain readable for diagnosis, but ownership checks refuse their import or closure before writes, naming both targets and the correction. Case, trailing slashes, and equivalent issue/PR URL spellings normalize to one identity. Every supported explicit URL alias shares the parser's issue/PR kind, so refresh excludes PRs regardless of alias spelling. GitHub URLs use shared URL/path-segment parsing, including repositories named `issues` or `pull`, `www.`, trailing slashes, queries and fragments. Interrupted atomic imports require a saved passing privacy preflight and a fresh passing scan before replay; failed or missing verdicts refuse before writes. They replay their durably saved original entries, ordered mutations, targets, comments, and dependency inputs before fetching current GitHub data; a missing or invalid original plan refuses recovery. A subsequent normal sync can apply newer source data. Ownership preflight refusals remove a staged plan only when no SDK journal exists; journal-backed plans stay available for recovery. Every plan deletion flushes its directory through the shared durable-state platform policy.
+Contradictory explicit identities remain readable for diagnosis, but ownership checks refuse their import or closure before writes, naming both targets and the correction. Case, trailing slashes, and equivalent issue/PR URL spellings normalize to one identity. Every supported explicit URL alias shares the parser's issue/PR kind, so refresh excludes PRs regardless of alias spelling. GitHub URLs use shared URL/path-segment parsing, including repositories named `issues` or `pull`, `www.`, trailing slashes, queries and fragments. Interrupted atomic imports require a saved passing privacy preflight and a fresh passing scan before replay; failed or missing verdicts refuse before writes. They replay their durably saved original entries, ordered mutations, targets, comments, and dependency inputs before fetching current GitHub data; a missing or invalid original plan refuses recovery. A subsequent normal sync can apply newer source data. Ownership preflight refusals remove a staged plan only when no SDK journal exists; journal-backed plans stay available for recovery. After the SDK commits, recovery checks current GitHub ownership before removing its saved plan. If a native restore leaves only the original citation, recovery reports `github_import_owner_conflict` and keeps the plan and journal for inspection. Every plan deletion flushes its directory through the shared durable-state platform policy.
 
 Status sync and export updates use explicit upstream ownership too. Shared reference tags never select an existing remote target. The deprecated `--allow-reference-tags` flag is accepted for compatibility and has no effect; competing explicit owners refuse before remote writes, including owners outside `--ids`. Exporting a reference-only item proposes a new issue. Import, replay, refresh, closeout, dependency links, outbound sync/export and issue associations all use the same ownership-claims check; conflicting or competing claims refuse before a write. Dependency ambiguity reports `ambiguous_github_dependency_owner` and writes no edge. See the [complete call-site inventory](docs/identity-ownership-inventory.md).
 
@@ -88,9 +88,10 @@ Unreadable commits on an otherwise qualifying mention also hold selection: they 
 
 Unresolved attribution produces `needs_review` rows listing every linked candidate
 PR number, leaving the item and its history unchanged. Multiple or unmatched explicit
-tags also require review. The reusable workflow includes these rows and candidates
-in the closeout PR body. An all-held run proposes only the privacy-gated
-`closeout-review.json` report in the tracker, so it can still open a review PR.
+tags also require review. The reusable workflow makes the rows and candidates
+available inline or in the report linked from the closeout PR. An all-held run
+proposes a privacy-gated review report and, for an oversized body, the
+complete actionable plan. It leaves tracker items and their history intact.
 All completion fields and the appended close event use the selected PR's merge
 time, merge SHA, head SHA and check evidence.
 
@@ -143,12 +144,16 @@ as counts by stable code, for example `skipped: {already_terminal: 30,
 other_repository: 10, duplicate_selection: 5}`. Explicit exclusions use
 `explicit_skip`. Only checks for actionable rows are shown. Use `--full` for every
 plan row and selected PR check. Global `--json` always returns the full shape
-`{command, repo, dry_run, plan, checks, closed, failed}`. Each full plan row is
+`{command, repo, dry_run, plan, checks, attribution, closed, failed}`. Each full plan row is
 `{item, pr, action: "close" | "skip" | "needs_review" | "refuse", code, reason}`. Codes distinguish
 `head_evidence_unavailable`, `incomplete_merge`, `head_checks_failed`, and
 `head_checks_passed` without parsing explanations. `checks` reports each PR's rule,
-verdict, explanation and successful check names. `head_checks_passed` remains the success
-code for all passing policies; `rule: "declared"` proves the caller-declared contexts,
+verdict, explanation and successful check names. Both JSON and TOON keep
+`attribution` by PR number, including superseded candidates. It records the
+first PR metadata and commit-read outcomes independently of the final item
+decision, head checks and any later re-selection.
+
+`head_checks_passed` remains the success code for all passing policies; `rule: "declared"` proves the caller-declared contexts,
 while repository required-check metadata was unavailable. Dry-run rows describe intended
 closes; `closed` counts writes only with `--apply`. `--dry-run` overrides
 `--apply`. All API planning finishes before the first SDK close. Individual SDK
@@ -267,9 +272,7 @@ exported title. Form labels augment exported labels. Missing/invalid answers
 produce `incomplete_answers`, exit 2, and **one** checklist of at most 20 repairs
 plus an omitted count. A batch validates all selected items before any POST or
 PATCH, so one incomplete item yields zero remote writes. Pass the same form
-flags to `export --apply` only after reviewing the preview. Without `--form`,
-export retains its existing behavior. This does not repair export identity,
-retry or idempotency defects, and a form check is not an approval for later use.
+flags to `export --apply` only after reviewing the preview. Form exports use the same creation fence and delivery receipts as other REST exports.
 
 Normal form output is compact host-rendered TOON (`--json` selects JSON): contract,
 binding names, counts and repair evidence, without item contents or answer values.
@@ -365,8 +368,7 @@ with `github gate` requires a git repository; otherwise pass an explicit diff.
 Gated applies (`github import --gate`, including the scheduled sync workflow)
 also require a git repository so the proposed publication can be checked. They
 refuse before writing when the tracker is outside one; plain imports still work.
-`github import --gate --dry-run` scans the rendered plan in memory and also works
-in a non-git tracker without writing items or history.
+Gated preview, gated plain apply, and gated atomic apply with a workflow policy exercise the planned item mutations in a disposable tracker. The copy uses the selected schema inputs and runs active mutation guards for the source tracker with the SDK dry-run flag. Guard SDK reads see the staged mutations. Without a workflow policy, atomic apply enforces guards within the live transaction and compensates refused item writes. Preview refuses failed annotations. During apply without a workflow policy, an annotation failure can be retried after the source items have been imported. A gated apply with incomplete annotations still fails before publication. Preview refusals report the total rule count and any omitted details. Live refusals identify an audit event when the SDK appended one. Preview also works in a non-git tracker and leaves the selected tracker untouched.
 
 Import lifecycle finalization uses the pm SDK's item mutation boundary, retaining
 GitHub source dates and both import write hooks. Tracker ownership, workflow,
@@ -479,8 +481,9 @@ repository. It selects explicit import identities, including `github_url`
 links (also `github_repo` with `github_number`), fetches those numbers in GraphQL
 batches of at most 100, and **never creates items**. Only `/issues/N` URLs are
 refreshable links: the batch query reads issue nodes, so a `/pull/N` URL is not
-selected. Ordinary references in text
-are not links. Conflicting identities or multiple owners fail before any write.
+selected. Ordinary references in text do not select a target. Selection rejects
+conflicting identities or multiple owners, and the writer rechecks ownership
+before applying the selected change.
 
 ```sh
 pm github refresh owner/repo --dry-run --json
@@ -496,8 +499,9 @@ Closure evidence uses the importer's timeline reader; label pages are fetched in
 full. API retries and rate limits use the shared transport.
 
 Refresh reuses import's title, labels and source lifecycle mapping, including
-real closure/completion dates and reopening. Body, local item type, assignee and
-milestone are preserved. A `release` already present on the item is only replaced
+real closure/completion dates and reopening. Reopening or observing a different
+source closure instant clears the prior closure’s resolution. Refresh preserves
+the body, local item type, assignee and milestone. A `release` already present on the item is only replaced
 when GitHub supplies calendar-tag attribution for a closure; open issues and
 closures without a matching tag keep the existing release, so user- or tool-set
 attribution survives. Existing cross-provider link-only owners retain their
@@ -516,10 +520,12 @@ SDK workspace writer transaction with rollback; otherwise each changed item gets
 its own transaction. Every update transaction persists its exact plan beside the
 SDK journal before writing. If a run dies mid-transaction, the next refresh
 detects unfinished journals for the selected items, validates every saved plan
-before any replay, and refuses recovery from another repository. It replays the original
+in replay order on one disposable tracker, and refuses recovery from another
+repository. A guard refusal identifies the blocked journal and includes its
+diagnostic without disposable audit receipts. It replays the original
 plan — committing the journal without duplicating the audit comment — before
 unchanged items are skipped, and reports it in `resumed`. A preview
-(`--dry-run`) refuses while such a journal is open; a missing plan fails closed
+(`--dry-run`) validates fresh changes against configured workflow policy and active mutation guards in a disposable tracker. It refuses while such a journal is open; a missing plan fails closed
 naming the transaction id instead of silently reporting a no-op. Review the preview before publishing tracker changes and
 apply the existing privacy gate to any proposed commit.
 
@@ -568,22 +574,55 @@ pm github import owner/repo --dry-run
 | `--with-comments` | boolean | Fetch issue comments and append them to the item body |
 | `--comments-mode <mode>` | `body`\|`annotations`\|`both` | How fetched GitHub comments are persisted (default `body`). `annotations` syncs comments into the pm item's native comments collection via the SDK; `both` writes the body section AND native comments. `annotations`/`both` are idempotent on re-import (dedupe by GitHub comment id) |
 | `--atomic` | boolean | Commit every create, update, close, and reopen in one workspace-writer-locked, crash-resumable transaction (requires pm CLI/SDK >=2026.7.20). Normal failure compensation restores updated/closed items and deletes newly created items; an incomplete compensation is reported explicitly for retry or repair. |
-| `--adopt-cited` | boolean | Explicitly opt in to conservative citation adoption (default: off). Set `github_url` to link an owner explicitly. Default imports only report citation candidates. |
+| `--adopt-cited` | boolean | Explicitly opt in to conservative prose citation adoption and eligible gated duplicate delivery links (default: off). Set `github_url` to link an owner explicitly. |
 | `--link-deps` | boolean | After import, map dependency references in issue **bodies** (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent, best-effort, and re-runnable; see [Dependency linking](#dependency-linking---link-deps) below. |
-| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) BEFORE the write, then scan the proposed tracker change with [`pm github gate`](#pm-github-gate) AFTER it. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
+| `--gate` | boolean | Fail-closed privacy gate: verify plan completeness (every fetched issue accounted for exactly once) and provenance idempotency (every re-import lands on exactly one explicit importer identity) before the write. Validate the ordered mutations against workflow policy in a disposable tracker when mutation validation is available. If an atomic preview needs to update a matched item without restorable history, it returns `mutationValidation: "unavailable"`. Scan the tracker diff with [`pm github gate`](#pm-github-gate) before and after the import write phase. Any finding — or any unreadable scan input — exits non-zero so an automated pipeline can never commit or push the change. Embeds `gate` receipts in the result. |
 | `--dry-run` | boolean | Preview without writing |
-| `--type <type>` | string | Override pm item type (default: Issue) |
+| `--expect-source <sha256>` | string | Require the `source_snapshot` from a gated preview before writing items, comments, or dependency edges. |
+| `--type <type>` | string | Set the type of new items and full mirrors updated atomically (default: Issue). Per-item updates keep the existing type. |
 
 Each imported item records GitHub provenance: a `gh:owner/repo#N` reference tag, a `github_author:<login>` tag, and an enriched description (`author @<login> · state reason <reason> · created <iso> · updated <iso>`). GitHub issues closed as `not_planned` import as pm `canceled` instead of `closed`, preserving the difference between completed work and deliberately dropped work. The integration declares the `github_url`, `github_number`, `github_state`, `github_author`, `github_created_at`, and `github_updated_at` schema fields.
 
 To reuse a curated local item, set its `github_url` field to the exact issue URL.
-A `gh:owner/repo#N` tag or prose URL remains a reference; it cannot claim import ownership.
+A `gh:owner/repo#N` tag or prose URL alone grants no write authority.
+On a gated issue import, a likely duplicate with that issue's tag can be
+linked in place only with `--adopt-cited`, and only if it is the sole
+referencing item, carries no other GitHub reference or provider ownership,
+and the issue has no owner. The dry run previews a **link** and apply writes
+`github_url` and `github_number` without changing the local title, body, type
+or status. Other references continue to receive relationship edges.
+Without the opt-in, a would-be delivery link is reported as a duplicate
+with the item ID and an explicit `pm update` command to link the intended owner.
+Preview and apply use the same native duplicate threshold and limit and
+stop on unresolved strict collisions before any tracker writes.
+When an issue has an importer-owned mirror, issue import and refresh add a native
+`related` edge from the mirror to each local item carrying the matching tag or
+`github_url`. The citing items and their history stay byte-for-byte unchanged.
+A bare `github_url` beside a verified mirror of the same source is a citation.
+Without a mirror, an explicit URL can still select a curated owner.
+Link-only and curated owners keep their existing refresh policy. Only full
+mirrors receive citation edges. Prose mentions use the citation-adoption rules below.
 
-**Citation adoption is off by default.** Manual imports, the legacy alias and
-scheduled gated syncs retain normal create behavior when explicit ownership is
-absent. They report read-only `citation_candidates` so an agent can explicitly link the
-correct item, including when several candidates exist. No candidate is adopted
-or ambiguity-blocked by default.
+Preview and apply report new edges in `local_issue_references` in JSON and TOON.
+Atomic imports and atomic refreshes record the relationship updates in the same
+saved transaction as the mirror updates. A retry replays the original edges
+with the original item mutations. Before writing a pending edge, the native lock
+guard verifies the mirror still qualifies for full import. Issue citations created
+in the same batch are planned from the final tag projection, and reciprocal citations
+share one edge.
+Older mirror pairs gain the edge on the next import. Identical subsequent imports
+preserve tracker bytes. The gated sync PR reports new edges under
+**Local items referencing imported issues**. Use `pm get <mirror> --full` or
+`pm deps <either-item> --format context --kind related` to inspect the edge.
+In `pm context --section activity`, plain writes name the citing IDs and atomic
+writes show the SDK transaction event for the mirror. The dependency context
+shows both endpoint IDs and the relationship kind.
+
+**Prose citation adoption is off by default.** Manual imports, the legacy
+alias and scheduled gated syncs report read-only `citation_candidates` so
+an agent can explicitly link the correct item, including when several candidates
+exist. Prose candidates do not block creates by default. Gated duplicate
+preflight still applies the delivery-link and strict-duplicate rules above.
 
 Use `--adopt-cited` on the CLI, `adoptCited: true` in SDK import options, or
 `adopt-cited: true` on the reusable sync workflow to enable the fallback. The
@@ -657,9 +696,12 @@ issues will be admitted with deferrals. A gated sync lists each newly deferred
 mirror, its GitHub issue number, and its deferred fields under **Needs curation**
 in the sync PR body and job summary.
 
-The importer supplies a mapped source assignee subject to the tracker's
-ownership checks. If a strict tracker refuses that assignee, the atomic import
-fails and compensation rolls back linked updates from the same batch. This
+Updates to existing full GitHub mirrors apply explicit unassignment. An omitted
+GitHub assignee preserves the current assignment. For a new mirror under strict
+creation, both an explicit null and an omitted assignee leave the item
+unassigned and record assignee as a deferred field. If a strict tracker refuses
+a supplied assignee, the atomic import fails and compensation rolls back linked
+updates from the same batch. This
 limitation is tracked in [pm-github-s6xa](.agents/pm/issues/pm-github-s6xa.toon).
 Updates to existing items still follow the tracker's normal mutation policy.
 Other create errors also trigger compensation in an atomic import.
@@ -711,10 +753,10 @@ Both bare `#N` (resolved against the imported repo) and explicit `owner/repo#N` 
 
 - **Idempotent** — edges dedupe by id + kind, so re-running import never duplicates them.
 - **Path-agnostic** — runs identically after the normal and `--atomic` import.
-- **Safe** — references inside fenced/inline code spans are ignored; self-references and references to issues not in the workspace are skipped (the latter counted as `unresolvedDependencyRefs`); a failed individual edge never fails the import (it is reported in `dependencyLinkFailures` and the pass is re-runnable).
+- **Safe** — the importer ignores references inside fenced or inline code spans and skips self-references. It counts references to issues outside the workspace in `unresolvedDependencyRefs`. Live edge failures with recoverable codes (`github_import_owner_conflict`, `dependency_target_not_found`, `lock_conflict`, `lock_lost`, `ownership_conflict`) remain retryable and are reported in `dependencyLinkFailures`. On live apply, a configured `workflow_policy_refused` also skips the edge and adds a receipt to `dependencyPolicyRefusals` with rule details, the total violation count and the durable workspace audit hash when available. Gated and source-bound staging refuse those policy violations before applying the batch. All project guard refusals stop the command with their original code. If the SDK cannot record a mandatory policy audit, the command refuses.
 - **Cycle-aware, not cycle-blocking** — ordering cycles the mapped edges introduce are reported in `orderingCycleWarnings` (computed via the pm SDK `collectNewOrderingCycleWarnings` advisory over the workspace before/after the pass) rather than rejected, mirroring the SDK's warn-don't-reject contract for legacy graph debt.
 
-The import result gains `linkedDependencies`, `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` when non-empty); a `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`.
+The import result gains `linkedDependencies` (edges added during this run), `unresolvedDependencyRefs`, `orderingCycleWarnings` (and `dependencyLinkFailures` or `dependencyPolicyRefusals` when nonempty). A `--dry-run --link-deps` result reports `wouldLinkDependencyCandidates`. Refresh also reports live dependency failures and policy refusal receipts when replaying a retained import plan.
 
 ## Export (pm → GitHub)
 
@@ -739,6 +781,26 @@ pm github export --repo owner/repo --ids pm-12,pm-34 --apply
 | `--format <json\|md>` | string | Dry-run output format (default: json) |
 | `--apply` | boolean | Perform real GitHub writes (alias: `--no-dry-run`, legacy `--push`). Requires a token + `--repo` |
 | `--dry-run` | boolean | Force preview even alongside `--apply` (dry-run always wins) |
+
+Export saves one binding per native item and destination repository in the tracker's `github-exports/` directory. Keep these records with the tracker when backing it up or moving it. A confirmed issue number changes the next preview to `update`. Applying an older create plan returns `already_bound` without sending its stale payload. Export preserves the native item and its history, including any links to other repositories.
+
+SDK callers can pass `{ pmRoot, corpus }` as the fifth argument to `buildExportPlan` to include the tracker's export bindings in a preview. When applying a serialized native plan, select the original tracker with `PM_PATH` or pass its path as the sixth argument to `applyExportPlan`. Detached transport entries without a native tracker identity retain caller-managed delivery.
+
+JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. An empty plan and an all-`already_bound` replay both exit successfully. The command exits nonzero when at least one item fails and no issue write is confirmed. It reports `github_export_ambiguous` with the affected rows only if at least one create has an `ambiguous` outcome. A batch that only receives definitive refusals such as HTTP 422 exits through the generic failure path.
+
+REST export and status sync hold the workspace ownership lease and the selected
+item's native writer lease through revalidation and the GitHub request. An
+ordinary pm write to that item waits or receives a lock refusal. Status sync
+checks confirmed bindings from live peers even outside `--ids`. A binding-only
+item still needs explicit native ownership to drive Status. An unreadable
+binding that still exists blocks the write. If a later validation aborts an
+export batch, its error details carry the earlier create receipts. If lease
+cleanup fails after a create completes, the receipt retains the issue number
+and reports `cleanupError`.
+
+A pending record survives process restarts. Preview shows `reconcile` and holds the POST. Check the destination repository. If GitHub created the issue, set `github_url` on the original pm item to the verified issue URL **before importing**, then preview the export again. Importing while the issue number is still unknown can create a second pm item. If you have independently established that GitHub rejected the request, stop concurrent exports and remove only the pending JSON record matching that repository and item before retrying. Normal definitive client refusals release their reservation automatically.
+
+With a confirmed issue number, importing the repository links the GitHub issue to its exported pm item automatically. Import verifies the binding again at write time. Repeating the import with the same source leaves the item and its history unchanged.
 
 ## Status sync (pm → GitHub state)
 
@@ -779,7 +841,27 @@ pm github project fields unbraind/5
 
 ### `pm github project import <owner/number>`
 
-Import every board item (draft issues included) as pm items. Idempotent: an item already linked (by project tag, or by the `gh:repo#N` issue it wraps) is **updated, not duplicated**. The board's Status option maps to the pm status.
+Import board items, including draft issues, into pm. An existing link reuses the
+same item. Preview and apply skip matching content and mapped status, and an
+already-closed item keeps its closure and history on repeat.
+Project import and pull require one-to-one links between board cards and tracker
+items. Ambiguity during planning stops preview and apply before writes.
+Native writes recheck the planned card against the current tracker links.
+If another item claims the card or the link moves after planning, the affected
+mutation stops and a fresh plan is required. Completed actions remain in place.
+Projects import and sync recheck the planned board Status and its field options
+in one GraphQL query before each guarded write. Imports and pulls check the board
+inside the native mutation guard, where they also compare tracker Status and
+check for intervening Status history under the native item lock. This includes edits that
+return Status to its starting value. A changed Status or missing item is
+reported as `conflict_newer_native_edit` in the summary and the receipt's
+`refusals`. A renamed or removed
+Status option is reported as `project_status_option_changed`. Import rechecks
+the board before closing after a content update or create. If that close is
+refused, the receipt records the prior write.
+In both cases, preview a fresh plan before applying again.
+An existing description that declares the item's verified issue or pull request
+is preserved. The Projects tag records the board-card link.
 
 ```bash
 pm github project import unbraind/5 --dry-run
@@ -795,6 +877,24 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 - `--pull` (board → pm): updates each linked pm item's status from the board's Status column (status only — never touches title/body/tags).
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
+
+A push attempts to save one card's tracker link before starting the next. If a draft
+was created but its tracker tag could not be saved, rerun the push to recover
+the draft by its body marker. Keep that marker until the tracker link is saved.
+If another tracker item already claims the card, push refuses to change its Status.
+A Status refusal does not prevent saving a valid link, but lost tracker
+ownership does. The `writeFailures` receipt distinguishes confirmed side effects,
+unconfirmed remote writes, and rows stopped before a write. A row can count as
+both pushed and failed if, for example, draft creation succeeded but the Status
+write did not. A failed row's `confirmedEffects` flag is independent of its
+`outcome`, so an unconfirmed Status write stays visible even after a confirmed
+creation. The receipt reports `board_item_added` only for confirmed creation, or
+`board_item_existing` when GitHub confirmed an association without confirming
+creation. If a remote write is unconfirmed, verify the board and build a fresh plan.
+Projects mutations are not retried in place. A fresh push plan recognizes an
+existing issue attachment by issue identity or a draft by its body marker.
+The Status re-read is not atomic with the GitHub mutation. The recovery marker
+also does not serialize two applies that both start before either draft exists.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions
@@ -868,14 +968,38 @@ Unreadable input, malformed or truncated diffs, binary input, invalid UTF-8, Git
 1. **dry-run plan** — every fetched issue is prepared up front;
 2. **completeness check** — every fetched issue is accounted for exactly once (planned or explicitly skipped), nothing outside the fetch appears, counts reconcile — all before any mutation;
 3. **idempotency check** — no duplicate explicit importer identities in the existing corpus, every new entry born with its tag, no two plan entries resolving to the same item — so a second run reuses the existing item;
-4. **write** — the ordinary (atomic or per-item) import;
-5. **gate** — the proposed tracker change is scanned; a finding exits non-zero, so the caller never commits or pushes.
+4. **workflow policy** — the gated preview stages the ordered item mutations, including source finalization, pending annotations and requested dependency edges, against a disposable tracker. A policy refusal stops the preview and identifies any missing fields in JSON and TOON. If an atomic preview needs to update a matched item without restorable history, it returns the plan with `mutationValidation: "unavailable"` and the reason in `mutationValidationWarning`. Workflow-policy checks were skipped for that preview.
+5. **write** — first verify the tracker diff is readable and passes the gate, then run the ordinary import or replay. A gated write requires a Git worktree. A plan-only scan or an ungated replay also works in a plain tracker.
+6. **gate** — the proposed tracker change is scanned; a finding exits non-zero, so the caller never commits or pushes.
 
-Every field persisted in the recovery plan, including source bodies and dependency inputs, is scanned in memory before staging, so a known finding cannot be written to disk. After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. A completed SDK journal cannot substitute for missing item files.
+Every field persisted in the recovery plan, including source bodies and dependency inputs, is scanned in memory before staging, so a known finding cannot be written to disk. For a full mirror, the saved match contains only its target ID and item type, normalized ownership claim when present, and native closure date when present. This lets a clean source body replace a stale mirror body. Local acceptance fields stay on the item. Findings identify the destination item and field, including during replay. A dependency source outside the transaction is identified by its GitHub issue URL. Preflight compares the full SDK destination path and scans the native fields retained whenever a write creates a new file. This covers type changes and conversion from legacy Markdown to TOON in the same folder, including writes that only add annotations or dependencies. When refresh finds pending transactions, it checks live relocation fields for every selected plan before replaying any of them. A refusal during that check preserves the items, histories, journals, and recovery plans for all selected transactions. The native write guard rechecks the verified source document before relocation. A same-file refresh scans its new writes, so an unchanged local field can be corrected separately.
+
+For a mirror originally imported as a `Task` with GitHub comments embedded in its body, use the same type and comment options on both calls. Preview with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --dry-run --json`. Review the target ID, `previous_type`, `type`, and the GitHub comment counts in `github_comments`. Apply with `pm github import owner/repo --issue N --atomic --gate --type Task --with-comments --comments-mode body --expect-source SNAPSHOT`, substituting the preview's `source_snapshot`.
+
+For other mirrors, substitute the existing item's type and replace the entire comment flag set in both commands.
+
+| Original comment destination | Complete comment flags |
+| --- | --- |
+| Body only | `--with-comments --comments-mode body` |
+| Native annotations only | `--comments-mode annotations` |
+| Body and native annotations | `--comments-mode both` |
+| Without comments | Omit both flags |
+
+Remove `--with-comments` or its `--include-comments` alias for native annotations only. Combining it with `--comments-mode annotations` selects both destinations. The import replaces the full mirrored body using the selected comment mode. The preview counts the GitHub comments selected for each destination. Native annotation writes deduplicate existing comments. For local metadata such as `expected_result`, use `pm update <item-id> --expected-result "<reviewed text>"` if it also needs correction. Existing tracker history is append-only.
+
+After mutation, the importer verifies that each planned issue has exactly one consistent importer owner at the intended item, then scans the tracker diff. Any number of items may share its reference tag. If the SDK validates a completed journal for the exact original steps and no side writes remain, recovery verifies the owners and retires only the operational plan. The publication check verifies the owners again and requires a readable Git diff. A completed SDK journal cannot substitute for missing item files.
 
 The `gate` receipt reports the verdict, scanned file count, findings, and allowlisted count. Each finding includes `match_offset` (the starting character offset of the hashed match within the scanned field value, or the serialized added line for tracker text) and `excerpt`. Host-path excerpts show only the root initial, such as `/h***/…`; other matches use `[redacted]`. Human-readable workflow diagnostics include the same evidence. Full paths and secrets never appear. Recognizable bare-root JavaScript regex literals immediately used with `.test()` or `.exec()` are distinguished from paths; quoted host paths and slash-separated host paths remain refused, including inside code and regex source. Ambiguous quote contexts remain refused. Whole JSON-serialized fields retain the same distinction after decoding; TOON wrappers are recognized only in tracker text.
 
-With `--json`, successful reports go to stdout; failures use the host CLI's JSON error envelope on stderr, with the redacted gate report serialized in `detail` (`jq ' .detail | fromjson ' gate-error.json`). Unreadable inputs produce a nonzero JSON refusal.
+With `--json`, successful reports go to stdout and failures use the host CLI’s JSON error envelope on stderr. Privacy failures serialize the redacted gate report in `detail` (`jq '.detail | fromjson' gate-error.json`). A workflow-policy refusal has code `workflow_policy_refused` and names the rule and any missing fields in `detail`. In default TOON mode the host prints that diagnostic on stderr. Both modes exit nonzero on refusal.
+
+A gated preview reports a `source_snapshot` in JSON and TOON. Pass it to
+`--expect-source` with the same import selection, type, and comment options to verify
+the selected issue data, comments, and closure evidence before any tracker
+write. If the source changes or an explicitly selected issue is no longer
+available, the import exits with `github_import_source_drift`.
+Take a fresh gated preview to retry. Finish any pending transaction using its
+original options before starting a new snapshot-bound import.
 
 ## Verified Dependabot auto-merge
 
@@ -1030,9 +1154,14 @@ explicit hold. Pin the workflow
 release SHA and keep its same-line release tag comment for Dependabot. With the
 input omitted, a workflow pin update also updates the installed extension,
 including the curated import identity fix released in `2026.11.14`.
-An explicit exact version remains a deliberate hold: a differing value is
-honored and emits `::warning::` naming both the workflow and extension versions.
-Both values are validated and normalized before comparison or diagnostic output.
+An explicit exact version selects the extension to install. A differing value
+emits `::warning::` naming both the workflow and extension versions. The sync
+workflow requires the selected extension to return `source_snapshot` from gated
+preview and accept `--expect-source` on apply and repeat. A hold such as
+`2026.11.26` lacks that support and stops at preview before the import writes
+items or history. Pin a published workflow release with snapshot support and
+remove the hold, or explicitly hold a compatible published extension. Both
+versions are validated and normalized before comparison or diagnostic output.
 No `latest`, range, or floating install tag is accepted.
 
 Before checkout/setup can write any tracker data, the resolver verifies the
@@ -1041,8 +1170,9 @@ selected extension using the public exact-version npm registry endpoint
 A missing release, network error, or invalid response stops the job before
 tracker writes. Installation still verifies the installed version independently.
 An untagged development commit uses its own manifest version and therefore
-requires that exact version to be published; an explicit published hold may
-be used for development. See [the caller inventory](docs/workflow-version-callers.md)
+requires that exact version to be published. Development runs can select an
+explicit published hold that supports the workflow's required features. See
+[the caller inventory](docs/workflow-version-callers.md)
 for the follow-up migration sweep; this change does not edit callers.
 
 GitHub documents [reusable-workflow updates](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/auto-update-actions)
@@ -1091,6 +1221,55 @@ pass; this configuration does not bypass them. It uses the existing workflow's
 [Dependabot option definitions](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference)
 for schedules, groups, commit messages and labels.
 
+### Upgrade the pm CLI and both workflow pins together
+
+When upgrading the caller's pm CLI, move both the sync and closeout workflow
+pins to the same reviewed pm-github release that supports the new CLI. Update
+the caller's npm lockfile and both workflow SHAs (and matching tag comments)
+in the same change. Remove any stale `pm-github-version` hold. If the workflows
+refuse the new CLI, remove or update the `pm-github-version` hold that selected
+the release, or move the workflow pin to a release that supports it.
+
+Both workflows check the actual caller-local `pm --version` immediately after
+`npm ci`, before installing the extension, previewing the sync, or applying
+closeout. The inclusive tested host range is recorded in the selected release's
+immutable npm metadata. Its lower endpoint is the minimum exercised by the
+packed minimum-SDK consumer test and declared by the peer dependency. Its upper
+endpoint is the release's exact pm CLI development dependency, which the release
+tests install from its lockfile. A deliberate extension hold uses the held
+release's own range.
+
+A host below the tested minimum, an unreadable or prerelease local launcher, or
+an unreadable, inverted or self-contradictory tested range stops the job before
+tracker commands. The error annotation, JSON diagnostic and job summary name the
+chosen pm-github release, installed version (or that it is unreadable), the
+tested range when available, and the remedy: remove or update the
+`pm-github-version` hold when one selected the release, otherwise move the
+workflow pin to a release that supports the installed CLI. For an unreadable
+version, restore the caller's local CLI installation first. A prerelease host is
+refused with its own remedy: install a stable pm CLI release within the tested
+range. No extension pin or hold can make a release support a prerelease host.
+
+A host newer than the tested upper endpoint does not stop the job. The preflight
+emits one warning annotation and one job-summary line: the summary heading
+names the selected pm-github release, and the line names the installed CLI,
+the newest tested host and the same hold-aware remedy: `pm CLI X is newer than
+the newest host this pm-github release was tested with (Y); continuing. If the
+apply step fails, remove or update the pm-github-version hold that selected the
+release, or move the workflow pin to a newer pm-github release.` The run then
+continues with the preview and apply. When the apply or closeout write then
+fails, its failure message and the sync failure alert lead with that
+compatibility hint before the preserved underlying error. Adopting a newer
+pm-github release whose tests cover the newer host ends the warning.
+
+A release may declare the first pm CLI version it is known not to work with.
+Maintainers add a reviewed `pmCliIncompatibleFrom` string to the release's
+package.json before publishing: an exact stable version above the tested upper
+endpoint. Only hosts at or above that declared version turn the newer-host
+warning back into a stop; a declaration at or below the tested ceiling, or an
+unstable value, contradicts the recorded range and fails closed instead. The
+field is absent unless a maintainer sets it deliberately.
+
 ## Automated closeout workflow
 
 For scheduled failures, start with the [November 6 watch matrix and caller actions](docs/scheduled-workflow-watch-1106.md). The [historical run evidence and refusal guide](docs/scheduled-workflow-refusals.md) retains earlier incident context.
@@ -1104,12 +1283,12 @@ identifies the item and required fields without exposing raw exception prose.
 is a reusable `workflow_call` that opens or updates **one** PR titled
 `chore(pm): close items delivered by merged pull requests` from `pm-github/closeout`
 when the plan closed at least one item. A plan that closes nothing but holds at
-least one `needs_review` candidate opens the same PR with the review-only title
-`chore(pm): record merged-PR closeout review candidates`, and its summary states
-that no items were closed. Both forms report the per-action counts (close, skip,
-refuse, needs_review) derived from the plan JSON the run wrote. A plan with only
-routine skips or refusals (no close and no `needs_review` action) publishes no PR,
-and the run closes any stale closeout PR it owns.
+least one `needs_review` candidate or policy-refused close opens the same PR
+with the review-only title `chore(pm): record merged-PR closeout review candidates`,
+and its summary states that no items were closed. Both forms report the
+per-action counts (close, skip, refuse, needs_review) derived from the plan JSON
+the run wrote. When there are no closes, held candidates or policy-refused
+closes, the run closes any stale closeout PR it owns.
 Copy [the caller template](docs/closeout-workflow-caller.yml) into the caller's
 workflows directory and replace `RELEASE_COMMIT_SHA` with a reviewed release
 commit and `vRELEASE_VERSION` with its matching release tag containing
@@ -1148,26 +1327,63 @@ Each run rebuilds the bot branch from the current default branch and invokes
 `pm github closeout --since 1970-01-01 --apply --json`. Scanning all merge history
 avoids losing deliveries during schedule outages; it costs more API reads for
 large repositories. Terminal items are skipped and the command retains its
-normal eligibility, child/epic, required-check and strict-close rules. Full
-closeout reports stay in runner scratch storage. The PR body lists
-actionable rows with item, PR number, action and code, plus skip counts by reason.
-This compact summary passes its own privacy scan before publication. The caller's `post-closeout-script` defaults to `changelog:full`,
-run through `npm run --if-present` in the npm project after closeout writes.
-Without `generated-paths`, an empty value disables generation. After the privacy scan, the workflow runs
-the same project's `changelog:check` if present when it has tracker changes to
-publish. If the check rejects the output, the workflow fails before committing.
-The script can regenerate the root `CHANGELOG.md` and any root artifacts explicitly
-named in `generated-paths`. Closeout commits the changed outputs with the tracker
-changes. See the [shared generated-path rules](#automated-sync-workflow).
+normal eligibility, child/epic, required-check and strict-close rules. The raw
+closeout receipt stays in runner scratch storage. The PR body includes action
+totals and routine skip counts. When the full rendered body is under 65,536
+UTF-8 bytes, it also lists the actionable plan and changed tracker links inline.
+Otherwise the body explains the omission and links to the complete actionable
+plan, any skipped rows carrying candidate evidence, and the tracker diff at the
+proposed commit SHA. Superseded candidates retain their item and PR numbers,
+reported gaps, and separate head-check and commit evidence. The legacy closeout
+receipt leaves the original commit read unreported for superseded candidates.
+The workflow records a bounded recheck as readable, unavailable, or not checked.
+Held or refused closes include the reason in the PR plan and the separate JSON
+review report. Both decisions disable automatic landing.
+
+The workflow uses `closeout-summary.json` and `closeout-review.json` for new
+reports when those paths are available. It reuses existing files whose staged
+bytes match the report after Git's checkout and staging conversions. An
+ignored or conflicting path falls back to a filename with the report's SHA-256
+digest. A report larger than 16 MiB links to a Markdown index with ordered
+UTF-8 parts. Download the raw parts, remove the final marker and newline from
+each, then concatenate the remaining bytes in the listed order to recover
+the exact JSON. The index includes its byte count and SHA-256.
+Publication stops if both paths for a file are unavailable. A caller clean
+filter that would rewrite the report bytes never publishes the rewritten content:
+the filtered destination is refused, the digest-named alternate carries the exact
+scanned bytes while it stays unfiltered, and publication stops when every
+destination would change the bytes. The workflow preserves
+existing files, stages any required reports, and scans the proposed changes
+before running the caller generator. It scans
+the result and verifies the generator's tracker inputs before running the
+caller policy.
+
+The workflow privacy-scans the plan and final body, verifies the final size
+before pushing, and reuses the owned PR on retry. An unreadable pushed branch
+gets bounded transport retries, while a different head refuses publication
+immediately. A create response that says the PR already exists is reconciled
+against the owned PR after an ambiguous create. Closeout finalization respects
+the provider wait deadline, using the later of Retry-After and the reset time
+when GitHub reports an exhausted quota. The no-op
+fallback still tries to close its owned stale PR after a transient disarm
+failure and reports both outcomes.
+The workflows give rate-limit and authorization advice only when GitHub
+identifies that cause. The
+`post-closeout-script` input uses the same automatic policy as
+`post-import-script`. With pm-changelog 2026.12.4 or later, closeout normally
+publishes the tracker and any declared artifacts. Older callers can also
+publish their regenerated root changelog. The caller's read-only
+`changelog:check` still runs after the scan when tracker changes are ready to
+publish. See the [shared post-script and migration rules](#automated-sync-workflow).
 
 | Safety boundary | Closeout and sync parity |
 | --- | --- |
 | Entry and install | Caller default-branch guard, contained npm project, exact package version, SHA-pinned Actions, no persisted checkout credentials |
-| Proposed publication | SDK-resolved tracker, root changelog and declared generated files. The workflow excludes setup, extension, lock and checkpoint files and checks every changed path. |
-| Privacy | Same fail-closed full-context staged-diff scan after the caller script and immediately before commit; unreadable input refuses publication |
+| Proposed publication | SDK-resolved tracker, declared generated files and, for legacy callers, root changelog. The workflow excludes setup, extension, lock and checkpoint files and checks every changed path. |
+| Privacy | Both workflows scan the full-context staged diff after the caller script and before commit. Closeout also runs that full staged-diff scan before its caller script. Unreadable input refuses publication. |
 | Validation | Strict PM health; explicit item/history scope committed together |
 | Branch and PR | Explicit force-with-lease against the observed bot ref; push only bot branch; owned PR lookup excludes forks |
-| No-op | Zero closes or no tracker diff creates no remote branch or PR; caller-only drift unpublished; stale owned PR closed |
+| No-op | Publication requires a tracker diff and at least one close or held decision. The workflow discards caller-only changelog drift and closes stale owned PRs. |
 | CI and landing | Dispatch caller checks after publication; request protected squash auto-merge in both token modes; report parked approval-required runs; exit without waiting for caller CI |
 
 `ci-workflows` defaults to `ci.yml codeql.yml`, covering the fleet's CI and
@@ -1278,16 +1494,42 @@ for reliable caller CI invocation with `GITHUB_TOKEN`
 
 The reusable workflow's first step resolves the caller's default branch using the repository API with the job token, falling back to `github.event.repository.default_branch` only when present. Scheduled payloads need no `repository` object. If neither source provides a valid branch, the job fails closed with a clear error before checkout. It requires `github.ref` to equal `refs/heads/<resolved-default-branch>`. A mismatch fails before checkout or any sync operation with a one-line error naming both refs. Scheduled calls and manual `workflow_dispatch` calls on the default branch are accepted; manual dispatches selecting another branch are refused. Checkout, sync-branch preparation, PR lookup/base and tracker links all use that resolved branch, including defaults such as `trunk` or `release/stable`. Callers need no guard of their own. Repin the reusable workflow to a release commit containing this guard to receive it.
 
-Fleet repos sync their issues into pm through ONE audited implementation: the reusable `workflow_call` workflow at [`.github/workflows/pm-github-sync.yml`](.github/workflows/pm-github-sync.yml). Its safety order is validate → dry-run plan → **gated import** → verify the repeat import is a no-op → caller post-import script → **full changed-path scope check and privacy gate** → caller changelog check for tracker changes → strict health → repeat scope check and scan immediately before commit/push/review PR → caller CI dispatch. The default `post-import-script` is `changelog:full`, invoked with `npm run --if-present`: it runs the caller's own generator when present, so imported closed issues and their changelog entries land in the same commit. Actions are pinned by commit SHA. The sync job requests `contents: write`, `pull-requests: write`, `issues: read`, and `actions: write` for dispatch. The separate failure-issue job inherits the caller grant and needs `issues: write` to create or update one tracking issue and close it after recovery. An owned alert is authored by GitHub Actions (`github-actions[bot]`) and carries the hidden body marker `<!-- pm-github-sync-status -->`. The job also recognizes legacy bot alerts by exact title and adds the marker on the next failure. It leaves same-title issues from other authors untouched and reports them in the job summary. The visible body contains the failing step, current-attempt run URL and rule names. Older read-only callers keep syncing but cannot write alerts; updating a workflow pin cannot elevate their permissions. See [daily sync recovery](docs/daily-sync-recovery.md) for source triage, no-op guarantees and rollout requirements.
+Fleet repos sync their issues into pm through ONE audited implementation: the reusable `workflow_call` workflow at [`.github/workflows/pm-github-sync.yml`](.github/workflows/pm-github-sync.yml). Its safety order is validate → dry-run plan → **gated import** → verify the repeat import is a no-op → caller post-import script → **full changed-path scope check and privacy gate** → caller changelog check for tracker changes → strict health → repeat scope check and scan immediately before commit/push/review PR → caller CI dispatch. Actions are pinned by commit SHA. The sync job requests `contents: write`, `pull-requests: write`, `issues: read`, and `actions: write` for dispatch. The separate failure-issue job inherits the caller grant and needs `issues: write` to create or update one tracking issue and close it after recovery. An owned alert is authored by GitHub Actions (`github-actions[bot]`) and carries the hidden body marker `<!-- pm-github-sync-status -->`. The job also recognizes legacy bot alerts by exact title and adds the marker on the next failure. It leaves same-title issues from other authors untouched and reports them in the job summary. The visible body contains the failing step, current-attempt run URL and rule names. Older read-only callers keep syncing but cannot write alerts; updating a workflow pin cannot elevate their permissions. See [daily sync recovery](docs/daily-sync-recovery.md) for source triage, no-op guarantees and rollout requirements.
 
-After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Changelog changes are published together with tracker changes.
+After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Legacy changelog changes are published only alongside tracker changes.
+
+For both new and existing sync PRs, the workflow measures the final Markdown in
+UTF-8 bytes before pushing and requires fewer than 65,536 bytes. The summary and
+all category counts always stay inline. If the full body does not fit, the
+workflow commits the full review as `sync-review-<content hash>.md` at the
+tracker root and links to it at the exact proposed commit. The compact body
+omits the tracker link list first and retains all conflict, local-reference,
+and curation sections inline if they fit together with the report link.
+Otherwise those sections are available in full in the report. No rows are cut.
+The report and the final PR body both pass the privacy gate, and a report that
+cannot be staged and committed byte-for-byte stops publication.
+
+Both reusable workflows verify the generated scope helper against its generation-step
+digest before sourcing it. Missing or changed bytes stop the step before publication.
+If the publication helper cannot load, fallback cleanup re-reads the inventoried PR
+immediately before closing it. An advanced or unverifiable head stays open and the step
+summary reports `PR_CLEANUP_HEAD_CHANGED`.
+
+The workflow passes the preview's source snapshot to both the apply and the
+repeat import. Source drift stops the run before publication. The repeat must
+still pass the tracked and untracked diff checks and the privacy scan.
+An extension that cannot provide the snapshot stops at preview. See
+[workflow and extension version pins](#self-versioned-workflows-and-dependabot)
+for how to update an older hold.
+When citation adoption is blocked by competing candidates, preview stops with
+the ownership remedy. Set `github_url` on the intended tracker item before retrying.
 
 Before extension and attributes setup, both reusable maintenance workflows require `.gitattributes` and the tracker’s `extensions/.managed-extensions.json` to match the checkout, including the index and ignored untracked files. Immediately after setup they save the runtime artifacts outside the checkout, then restore original tracked bytes or remove setup-created files before any privacy or publication scan. Strict health temporarily uses the saved runtime files after checking that both paths still match the baseline; an exit trap restores the baseline even when health fails. No caller script runs inside either setup window. Preexisting edits and later caller edits to either artifact fail closed and remain untouched, including ignored files.
 
 The explicit allowed scope for changed paths is:
 
 - Files beneath the SDK-resolved repository-local pm tracker, excluding its `extensions/`, `locks/`, and `checkpoints/` runtime directories. The extension setup files `settings.json` and `history/_workspace.jsonl` are permitted during setup, then restored before publication and excluded from both the scan and commit.
-- The repository-root `CHANGELOG.md`.
+- For a legacy caller, the repository-root `CHANGELOG.md`.
 - Repository-root files explicitly named in `generated-paths`, after the caller's post-script generates them for a tracker change.
 
 After the caller script and again immediately before committing, `git status --porcelain=v1 -z --untracked-files=all` enumerates staged, unstaged, and untracked changes, including both sides of renames. Every path outside this list produces an error and prevents publication. Allowed changes are staged and the privacy gate scans the exact NUL-delimited path list passed to `git commit --only --pathspec-from-file` with literal pathspecs. The final scan is regenerated from current content; any finding, unreadable input, or script failure prevents publication. The restricted commit also excludes unrelated staged content if a scope check is bypassed.
@@ -1296,36 +1538,55 @@ Optional inputs:
 
 | Input | Default | Behavior |
 | --- | --- | --- |
-| `adopt-cited` | `false` | Explicitly enable conservative normalized citation adoption for preview, import and repeat verification. Use `github_url` to link an owner explicitly. Leave false to retain normal creates with read-only candidate hints. |
+| `pm-github-version` | workflow release version | Deprecated exact extension hold. The selected release must supply `source_snapshot` at gated preview and accept `--expect-source` on apply and repeat. |
+| `adopt-cited` | `false` | Enable conservative prose citation adoption and eligible gated duplicate delivery links for preview, import and repeat verification. Use `github_url` to link an owner explicitly. Without opt-in, preflight reports would-be delivery links. |
 | `npm-project-dir` | `.` | Relative npm project directory for `npm ci --ignore-scripts`, the CLI `node_modules/.bin` PATH entry, and `post-import-script`. Must have `package.json`, contain no `..` segments, and resolve inside the workspace (including symlinks); invalid paths fail before caching/install. The tracker and publication scope stay at the repository root. |
-| `post-import-script` | `changelog:full` | Caller npm script name invoked after import and before the final scan. With no generated paths, missing scripts are skipped and `""` disables the hook. Raw shell commands are not accepted. When tracker changes are ready to publish, the workflow runs the same project's `changelog:check` if present. |
-| `generated-paths` | `""` | Whitespace-separated literal filenames at the repository root. Each name starts with an ASCII letter, digit or underscore and may also contain periods and hyphens. `CHANGELOG.md` has its own scope. The input rejects dotfiles, nested paths, and reserved root filenames case-insensitively. Reserved names include `package.json` and standard dependency lockfile names such as `package-lock.json`, `Package.resolved`, and `pylock.toml`. The same input works with `post-closeout-script` in the closeout workflow. |
+| `post-import-script` | Automatic | Omit to select the caller's changelog policy. An empty string disables the hook when no artifacts are declared. A named npm script runs after import and before the final scan. Missing scripts are skipped unless generated paths are declared. The same project's `changelog:check` runs when tracker changes are ready to publish. |
+| `generated-paths` | `""` | Whitespace-separated literal filenames at the repository root. Each name starts with an ASCII letter, digit or underscore and may also contain periods and hyphens. The legacy changelog has its own scope. The input rejects dotfiles, nested paths, and reserved root filenames case-insensitively. Reserved names include `package.json` and standard dependency lockfile names such as `package-lock.json`, `Package.resolved`, and `pylock.toml`. The same input works with `post-closeout-script` in the closeout workflow. |
 | `automation-app-client-id` | `""` | Optional GitHub App client ID, paired with the `automation_app_private_key` workflow-call secret. Enables eligible native PR runs through a fresh repo-scoped token; absent credentials retain GITHUB_TOKEN with a notice. |
 | `ci-workflows` | `ci.yml codeql.yml` | Explicit whitespace-separated filename override in the caller's `.github/workflows`. Missing/non-dispatchable workflows are reported; zero dispatchable workflows fails. Empty disables dispatch and auto-merge. See the CI and landing contract above. |
 
-Both workflows run the caller's declared post-script without adding arguments.
-With `generated-paths`, the workflow starts from clean output paths, stages
-the tracker for generators that enumerate indexed files, and requires the
-named npm script to succeed when there are tracker changes to publish.
-Each declared output must then be a regular, publishable file. No-op runs skip
-this generator. Changed outputs join the tracker and changelog in one commit
-and go through the same fail-closed privacy scan. The caller's
-`changelog:check` and its npm lifecycle hooks must leave those files unchanged
-through staging and commit.
-After upgrading, callers can remove the `changelog:automation` wrapper and its
-input override only if the wrapper solely delegates to `changelog:full` and
-neither `prechangelog:automation` nor `postchangelog:automation` is defined.
-If the wrapper adds flags or sets environment variables, keep the wrapper and
-override or move that policy into `changelog:full`. If it has lifecycle hooks,
-keep the wrapper and override or preserve the hook behavior in the
-`changelog:full` lifecycle before removing them.
+Both workflows require the installed `pm-changelog` launcher in
+`npm-project-dir` to support `--check-pending` and its package metadata to report
+2026.12.4 or newer, which preserves published release blocks. When both
+requirements are met, the automatic hook is empty unless there are declared
+generated paths. The commit contains the tracker and declared generated files.
+A missing launcher, unreadable package metadata, or a CLI without both
+capabilities retains `changelog:full` as the automatic hook, with one notice
+naming the minimum version. Release generation continues
+to write the complete changelog.
+
+Explicit scripts still run without added arguments, including npm lifecycle
+hooks. With a pending-aware caller, the workflow restores any root
+`CHANGELOG.md` output from the hook before checking and committing. The
+caller's `changelog:check` and its lifecycle hooks must be read-only. A strict
+`--check-pending` check can reject the proposed changes and prevent publication.
+
+After upgrading, omit an explicit `changelog:full` override when it only
+regenerates the changelog. Both workflows emit a deprecation notice for the
+explicit name with a pending-aware caller. Callers can remove the `changelog:automation`
+wrapper and its input override only if the wrapper solely delegates to
+`changelog:full` and neither `prechangelog:automation` nor
+`postchangelog:automation` is defined. If it adds flags or sets environment
+variables, keep the wrapper and override or move that policy into
+`changelog:full`. Keep any declared artifact or lifecycle hook behavior in an
+explicit script.
+
+With `generated-paths`, the workflow starts from clean output paths and stages
+the tracker for generators that enumerate indexed files. On a tracker change,
+the selected npm script must succeed and leave each declared output as a regular,
+publishable file. Omission retains `changelog:full` for this case. No-op runs skip
+the artifact generator. Changed artifacts join the tracker in one commit and
+pass the same fail-closed privacy scan.
 
 For a package that commits a source bundle, set `generated-paths: selfhost.bundle`
-and `post-import-script: self-host:write` under `with:`. If the bundle also
-includes the changelog, select a caller npm script such as `pm-sync:generate`
-that runs `npm run changelog:full && npm run self-host:write` in that order.
-Generators that enumerate Git's index should also stage a newly created
-changelog before reading the candidate tree.
+and `post-import-script: self-host:write` under `with:`. For a pending-aware
+caller, build a bundle that includes the changelog from the committed
+`CHANGELOG.md` and the proposed tracker files. Those are the bytes available
+when checking the resulting commit. A legacy caller can use a script such as
+`pm-sync:generate` that runs `changelog:full` before generating the bundle.
+Generators that enumerate the index should stage a legacy changelog before
+reading the candidate tree.
 
 A fleet repo owns the schedule and calls it with a pinned release SHA (see [`docs/sync-workflow-caller.yml`](docs/sync-workflow-caller.yml)):
 
@@ -1357,8 +1618,8 @@ Replace `RELEASE_COMMIT_SHA` with a reviewed release commit containing this chan
 For a caller such as `unbraind/pm-rust` with no root `package.json`, add
 `npm-project-dir: tests/oracle` under `with:`. Its `tests/oracle/package.json`
 provides the CLI and post-import npm script; Git and pm tracker operations still
-run from the repository root. A script that regenerates the changelog must write
-the repository-root `CHANGELOG.md` to stay within the publication allowlist.
+run from the repository root. A legacy changelog generator writes the
+repository-root `CHANGELOG.md`, which is the path accepted by both workflows.
 
 Bot-created PRs using GITHUB_TOKEN may have `pull_request` runs parked in
 `action_required`. The optional App token makes publication start native
@@ -1458,17 +1719,19 @@ github_link_only: false
 
 `completed` maps to `closed`; `not_planned` and `duplicate` map to `canceled`. An open or reopened issue maps to `open` and clears old closure evidence and import-assigned release attribution. A closure reason names the closing commit from the REST timeline or closing PR/commit identified by GraphQL `ClosedEvent`, when available. A `ConnectedEvent` supplies a quoted linked PR without claiming that the association caused the closure. Otherwise it says `Closed on GitHub as <reason> on <date>`. Closing a report alone does not establish that its described defect or privacy exposure was repaired.
 
+GitHub can record `closed_at` a few seconds after `updated_at`. Import and refresh accept a closure up to **5 seconds inclusive** after the last update, comparing instants at millisecond precision. Both commands preserve the original GitHub timestamps. If a selected issue has an invalid timestamp, an update or closure before creation, or a closure beyond that limit, the command exits nonzero before writing the batch. Check the issue and timestamps in the diagnostic, then retry when GitHub reports a consistent record. To sync other issues independently, select them with `pm github import <owner/repo> --issue <numbers>`.
+
 Release attribution uses the actual dates of locally available calendar tags, including annotated tag dates. A closed issue belongs to the first tag at or after its closure: before the first tag goes to that first release, between two tags goes to the second, and after the latest tag remains pending. Fetch the complete tag history before importing; the reusable sync workflow already does this. Regenerate with pm-changelog's `--respect-item-release` so a historical import stays in its declared release window.
 
 Before creating an item, import checks the complete tracker for authoritative ownership: `github_repo` plus `github_number`, a whole-value `github_url` (including supported aliases), a GitHub `external_ref`, a verified importer-created ID, or a compatible leading native `GitHub issue` / `GH issue #N` declaration. Generic provenance, URLs in other link fields, body URLs and `gh:` reference tags alone never select an existing owner. Linear/Jira/ADO backlinks in the incoming issue body can authorize a separate first-link match; a unique external owner then receives source metadata while retaining its curated content and provider identity. A persisted `github_link_only` marker preserves the linked-owner treatment on later syncs. Contradictory or competing claims refuse in-scope targets before writes; conflicts between unrelated, unselected items produce warnings. All import modes resolve the complete identity plan before writing.
 
-With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. A canceled item that GitHub later reports as completed uses the SDK's explicit repeat-closure transition with the source reason. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
+With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. When preparation skips every issue in a nonempty selection, gated preview returns an empty `plan`, the source digest and the skipped count. Apply refuses the all-skipped batch. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. Plain and atomic issue imports record GitHub closure, cancellation and reopening as source lifecycle changes under the SDK’s `import` operation. Rules scoped to native `close` still govern local closes. Unscoped rules and rules selecting `import` can refuse source finalization. A GitHub closure supplies its source dates and reason. Structured fields such as `resolution` require independent evidence. When GitHub supplies a different closure instant, the previous resolution expires even if the importer missed the reopen. An undated closed observation retains the last known source closure instant. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
 
 With PM CLI 2026.11.22 and newer, atomic imports and refreshes use an SDK
 `finalize` row for source lifecycle changes. The journal owns the exact source
 timestamps and GitHub metadata, so compensation restores them together with
 earlier item mutations if a later step fails. The SDK's history ownership
-check protects intervening writes by other actors.
+check protects intervening writes by other actors. A new finalize row that clears resolution checks its observed closure and history head under the item lock, so intervening edits require a fresh plan.
 
 Recovery replays the original journal and its persisted mutation rows. Plans
 created by older hosts keep their original finalization path. Hosts from
@@ -1477,13 +1740,13 @@ write after a transaction failure. The
 [original SDK finalization analysis](docs/atomic-finalization-sdk.md) records
 the old failure and its test quarantines.
 
-An atomic apply whose complete normalized source projection already matches every item
-reports `unchanged: true`, zero imports/updates, and no transaction ID. It leaves
-native timestamps and item history untouched, including after a mixed batch of
-new and existing items. This shortcut is disabled while any GitHub SDK journal
-is unfinished; normal recovery still runs. Native annotation synchronization,
-dependency linking, and the post-write privacy gate still run on an unchanged
-item projection.
+An atomic apply skips the item transaction when the normalized source projection
+already matches every item. Native annotation synchronization, dependency
+linking, and the post-write privacy gate still run. The receipt reports
+`addedComments` when native comments were appended and `linkedDependencies`
+when dependency linking ran. It reports `unchanged: true` when the item
+transaction and both writers leave the tracker untouched. Normal recovery still
+runs for an unfinished GitHub SDK journal.
 
 SDK limitation: native `updated_at` remains the local mutation clock because the bulk SDK uses it to address rollback history. The GitHub update date is retained exactly in `github_updated_at`, and the gated plan discloses this policy. Backdating native `updated_at` safely requires an SDK import mutation whose version identity is independent of source time. Native creation, closure and completion dates still preserve GitHub lifetimes for momentum and cycle-time readers.
 

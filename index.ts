@@ -1,13 +1,16 @@
+import { GITHUB_REPO_SHAPE, validExportRepository, confirmedExport, createExportIssue, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
+import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
-import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
+import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubOwnershipLock, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
-import { canonicalGithubStatus, githubStatusIsTerminal, githubStatusKind, readGithubWorkspace, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
+import { canonicalGithubStatus, githubInvocationPath, githubStatusIsTerminal, githubStatusKind, readGithubItemCorpus, readGithubWorkspace, repairScopeArgs, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
 import { uniqueGithubLabelNames } from "./label-names.ts";
 import { githubLabelsToTags, importTagArguments, importTagOptions, importTagValues, nativeTagAdditions } from "./import-tags.ts";
+import { importSourceSnapshot } from "./import-source.ts";
+import { githubHttpRefusal, isGithubHttpRefusal } from "./github-http-error.ts";
 export { githubLabelsToTags } from "./import-tags.ts";
 // pm-github — GitHub Issues + Projects v2 sync for pm-cli
-//
 // Capabilities (see manifest.json):
 //   commands   — `pm gh-issues import` (legacy) + `pm github sync` +
 //                `pm github gate` (fail-closed pre-push privacy gate) +
@@ -37,10 +40,10 @@ import { compileIssueForm, completeIssueForm, readRepositoryIssueForm, refuseIss
 export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./issue-forms.ts";
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
-  AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, hasNonGithubProviderOwner, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
-import { refreshChanges, runRefresh } from "./refresh.ts";
+import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
 import { planGithubLabelMigration, readLabelMigrationJson, type GithubLabelMigrationInput } from "./labels.ts";
 import { captureGithubDiscussion, refuseDiscussion } from "./discussions.ts";
@@ -60,32 +63,40 @@ import https from "node:https";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncResource } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { appendGithubComment, readStoredComments } from "./comment-mirror.ts";
 import { withReservedIdRepair } from "./import-repair.ts";
 
 import {
-  PmClient, createPmCliExpectedError,
+  PmClient, PmCliError, createPmCliExpectedError, isPmCliExpectedError,
   comments as pmCommentsFn,
   commitItemMutations as sdkCommitItemMutations,
   isExternalDependencyReference,
-  listAllComplete,
-  certifyCompleteListResult,
-  listAllItemMetadata as sdkListAllItemMetadata,
   normalizeItemId as sdkNormalizeItemId,
+  locateItem as sdkLocateItem,
+  readLocatedItem as sdkReadLocatedItem,
+  previewItemMutations as sdkPreviewItemMutations,
   readSettings as sdkReadSettings,
   resolvePmRoot as sdkResolvePmRoot,
+  renderPmCommand, findSimilarItems,
   resolvePmCliVersion,
   TOOL_CREATE_OPTION_CONTRACT_SOURCE,
   toImportTags,
   getHistoryPath as sdkGetHistoryPath,
+  getItemPath as sdkGetItemPath,
+  hashDocument as sdkHashDocument,
   readHistorySnapshot as sdkReadHistorySnapshot,
+  acquireLockLease, locateItem, readLocatedItem,
+  getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionRegistrations, setActiveExtensionHooks,
+  runActiveBeforeMutationHooks, runActiveOnReadHooks, runActiveOnWriteHooks, runActiveOnIndexHooks,
   type BulkItemMutation,
   type CommitItemMutationsOptions,
   type CommitItemMutationsResult,
   type ItemDocument,
   type ItemMetadata,
-  type PmClientOptions,
+  type PmClientOptions, type PmCliExpectedError,
 } from "@unbrained/pm-cli/sdk";
 import { collectNewOrderingCycleWarnings as sdkCollectNewOrderingCycleWarnings } from "@unbrained/pm-cli/sdk/graph";
 
@@ -96,17 +107,21 @@ import {
   GateInputError,
   formatGateReport,
   runTrackerGate,
+  parseUnifiedDiff,
+  runGitDefault,
   resolvePmDataDir,
 } from "./gate.ts";
 
 export { resolvePmDataDir } from "./gate.ts";
 
-import { getProjectPullOwners,
+import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus, nativeProjectStatus,
+  type BoardStatus, type ImportPlanEntry, type NativeProjectStatus,
   type ProjectItem,
   type ProjectItemContent,
   type ProjectMeta,
   type ProjectRef,
   type ProjectStatusField,
+  type ProjectStatusOption,
   buildProjectImportPlan,
   buildProjectPullPlan,
   buildProjectPushPlan,
@@ -115,6 +130,7 @@ import { getProjectPullOwners,
   parseStatusMap,
   parseAssignmentMap,
   projectItemTag,
+  projectDraftBody,
 } from "./projects.ts";
 
 
@@ -145,7 +161,7 @@ export interface GhIssue {
   labels: Array<{ name: string }>;
   /** Author login, surfaced as a `github_author:` tag when present. */
   user?: { login: string } | null;
-  /** Assigned user, or `null` (imported as the item assignee when set). */
+  /** Assigned user, or explicit source unassignment with `null`. */
   assignee: { login: string } | null;
   /** Milestone title, or `null` (filtered client-side by `--milestone`). */
   milestone: { title: string } | null;
@@ -197,7 +213,7 @@ const COMMENTS_MODES: readonly CommentsMode[] = ["body", "annotations", "both"];
  * of the import path consumes a typed shape rather than re-parsing strings.
  */
 export interface ImportOptions {
-  /** Explicitly enable conservative citation adoption; default imports only report candidates. */
+  /** Explicitly allow conservative prose citation adoption and eligible gated duplicate delivery links. */
   adoptCited?: boolean;
   /** Explicit comma-separated issue numbers or same-repository references. */
   issue?: string;
@@ -233,6 +249,8 @@ export interface ImportOptions {
    *  write, and run the fail-closed tracker privacy gate after it, failing the
    *  import (non-zero) on any credential, personal-data, or host-path finding. */
   gate: boolean;
+  /** Refuse a fresh plan whose GitHub source evidence differs from this preview receipt. */
+  expectSource?: string;
 }
 
 type CommitItemMutations = (
@@ -256,10 +274,16 @@ export interface AtomicImportOptions {
   updateOnly?: boolean;
   /** Require complete side data for gated callers; every atomic import requires passing privacy preflight. */
   gate?: boolean;
+  /** Require a readable Git diff before changing tracker content. */
+  requireGitGate?: boolean;
+  /** A snapshot-bound invocation cannot resume an unrelated recorded source plan. */
+  requireFreshSource?: boolean;
   /** Recover issue dependency side effects from the recorded source bodies. */
   linkDeps?: boolean;
   /** Complete original source batch, including unchanged entries needing dependency repair. */
   dependencyIssues?: readonly GhIssue[];
+  /** Carry a failed command-level dependency preflight into the fresh transaction. */
+  dependencySnapshotWarning?: string;
   /** Author identity stamped onto the transaction's mutations (default `pm-github`). */
   atomicAuthor?: string;
   /** SDK transaction observer; explicit failure injection still exercises real rollback. */
@@ -287,6 +311,8 @@ export interface ImportRunDependencies {
   ) => Promise<GhComment[]>;
   readItems?: (pmRoot: string) => PmItem[];
   commitAtomic?: typeof importGithubAtomic;
+  /** Test seam for a local annotation edit after the apply plan is computed. */
+  afterAnnotationPlan?: () => Promise<void>;
   // --link-deps second-pass hooks (all optional; defaults wire the real SDK /
   // `pm` CLI). Injecting all three keeps the pass fully hermetic for tests.
   /** Snapshot workspace item metadata for the ordering-cycle advisory. Defaults to the SDK `listAllItemMetadata`. */
@@ -424,8 +450,8 @@ function requestOnce(
   method: string,
   url: string,
   token: string | undefined,
-  payload?: string,
-  redirectsLeft = 5,
+  payload: string | undefined,
+  redirectsLeft: number,
 ): Promise<FetchResult> {
   let deadline: ReturnType<typeof setTimeout> | undefined;
   return new Promise<FetchResult>((resolve, reject) => {
@@ -485,7 +511,7 @@ function requestOnce(
     // A wall-clock deadline also bounds redirects and stalled response bodies.
     // Bun's ClientRequest socket timeout can fail to fire on a silent server.
     deadline = setTimeout(() => {
-      const error = new Error("request timed out after 30s");
+      const error = Object.assign(new Error("request timed out after 30s"), { code: "github_transport_timeout" });
       // Reject before destroy: Bun can synchronously emit response end during
       // destruction, which must never turn a truncated timed-out body into success.
       reject(error);
@@ -634,21 +660,22 @@ export function isRetryableStatus(status: number, headers: Record<string, string
   return false;
 }
 
-// Request with rate-limit/backoff handling. Retries on 429/5xx and GitHub
-// rate-limit 403s, honoring Retry-After / X-RateLimit-Reset. Throws on a
-// non-retryable error status so callers can map it to a semantic exit code.
+/** Retry throttled or transient responses with Retry-After or reset backoff,
+ * and expose terminal statuses as provider refusals.
+ */
 async function request(
   method: string,
   url: string,
   token: string | undefined,
   payload?: string,
   maxRetries = 4,
+  issueCreate = false,
 ): Promise<FetchResult> {
   let attempt = 0;
   for (;;) {
-    const res = await requestOnce(method, url, token, payload);
+    const res = await requestOnce(method, url, token, payload, issueCreate ? 0 : 5);
     if (res.status >= 200 && res.status < 300) return res;
-    if (attempt < maxRetries && isRetryableStatus(res.status, res.headers)) {
+    if (attempt < maxRetries && (!issueCreate || res.status < 500) && isRetryableStatus(res.status, res.headers)) {
       const wait = computeBackoffMs(res.headers, attempt);
       console.error(
         `GitHub returned HTTP ${res.status}; retrying in ${Math.round(wait / 1000)}s ` +
@@ -658,7 +685,7 @@ async function request(
       attempt++;
       continue;
     }
-    throw new Error(`GitHub API returned HTTP ${res.status} for ${method} ${new URL(url).pathname}`);
+    throw githubHttpRefusal(res.status, method, new URL(url).pathname, token);
   }
 }
 
@@ -827,8 +854,8 @@ export const EXIT_CODE = {
 export class CommandError extends Error {
   /** Numeric exit code the runtime propagates to the shell (one of {@link EXIT_CODE}). */
   exitCode: number;
-  constructor(message: string, exitCode: number = EXIT_CODE.GENERIC_FAILURE) {
-    super(message);
+  constructor(message: string, exitCode: number = EXIT_CODE.GENERIC_FAILURE, cause?: unknown) {
+    super(message, { cause });
     this.name = "CommandError";
     this.exitCode = exitCode;
   }
@@ -1239,6 +1266,11 @@ export function readPmItems(
   return decodeCompletePmItems(parsed);
 }
 
+/** Decode the SDK's certified tracker snapshot for GitHub callers. */
+async function readGithubItems(pmRoot: string): Promise<PmItem[]> {
+  return decodeCompletePmItems(await readGithubItemCorpus(pmRoot));
+}
+
 // Associate remote search hits with uniquely owned local issue identities.
 /**
  * Narrow one runtime search document to a {@link PmItem}.
@@ -1269,9 +1301,9 @@ export function searchDocumentToItem(document: ItemDocument | PmItem | null | un
  * network I/O first, so an end-to-end test cannot reach the mapping without
  * stubbing internals, and an inline expression would be untestable in practice.
  */
-export function resolveSearchCorpus(documents: unknown, pmRootValue: unknown): PmItem[] {
+export async function resolveSearchCorpus(documents: unknown, pmRootValue: unknown): Promise<PmItem[]> {
   const pmRoot = typeof pmRootValue === "string" && pmRootValue ? pmRootValue : ".agents/pm";
-  if (!Array.isArray(documents)) return readPmItems(pmRoot);
+  if (!Array.isArray(documents)) return readGithubItems(pmRoot);
   return documents
     .map((document) => searchDocumentToItem(document as ItemDocument | PmItem | null | undefined))
     .filter((item): item is PmItem => item !== undefined);
@@ -1335,6 +1367,59 @@ interface GithubFinalizeMutation {
   unset: string[];
 }
 
+/** Plan citations from the final tag projection, including items created in this batch. */
+export function planImportReferences(items: readonly PmItem[], repo: string, mirrors: readonly IssueMirror[], entries: readonly PreparedGithubImport[]) {
+  const ids = new Map(mirrors.map(mirror => [mirror.issue, mirror.item]));
+  const projected = entries.filter(entry => ids.has(entry.issueNumber)).map(entry => ({
+    id: ids.get(entry.issueNumber), tags: importTagValues(entry),
+  }));
+  return planLocalIssueReferences(items, repo, mirrors, projected);
+}
+
+/** Include link-only mirrors in the transaction without rewriting their source projection. */
+export function withImportReferences(changed: readonly PreparedGithubImport[], prepared: readonly PreparedGithubImport[], references: readonly LocalIssueReference[]): PreparedGithubImport[] {
+  const byIssue = new Map<number, LocalIssueReference[]>();
+  for (const edge of references) {
+    const group = byIssue.get(edge.issue) ?? [];
+    group.push(edge);
+    byIssue.set(edge.issue, group);
+  }
+  const content = new Set(changed);
+  return prepared.flatMap(entry => {
+    const localReferences = byIssue.get(entry.issueNumber);
+    if (localReferences) return [{ ...entry, localReferences, ...(content.has(entry) ? {} : { referenceOnly: true as const }) }];
+    return content.has(entry) ? [entry] : [];
+  });
+}
+
+/** Identify replay entries that carry side writes without changing mirror content. */
+function isImportSideWriteOnly(entry: PreparedGithubImport): boolean {
+  return entry.referenceOnly === true || entry.annotationOnly === true;
+}
+
+/** Carry unchanged annotation targets into a transaction that already has item mutations. */
+function withPendingImportAnnotations(transaction: PreparedGithubImport[], prepared: readonly PreparedGithubImport[],
+  pending: PendingGithubAnnotations): PreparedGithubImport[] {
+  if (!transaction.length || !pending.size) return transaction;
+  const included = new Map(transaction.map(entry => [entry.issueNumber, entry]));
+  return prepared.flatMap(entry => {
+    const planned = included.get(entry.issueNumber);
+    if (planned) return [planned];
+    return pending.has(entry.issueNumber) ? [{ ...entry, annotationOnly: true as const }] : [];
+  });
+}
+
+/** Append required relationship mutations after all batch endpoints have been created and updated. */
+function importReferenceMutations(entries: readonly PreparedGithubImport[]) {
+  return [...entries].sort((a, b) => a.issueNumber - b.issueNumber).flatMap(entry =>
+    entry.localReferences?.length ? [localIssueReferenceMutation(entry.localReferences)] : []);
+}
+
+/** Report citation edges from the original entries in stable source order. */
+function importReferenceLinks(entries: readonly PreparedGithubImport[]): LocalIssueReference[] {
+  return [...entries].sort((a, b) => a.issueNumber - b.issueNumber).flatMap(entry => entry.localReferences ?? []);
+}
+
 /** Keep persisted rows readable when compiling the package against its minimum SDK. */
 type GithubImportMutation = BulkItemMutation | GithubFinalizeMutation;
 
@@ -1348,7 +1433,7 @@ export function githubImportSdkMutations(plan: Pick<GithubImportPlanRecord, "mut
 
 /** Plan exact source metadata from the same projection used by native plain writes. */
 function buildGithubFinalizeMutation(entry: PreparedGithubImport, id: string, statuses: GithubStatusRegistry, updateOnly: boolean): GithubFinalizeMutation {
-  const fields = githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.preserveContent ? entry.match : undefined);
+  const fields = githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent, updateOnly ? undefined : entry.assignee);
   const row: GithubFinalizeMutation = { op: "finalize", id, set: {}, unset: [] };
   for (const [field, value] of Object.entries(fields)) {
     if (updateOnly && normalizeImportValue(field, ownValue(entry.match, field), undefined, statuses) === normalizeImportValue(field, value, undefined, statuses)) continue;
@@ -1367,10 +1452,17 @@ export interface PreparedGithubImport {
   status: string;
   description: string;
   body: string;
+  /** Required relationships replay with the SDK mutation rows. */
+  localReferences?: readonly LocalIssueReference[];
+  /** Link-only backfill skips source content and lifecycle writes. */
+  referenceOnly?: true;
+  /** Unchanged mirror included only to replay pending annotations before dependencies. */
+  annotationOnly?: true;
   /** Original remote body for dependency replay, independent of body comment rendering. */
   sourceBody?: string;
   tags: string[];
-  assignee?: string;
+  /** Null is a source unassignment; absent is the representation in older saved plans. */
+  assignee?: string | null;
   milestone?: string;
   comments: GhComment[];
   syncAnnotations: boolean;
@@ -1383,7 +1475,7 @@ export interface PreparedGithubImport {
   /** Existing local content is curated; only source lifecycle and provenance may merge. */
   preserveContent?: boolean;
   /** Auditable identity and lifecycle conflict decision. */
-  identity?: { via: string; title_conflict?: boolean; conflict?: { local: string; github: string; rule: string } };
+  identity?: { via: string; delivery_adoption?: true; title_conflict?: boolean; conflict?: { local: string; github: string; rule: string } };
   /** Rejected prose references remain visible for explicit manual provenance tagging. */
   citation_candidates?: CitationCandidate[];
   match?: PmItem;
@@ -1471,7 +1563,7 @@ export function deriveAtomicTransactionId(
       description: entry.description,
       body: entry.body,
       tags: [...entry.tags].sort(),
-      assignee: entry.assignee ?? null,
+      assignee: entry.assignee,
       milestone: entry.milestone ?? null,
       fidelity: entry.fidelity ?? null,
       linkOnly: entry.linkOnly ?? false,
@@ -1567,7 +1659,7 @@ export function buildAtomicImportMutations(
   // Source lifecycle is applied together in the fenced finalizer. A forced
   // native close invents an import-time closed_at even for an already-closed
   // item. Keep this plan independent of current status so replay stays stable.
-  const statusOptions = closing || (!updateOnly && entry.fidelity && githubStatusIsTerminal(entry.status, statuses))
+  const statusOptions = closing || (!updateOnly && entry.fidelity)
     ? {}
     : { status: entry.status };
   const managedItemId = deriveAtomicItemId(
@@ -1648,7 +1740,8 @@ async function importContextVersions(pmRoot: string, entries: readonly PreparedG
   for (const entry of entries) {
     if (!entry.fidelity || !entry.match?.id) continue;
     const snapshot = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, entry.match.id), entry.match.id);
-    const context = snapshot.entries[selectImportContextIndex(snapshot.entries, entry.status, statuses)];
+    const context = entry.localReferences?.length ? snapshot.entries.at(-1)
+      : snapshot.entries[selectImportContextIndex(snapshot.entries, entry.status, statuses)];
     if (context) versions.push(`${entry.match.id}:${crypto.createHash("sha256").update(JSON.stringify(context)).digest("hex")}`);
   }
   return versions;
@@ -1666,10 +1759,14 @@ export interface GithubImportCommitResult {
   updated: number;
   /** Entries covered by a recovered journal; present only when recovered. */
   recoveredItems?: number;
+  /** Required relationship receipts from the original persisted plan. */
+  referenceLinks?: readonly LocalIssueReference[];
   /** Dependency receipts from the original persisted plan. */
   depLink?: DepLinkResult;
   /** Native annotation failures are best-effort after the item transaction commits. */
   commentWriteFailures?: number;
+  /** Native comments added by this invocation, including during recovery. */
+  addedComments?: number;
   /** Entries whose annotations this transaction already attempted, including failed attempts. */
   annotationIssueNumbers?: number[];
   /** Post-commit routing map from GitHub issue number to pm item id. */
@@ -1698,6 +1795,10 @@ export interface GithubImportPlanRecord {
   updateOnly?: boolean;
   /** Current plans own source metadata in native finalize rows, even if no row is needed. */
   finalization?: "transaction";
+  /** Immutable history heads observed before a new row may clear closure evidence. */
+  resolutionHeads?: Readonly<Record<string, string>>;
+  /** History heads captured with the item snapshots used to plan closure writes. */
+  closureHeads?: Readonly<Record<string, string>>;
   /** Original target mapping, including deterministic targets not yet created. */
   itemIds?: readonly (readonly [number, string])[];
   /** Stable transaction id the plan belongs to. */
@@ -1722,9 +1823,12 @@ function importPlanDir(pmRoot: string): string {
 
 /** Journal fields the importer reasons about; unrelated fields stay ignored. */
 interface SdkTransactionJournal {
+  author?: unknown;
   transactionId?: unknown;
   status?: unknown;
   stepIds?: unknown;
+  recoveryData?: unknown;
+  compensationData?: Record<string, { target_updated_at?: unknown }>;
 }
 
 /** Extract the mutation target ids from journal step ids like `1-update-<item>-<hash>`. @internal */
@@ -1742,7 +1846,7 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const unfinished: UnfinishedGithubImport[] = [];
   const journalNames = await fs.promises.readdir(sdkJournalDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw new CommandError("Refresh cannot inspect GitHub transaction journals.");
   });
   for (const name of journalNames) {
@@ -1766,12 +1870,12 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
 /** Discover retained producer plans even when their SDK journals already committed. */
 export async function listRetainedGithubImportPlans(pmRoot: string): Promise<GithubImportPlanRecord[]> {
   const names = await fs.promises.readdir(importPlanDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw new GithubImportRecoveryError("github_import_plan_missing", "GitHub recovery plans could not be read; restore readable original plans before retrying.");
   });
   const records: GithubImportPlanRecord[] = [];
   for (const name of names.filter(name => name.startsWith(ATOMIC_IMPORT_PREFIX) && name.endsWith(".json")).sort()) {
-    const record = await readGithubImportPlan(pmRoot, name.slice(0, -5));
+    const record = await readPersistedGithubImportPlan(pmRoot, name.slice(0, -5));
     if (!record || record.transactionId !== name.slice(0, -5)) throw new GithubImportRecoveryError("github_import_plan_missing", `Retained GitHub transaction ${name.slice(0, -5)} original plan is missing or mismatched; restore its readable original plan before recovery.`);
     validateGithubImportPlan(record);
     records.push(record);
@@ -1784,13 +1888,33 @@ async function persistGithubImportPlan(pmRoot: string, record: GithubImportPlanR
   const file = path.join(importPlanDir(pmRoot), `${record.transactionId}.json`);
   try { await writeGithubStateAtomic(file, `${JSON.stringify(record, null, 2)}\n`, { exclusive: true, onStaged }); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} already has a recorded plan. Retry to replay that plan; no new plan was written.`);
+    if (classifyImportError(error, ["EEXIST"]) === "recoverable-skip") throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} already has a recorded plan. Retry to replay that plan; no new plan was written.`);
     throw new GithubImportRecoveryError("github_import_plan_write_failed", `Transaction ${record.transactionId} original plan could not be published durably. Retain any original plan and retry the import; no SDK mutation started.`);
   }
 }
 
-/** Read one persisted plan; only absence returns null, while corrupt bytes require explicit recovery. */
+/** A read-time relocation refusal belongs only to the selected plan object, never its persisted payload. */
+const recoveryMoveRefusals = new WeakMap<GithubImportPlanRecord, { error: unknown }>();
+
+/** Read a selected recovery plan and inspect live relocation fields during read-only batch admission. */
 export async function readGithubImportPlan(pmRoot: string, transactionId: string): Promise<GithubImportPlanRecord | null> {
+  const record = await readPersistedGithubImportPlan(pmRoot, transactionId);
+  if (record) {
+    try {
+      const itemIds = validateGithubImportPlan(record);
+      const pendingAnnotations = await planPendingGithubAnnotations(pmRoot, record.entries, itemIds);
+      await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations,
+        replayFileMoveSideData(record, itemIds, pendingAnnotations));
+    } catch (error) {
+      // Surface the refusal through the batch validator after the caller validates this plan's scope.
+      recoveryMoveRefusals.set(record, { error });
+    }
+  }
+  return record;
+}
+
+/** Decode the durable plan without inspecting live relocation fields for unselected targets. */
+async function readPersistedGithubImportPlan(pmRoot: string, transactionId: string): Promise<GithubImportPlanRecord | null> {
   if (!/^[a-zA-Z0-9._-]+$/.test(transactionId)) return null;
   const file = path.join(importPlanDir(sdkResolvePmRoot(process.cwd(), pmRoot)), `${transactionId}.json`);
   try {
@@ -1800,8 +1924,9 @@ export async function readGithubImportPlan(pmRoot: string, transactionId: string
     if ((record as GithubImportPlanRecord).transactionId !== transactionId) throw new Error("Mismatched recovery identity");
     return record as GithubImportPlanRecord;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    if (error instanceof GithubImportRecoveryError) throw error;
+    const classification = classifyImportError(error, ["ENOENT"]);
+    if (classification === "recoverable-skip") return null;
+    if (classification === "fatal-propagate" || error instanceof GithubImportRecoveryError) throwImportError(error);
     throw new GithubImportRecoveryError("github_import_plan_corrupt", `Transaction ${transactionId} original plan is corrupt or unreadable. Restore its original plan from a verified copy or reconcile its SDK journal before retrying; retain tracker history and do not start a new import.`);
   }
 }
@@ -1819,25 +1944,34 @@ async function commitGithubImportTransactionUnchecked(config: {
   entries: readonly PreparedGithubImport[];
   mutations: readonly GithubImportMutation[];
   finalization?: GithubImportPlanRecord["finalization"];
+  resolutionHeads?: GithubImportPlanRecord["resolutionHeads"];
+  closureHeads?: GithubImportPlanRecord["closureHeads"];
   transactionId: string;
   itemIds: Map<number, string>;
   opts: AtomicImportOptions;
+  staged?: boolean;
+  pendingAnnotations: PendingGithubAnnotations;
+  privacyRoot: string;
+  dependencyReads?: Pick<ImportRunDependencies, "listItemMetadata">;
   commit: CommitItemMutations;
+  moves: GithubImportMoveProof;
 }): Promise<GithubImportCommitResult> {
   const { pmRoot, entries, mutations, finalization, transactionId, itemIds, opts, commit } = config;
   const ownsFinalization = finalization === "transaction";
+  const content = entries.filter(entry => !isImportSideWriteOnly(entry));
   /** Released journals must replay their exact original rows and finalization path. */
-  const finalizeLegacy = async (): Promise<void> => {
-    for (const entry of entries) {
+  const finalizeLegacy = async (beforeCommit: boolean): Promise<void> => {
+    for (const entry of content) {
       const id = itemIds.get(entry.issueNumber)!;
       if (entry.fidelity) {
-        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, undefined, entry.preserveContent,
-          githubImportTarget(config.repo, entry, id));
+        const owner = beforeCommit ? githubImportTarget(config.repo, entry, id, false, pmRoot) : githubImportOwnershipTarget(config.repo, entry, id);
+        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, opts.updateOnly ? undefined : entry.assignee, entry.preserveContent, owner);
       }
     }
   };
   const sdkMutations = githubImportSdkMutations(config);
   let committed = false;
+  let annotating = false;
   try {
     const result = await commit({
       pmRoot,
@@ -1850,45 +1984,66 @@ async function commitGithubImportTransactionUnchecked(config: {
       // integration test below this implementation).
       createCompensation: "delete",
       onTransition: async context => {
-        if (!ownsFinalization && context.transition === "committing") await finalizeLegacy();
+        if (!ownsFinalization && context.transition === "committing") await finalizeLegacy(true);
         await opts.onTransition?.(context);
       },
     });
     committed = true;
-    if (ownsFinalization) {
-      for (const entry of entries) if (entry.fidelity) {
-        await readGithubImportOwner(pmRoot, githubImportTarget(config.repo, entry, itemIds.get(entry.issueNumber)!));
-      }
-    } else await finalizeLegacy();
-    let commentFailures = 0;
-    for (const entry of entries) if (entry.syncAnnotations) {
-      commentFailures += (await syncGithubCommentsToAnnotations(itemIds.get(entry.issueNumber)!, entry.comments, pmRoot, entry.issueNumber, githubImportTarget(config.repo, entry, itemIds.get(entry.issueNumber)!))).failed;
+    for (const entry of entries) if (entry.fidelity) {
+      await readGithubImportOwner(pmRoot, githubImportOwnershipTarget(config.repo, entry, itemIds.get(entry.issueNumber)!));
     }
+    if (!ownsFinalization) await finalizeLegacy(false);
+    let commentFailures = 0;
+    let addedComments = 0;
+    annotating = true;
+    for (const entry of entries) {
+      const id = itemIds.get(entry.issueNumber)!;
+      const owner = githubImportOwnershipTarget(config.repo, entry, id);
+      const synced = await syncGithubImportEntryAnnotations(pmRoot, entry, owner, config.pendingAnnotations, config.privacyRoot, config.staged);
+      commentFailures += synced.failed;
+      addedComments += synced.added;
+    }
+    annotating = false;
     const depLink = opts.linkDeps ? await linkImportedDependencies(config.repo, opts.dependencyIssues ?? entries.map(entry => ({
       number: entry.issueNumber, title: entry.title, body: entry.sourceBody ?? entry.body,
       state: entry.fidelity?.github_state === "closed" ? "closed" : "open", labels: [], assignee: null, milestone: null,
       created_at: entry.fidelity?.github_created_at ?? "", updated_at: entry.fidelity?.github_updated_at ?? "", html_url: entry.fidelity?.github_url ?? "",
-    })), pmRoot) : undefined;
+    })), pmRoot, config.dependencyReads, config.moves, {
+      gated: opts.gate === true, sourceBound: opts.requireFreshSource === true, phase: config.staged ? "staged" : "live",
+    }) : undefined;
     // A recovered journal may include work applied by the interrupted process
     // as well as steps resumed now. The SDK intentionally returns the durable
     // final results, not a per-invocation delta, so create/update counts cannot
     // be reconstructed truthfully. Report the recovered batch separately.
     const recovered = Boolean(result?.recovered);
+    const referenceLinks = importReferenceLinks(entries);
     return {
       transactionId,
       recovered,
       ...(entries.some(entry => entry.syncAnnotations) ? { commentWriteFailures: commentFailures, annotationIssueNumbers: entries.filter(entry => entry.syncAnnotations).map(entry => entry.issueNumber) } : {}),
+      ...(addedComments > 0 ? { addedComments } : {}),
       ...(depLink ? { depLink } : {}),
-      imported: recovered ? 0 : entries.filter((entry) => !entry.match?.id).length,
-      updated: recovered ? 0 : entries.filter((entry) => Boolean(entry.match?.id)).length,
+      ...(referenceLinks.length ? { referenceLinks } : {}),
+      imported: recovered ? 0 : content.filter((entry) => !entry.match?.id).length,
+      updated: recovered ? 0 : content.filter((entry) => Boolean(entry.match?.id)).length,
       ...(recovered ? { recoveredItems: entries.length } : {}),
       itemIds,
     };
   } catch (err: unknown) {
-    const errorContext = err && typeof err === "object" && "context" in err ? err.context : undefined;
-    const sdkCode = errorContext && typeof errorContext === "object" && "code" in errorContext ? errorContext.code : undefined;
+    const classification = classifyImportError(err);
+    if (annotating) {
+      // The item journal is committed. A normal import can now retry annotations.
+      if (!config.staged) {
+        await removeGithubImportPlan(pmRoot, transactionId).catch(() => {
+          console.error("GitHub import could not durably retire its committed recovery plan. Inspect the tracker before retrying.");
+        });
+      }
+      throwImportError(err, { preview: config.staged });
+    }
+    const sdkCode = importErrorCode(err);
     const reservedIdentity = sdkCode === "item_identity_reserved";
     const mismatchedPlan = sdkCode === "transaction_plan_mismatch";
+    let compensating = false;
     // A committed legacy journal can still need source finalization. Annotation failures
     // are reported separately and never retain a committed item plan for replay.
     // Only known compensation or a failure before journal creation permits cleanup;
@@ -1896,62 +2051,313 @@ async function commitGithubImportTransactionUnchecked(config: {
     if (!committed && !reservedIdentity && !mismatchedPlan) {
       const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")
         .then(contents => JSON.parse(contents) as SdkTransactionJournal)
-        .catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : null);
+        .catch(error => classifyImportError(error, ["ENOENT"]) === "recoverable-skip" ? undefined : null);
+      compensating = journal?.status === "compensating";
       if (journal?.status === "committed") committed = true;
       else if (journal === undefined || journal?.status === "compensated" || journal?.status === "abandoned") {
         await removeGithubImportPlan(pmRoot, transactionId).catch(() => {});
       }
     }
     const msg = errorMessage(err);
-    if (err && typeof err === "object" && "code" in err && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(err.code))) throw err;
     const label = `${opts.updateOnly ? "Refresh" : "Atomic GitHub import"} transaction ${transactionId}`;
-    if (mismatchedPlan) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
-    if (reservedIdentity) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate original target(s) ${mutations.filter(mutation => mutation.op === "create").map(mutation => mutation.id).join(", ")}: compensation retained their history. Inspect pm history and explicitly restore their original live versions with pm restore before retrying this same transaction. Keep its recorded plan and history; changed GitHub input was not applied.`);
-    if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`);
-    if (err instanceof AggregateError || /compensation failed/i.test(msg)) {
-      throw new CommandError(
-        `${label} failed and compensation was incomplete. The tracker may contain partially applied state; retry to resume transaction ${transactionId}, then inspect its durable journal if recovery still fails. Underlying error: ${msg}`,
-        EXIT_CODE.GENERIC_FAILURE,
-      );
+    if (compensating || isSdkCompensationFailure(err)) {
+      const recovery = config.staged ? undefined
+        : `${label}: compensation was incomplete. The tracker may contain partially applied state; retry to resume transaction ${transactionId}, then inspect its durable journal if recovery still fails.`;
+      throwImportError(err, { preview: config.staged, recovery });
     }
+    if (classification === "fatal-propagate" ||
+        ["github_import_owner_conflict", "github_identity_conflict"].includes(sdkCode ?? "")) {
+      throwImportError(err, { preview: config.staged });
+    }
+    if (mismatchedPlan) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
+    if (reservedIdentity) {
+      const commands = await githubImportRestoreCommands(config);
+      const correction = commands.length
+        ? `Run the following commands, then retry this same transaction with its recorded plan:\n${commands.join("\n")}`
+        : "Review the retained history and reconcile the reserved identity before retrying its recorded plan.";
+      throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate an original target because its history reserves the identity. ${correction}`);
+    }
+    if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
     if (err instanceof Error && err.name === "WorkspaceTransactionInterruptedError") {
       throw new CommandError(
         `${label} was interrupted. Its durable journal is resumable; retry to continue transaction ${transactionId}. Underlying error: ${msg}`,
-        EXIT_CODE.GENERIC_FAILURE,
+        EXIT_CODE.GENERIC_FAILURE, err,
       );
     }
     throw new CommandError(
       `${label} failed after the SDK completed its normal compensation path; no new partial committed state is expected. Underlying error: ${msg}`,
-      EXIT_CODE.GENERIC_FAILURE,
+      EXIT_CODE.GENERIC_FAILURE, err,
     );
   }
 }
 
+type ClosureHistoryEntry = Awaited<ReturnType<typeof sdkReadHistorySnapshot>>["entries"][number];
+
+/** Hash one immutable history entry, including the empty history of a new target. */
+function hashClosureHistoryHead(head?: ClosureHistoryEntry): string {
+  return crypto.createHash("sha256").update(JSON.stringify([head])).digest("hex");
+}
+
+/** Index the immutable step attribution and author once per SDK attempt. */
+async function readGithubImportJournalOwnership(pmRoot: string, transactionId: string) {
+  const file = path.join(sdkJournalDir(pmRoot), `${transactionId}.json`);
+  const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
+  const steps = new Map<string, string>((journal.stepIds as string[]).flatMap(step => journalStepItemIds([step]).map(id =>
+    [`bulk-item-transaction ${transactionId} ${step}`, id] as const)));
+  /** SDK 2026.11.22 writes compensation attribution in the message. */
+  return (id: string, entry: ClosureHistoryEntry, phase: "apply" | "compensate") =>
+    entry.author === journal.author && [entry.context?.item_transaction_step, entry.message?.split(" | ", 1)[0]]
+      .some(marker => typeof marker === "string" && marker.endsWith(` ${phase}`) &&
+        steps.get(marker.slice(0, -phase.length - 1)) === id);
+}
+
+type GithubImportJournalOwnership = Awaited<ReturnType<typeof readGithubImportJournalOwnership>>;
+
+/** Find the original live document and classify writes by their journal attribution. */
+async function readGithubImportHistory(pmRoot: string, id: string, journalOwns: GithubImportJournalOwnership) {
+  const { entries } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+  const first = entries[0];
+  const birth = first?.op === "create" && journalOwns(id, first, "apply") ? first : undefined;
+  /** A compensated create leaves a tombstone for the original live document. */
+  const isBirthDeletion = (entry: ClosureHistoryEntry | undefined) => birth !== undefined &&
+    entry?.op === "delete" && journalOwns(id, entry, "compensate") && entry.before_hash === birth.after_hash;
+  return { entries, birth, isBirthDeletion,
+    /** Exclude documented SDK writes from the external closure generation. */
+    owns: (entry: ClosureHistoryEntry) => journalOwns(id, entry, entry.op === "restore" || entry.op === "delete" ? "compensate" : "apply") };
+}
+
+/** Render the exact restore command for each still-compensated create in the recorded batch. */
+async function githubImportRestoreCommands(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<string[]> {
+  const prior = new Set(config.entries.map(entry => entry.match?.id));
+  const commands: string[] = [];
+  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId);
+  for (const { id } of config.mutations.filter(row => row.op === "create" && !prior.has(row.id))) {
+    const { entries, birth, isBirthDeletion } = await readGithubImportHistory(config.pmRoot, id, journalOwns);
+    if (birth && isBirthDeletion(entries.at(-1))) {
+      commands.push(renderPmCommand([...repairScopeArgs(githubInvocationPath()), "restore", id, birth.ts]));
+    }
+  }
+  return commands;
+}
+
+/** Identify the latest external history entry before the transaction's closure write. */
+async function closureHistoryHead(pmRoot: string, id: string, journalOwns?: GithubImportJournalOwnership, plannedAbsent = false): Promise<string> {
+  if (!journalOwns) {
+    const { entries } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+    return hashClosureHistoryHead(entries.at(-1));
+  }
+  const { entries, birth, isBirthDeletion, owns } = await readGithubImportHistory(pmRoot, id, journalOwns);
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    const exactRecovery = plannedAbsent && entry.op === "restore" &&
+      isBirthDeletion(entries[index - 1]) && entry.after_hash === birth?.after_hash;
+    if (!exactRecovery && !owns(entry)) return hashClosureHistoryHead(entry);
+  }
+  return hashClosureHistoryHead();
+}
+
+/** Associate a locked read's history head with that exact item snapshot. */
+const importSnapshotHeads = new WeakMap<PmItem, string>();
+
+/** Refuse a closure write when its original item generation is no longer current. */
+function closureEvidenceChanged(id: string) {
+  return createPmCliExpectedError(`GitHub closure evidence changed for ${id}. The plan conflicts with its current native dates or recorded history. Fetch the issue and build a fresh import plan.`,
+    { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_import_closure_changed" } });
+}
+
+/** Take the item and its history head under the same lock used by SDK item mutations. */
+async function captureGithubImportMatch(id: string, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>): Promise<PmItem> {
+  const { pmRoot, settings, types } = workspace;
+  const located = await locateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
+  if (!located) throw closureEvidenceChanged(id);
+  const lease = await acquireLockLease(pmRoot, located.id, settings.locks.ttl_seconds, "pm-github",
+    false, settings.governance.force_required_for_stale_lock, settings.locks.wait_ms);
+  try {
+    return await lease.fence(async () => {
+      const { document } = await readLocatedItem(located, { schema: settings.schema });
+      const match = { ...document.metadata, body: document.body };
+      importSnapshotHeads.set(match, await closureHistoryHead(pmRoot, located.id));
+      return match;
+    });
+  } finally {
+    await lease.release();
+  }
+}
+
+/** Recheck the closure snapshot and history generation inside the native item lock. */
+function withClosureEvidenceFence<T>(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0], run: () => Promise<T>): Promise<T> {
+  const heads = config.closureHeads ?? config.resolutionHeads;
+  // Released plans can carry exact finalize rows without any closure baseline.
+  // Replay their original SDK mutations under the normal ownership guard.
+  if (!heads || Object.keys(heads).length === 0) return run();
+  const matches = new Map(config.entries.map(entry => [entry.match?.id, entry.match]));
+  let journalOwnership: ReturnType<typeof readGithubImportJournalOwnership> | undefined;
+  const sourceGuard = AsyncResource.bind(runActiveBeforeMutationHooks);
+  const onRead = AsyncResource.bind(runActiveOnReadHooks), onWrite = AsyncResource.bind(runActiveOnWriteHooks), onIndex = AsyncResource.bind(runActiveOnIndexHooks);
+  const registrations = getActiveExtensionRegistrations();
+  return runWithActiveExtensions({ path: config.pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionRegistrations(registrations);
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [],
+      onRead: [{ name: "pm-github-closure-fence", layer: "project", run: async context => { await onRead(context); } }],
+      onWrite: [{ name: "pm-github-closure-fence", layer: "project", run: async context => { await onWrite(context); } }],
+      onIndex: [{ name: "pm-github-closure-fence", layer: "project", run: async context => { await onIndex(context); } }],
+      beforeMutation: [{ name: "pm-github-closure-fence", layer: "project", run: async context => {
+        const before = context.before?.metadata;
+        const id = before?.id;
+        if (context.operation === "import" && id && Object.hasOwn(heads, id)) {
+          const match = matches.get(id);
+          // A native reopen in this transaction can retire resolution before finalize.
+          // The history head distinguishes that write from an external evidence change.
+          const sameClosure = ownValue(match, "github_state") === ownValue(before, "github_state") &&
+            normalizeImportValue("github_closed_at", ownValue(match, "github_closed_at")) ===
+            normalizeImportValue("github_closed_at", ownValue(before, "github_closed_at"));
+          if (!sameClosure) throw closureEvidenceChanged(id);
+          journalOwnership ??= readGithubImportJournalOwnership(config.pmRoot, config.transactionId);
+          if (heads[id] !== await closureHistoryHead(config.pmRoot, id, await journalOwnership, !match)) {
+            throw closureEvidenceChanged(id);
+          }
+        }
+        // Older SDKs supply the mutation document but have no actor field.
+        const { author } = { author: "unknown", ...(context as { actor?: { author: string } }).actor };
+        const input = { ...context, author };
+        await sourceGuard(input);
+      } }],
+    });
+    return run();
+  });
+}
+
+/** Fields that establish a GitHub closure, its native lifecycle or its resolution. */
+const githubClosureFields = new Set(["status", "resolution", "closed_at", "completed_at", "close_reason", "release",
+  "github_state", "github_state_reason", "github_closed_at", "github_close_reason", "github_release"]);
+
+/** Identify closure-writing rows, retaining the original scope for older journals. */
+function closureEvidenceTargets(mutations: readonly GithubImportMutation[], legacy = false): string[] {
+  return mutations.flatMap(row => {
+    if (row.op !== "finalize") return [];
+    const touchesClosure = legacy ? row.unset?.includes("resolution")
+      : Object.keys({ ...row.set }).some(field => githubClosureFields.has(field)) ||
+        row.unset?.some(field => githubClosureFields.has(field));
+    return touchesClosure ? [row.id] : [];
+  });
+}
+
+/** Refuse competing export owners before writing, under the lease that publishes bindings. */
+async function withCurrentImportBindings<T>(root: string, repo: string, targets: readonly GithubOwnedTarget[], write: () => Promise<T>): Promise<T> {
+  const planned = new Map(targets.map(target => [target.number, target.id]));
+  return withGithubOwnershipLock(root, async () => {
+    const competing = readExportBindings(root, repo).filter(binding => planned.has(binding.number) && planned.get(binding.number) !== binding.id);
+    if (competing.length) {
+      const peers = await readGithubOwnershipSnapshot(root, [repo]);
+      for (const binding of competing) {
+        if (peers.byId.has(binding.id)) {
+          const key = `${binding.repo}#${binding.number}`;
+          throw new GithubImportOwnershipError(planned.get(binding.number)!, key, [`${key} claimed by ${binding.id}`]);
+        }
+      }
+    }
+    return write();
+  });
+}
+
 /** Bind every recorded target to its source owner before replay and during each locked SDK write. */
 async function commitGithubImportTransaction(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<GithubImportCommitResult> {
-  const targets = config.entries.map(entry => githubImportTarget(config.repo, entry, config.itemIds.get(entry.issueNumber)!, !config.opts.updateOnly && !entry.match?.id));
-  try { return await commitGithubImportTransactionUnchecked({ ...config,
-    commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets, () => config.commit(input))),
-  }); }
+  let compensation: GithubImportMoveCompensation | undefined;
+  const targets = config.entries.map(entry => {
+    const id = config.itemIds.get(entry.issueNumber)!;
+    const target = githubImportTarget(config.repo, entry, id, !config.opts.updateOnly && !entry.match?.id, config.pmRoot);
+    return guardGithubImportFileMove(config.pmRoot, target, config.moves, () => compensation);
+  });
+  const commitOwnedImport = () => commitGithubImportTransactionUnchecked({ ...config,
+    opts: { ...config.opts, onTransition: async context => {
+      compensation = undefined;
+      await config.opts.onTransition?.(context);
+      if (context.transition === "step_compensating") {
+        compensation = await readGithubImportMoveCompensation(config, String(context.stepId));
+      }
+    } },
+    commit: input => withReservedIdRepair(targets, () => withGithubImportOwners(config.pmRoot, targets,
+      () => withCurrentImportBindings(config.pmRoot, config.repo, targets,
+        () => withClosureEvidenceFence(config, () => config.commit(input))))),
+  });
+  try { return await (config.staged ? commitOwnedImport() : withGithubMutationGuards(config.pmRoot, commitOwnedImport)); }
   catch (error: unknown) {
-    if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) {
+    if (classifyImportError(error, ["github_import_owner_conflict", "github_identity_conflict"]) === "recoverable-skip") {
       const missing = await fs.promises.lstat(path.join(sdkJournalDir(config.pmRoot), `${config.transactionId}.json`))
-        .then(() => false, (failure: NodeJS.ErrnoException) => failure.code === "ENOENT");
+        .then(() => false, failure => classifyImportError(failure, ["ENOENT"]) === "recoverable-skip");
       if (missing) await removeGithubImportPlan(config.pmRoot, config.transactionId);
     }
     throw error;
   }
 }
 
+/** Describe the durable ownership that must exist once the original item mutation has finished. */
+function githubImportOwnershipTarget(repo: string, entry: PreparedGithubImport, id: string): GithubOwnedTarget {
+  return { id, repo, number: entry.issueNumber, mirrorContent: !entry.linkOnly && !entry.preserveContent };
+}
+
 /** Carry a verified first-link decision without letting it override an existing GitHub owner. */
-export function githubImportTarget(repo: string, entry: PreparedGithubImport, id: string, allowCreate = false): GithubOwnedTarget {
-  return { id, repo, number: entry.issueNumber, allowCreate, mirrorContent: !entry.linkOnly && !entry.preserveContent, preserveContent: entry.preserveContent,
+export function githubImportTarget(repo: string, entry: PreparedGithubImport, id: string, allowCreate = false, pmRoot?: string): GithubOwnedTarget {
+  return { ...githubImportOwnershipTarget(repo, entry, id), allowCreate, preserveContent: entry.preserveContent,
+    ...(entry.localReferences?.length ? { verifyPeers: guardLocalIssueReferences(repo, entry.localReferences) } : {}),
     ...(entry.match?.id === id && entry.identity?.via && entry.identity.via !== "new" && githubOwnedIdentityKeys(entry.match).length === 0 ? {
-      initialLink: (item: PmItem) => matchImportedIssue([item], {
-        number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
-      } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id,
+      initialLink: (item: PmItem, peers: GithubOwnershipIndex) => {
+        if (entry.identity?.via === "export-binding") {
+          return item.id === id && pmRoot !== undefined && readExportBinding(pmRoot, repo, id)?.number === entry.issueNumber;
+        }
+        if (entry.identity?.via === "delivery-reference") {
+          const decision = deliveryReferenceAdoption(peers, `${repo.toLowerCase()}#${entry.issueNumber}`, entry.identity.delivery_adoption === true);
+          return decision?.allowed === true && decision.item.id === item.id;
+        }
+        return matchImportedIssue([item], {
+          number: entry.issueNumber, html_url: entry.fidelity!.github_url, body: entry.sourceBody ?? entry.body,
+        } as GhIssue, undefined, entry.identity?.via === "citation").item?.id === id;
+      },
     } : {}),
   };
+}
+
+/** Keep the matched mirror facts replay uses without copying its previous document into a new plan. */
+function recoveryEntry(entry: PreparedGithubImport): PreparedGithubImport {
+  if (!entry.match || entry.linkOnly || entry.preserveContent) return entry;
+  // Retain the original normalized claim in a form understood by released readers.
+  // The write guard still checks the live item and its creation provenance.
+  const [owner] = githubOwnedIdentityKeys(entry.match);
+  return { ...entry, match: { id: entry.match.id, type: entry.match.type, closed_at: entry.match.closed_at,
+    github_state: entry.match.github_state, github_closed_at: entry.match.github_closed_at,
+    ...(owner ? { external_ref: `gh:${owner}` } : {}) } };
+}
+
+/** Build the same ordered rows for dry-run file projection and native commit. */
+function buildGithubAtomicRows(
+  repo: string,
+  entries: readonly PreparedGithubImport[],
+  workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  idPrefix: string,
+  normalizeItemId: NormalizeItemId,
+  updateOnly = false,
+) {
+  const mutations: GithubImportMutation[] = [];
+  const itemIds = new Map<number, string>();
+  // The transaction journal fingerprints the ordered step plan. Canonicalize
+  // by the stable GitHub issue number so a retry whose API page/order changed
+  // supplies the exact same plan as well as the same transaction id.
+  for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
+    if (isImportSideWriteOnly(entry) && entry.match?.id) {
+      itemIds.set(entry.issueNumber, entry.match.id);
+      continue;
+    }
+    const planned = buildAtomicImportMutations(repo, entry, idPrefix, normalizeItemId, updateOnly, workspace.statuses,
+      workspace.settings.governance.create_mode_default);
+    itemIds.set(entry.issueNumber, planned.itemId);
+    mutations.push(...planned.mutations);
+    if (sdkOwnsFinalization && entry.fidelity) {
+      const row = buildGithubFinalizeMutation(entry, planned.itemId, workspace.statuses, Boolean(updateOnly));
+      if (Object.keys(row.set).length || row.unset.length) mutations.push(row);
+    }
+  }
+  mutations.push(...importReferenceMutations(entries));
+  return { mutations, itemIds };
 }
 
 /** Commit a complete issue-import batch under one crash-resumable transaction. */
@@ -1961,65 +2367,195 @@ export async function importGithubAtomic(
   entries: readonly PreparedGithubImport[],
   opts: AtomicImportOptions = {},
 ): Promise<GithubImportCommitResult> {
+  return runGithubAtomicImport(pmRoot, repo, entries, opts);
+}
+
+/** Apply or resume the transaction, reusing a pending-annotation plan when called by the importer. */
+async function runGithubAtomicImport(pmRoot: string, repo: string, entries: readonly PreparedGithubImport[],
+  opts: AtomicImportOptions, pendingAnnotations?: PendingGithubAnnotations): Promise<GithubImportCommitResult> {
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
-  const pending = await resumePendingGithubImport(pmRoot, repo, opts, undefined, opts.updateOnly ? new Set(entries.flatMap(entry => entry.match?.id ? [entry.match.id] : [])) : undefined);
+  const pending = await resumePendingGithubImport(pmRoot, repo, opts, opts.requireFreshSource ? refuseSnapshotRecovery : undefined,
+    opts.updateOnly ? new Set(entries.flatMap(entry => entry.match?.id ? [entry.match.id] : [])) : undefined);
   if (pending) return pending;
-  const {
-    commitItemMutations: commit,
-    normalizeItemId,
-    readSettings,
-  } = await resolveAtomicSdkFunctions(opts);
+  const { plan, config } = await prepareGithubTransaction(pmRoot, repo, entries, opts, pmRoot, pendingAnnotations);
+  if (opts.requireGitGate) await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(plan.mutations));
+  await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
+  const result = await commitGithubImportTransaction(config);
+  await removeGithubImportPlan(pmRoot, plan.transactionId);
+  failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
+  return result;
+}
+
+/** Run the same ordered SDK transaction on a disposable tracker using the source privacy allowlist. @internal */
+export async function previewGithubTransaction(root: string, repo: string, entries: readonly PreparedGithubImport[], opts: AtomicImportOptions,
+  sourceRoot: string, dependencyReads?: Pick<ImportRunDependencies, "listItemMetadata">, pendingAnnotations?: PendingGithubAnnotations) {
+  const { config } = await prepareGithubTransaction(root, repo, entries, opts, sourceRoot, pendingAnnotations);
+  return commitGithubImportTransaction({ ...config, staged: true, dependencyReads });
+}
+
+/** Build the complete, ordered SDK transaction before either staging or publication. */
+async function prepareGithubTransaction(pmRoot: string, repo: string, entries: readonly PreparedGithubImport[],
+  opts: AtomicImportOptions, privacyRoot: string, pendingAnnotations?: PendingGithubAnnotations) {
+  const { commitItemMutations: commit, normalizeItemId, readSettings } = await resolveAtomicSdkFunctions(opts);
 
   const workspace = await readGithubWorkspace(pmRoot);
   let idPrefix = "pm-";
   try {
     const settings = await readSettings(pmRoot);
     if (settings?.id_prefix) idPrefix = String(settings.id_prefix);
-  } catch {
-    // Match normal import resilience: an unreadable optional setting falls
-    // back to the canonical prefix; the mutation still validates the tracker.
+  } catch (error) {
+    // A missing or unreadable optional setting can use the canonical prefix.
+    if (classifyImportError(error, ["ENOENT", "EACCES", "EPERM", "EIO"]) !== "recoverable-skip") throwImportError(error);
   }
 
-  const mutations: GithubImportMutation[] = [];
-  const itemIds = new Map<number, string>();
+  const submittedMatches: PmItem[] = [];
   // The transaction journal fingerprints the ordered step plan. Canonicalize
   // by the stable GitHub issue number so a retry whose API page/order changed
   // supplies the exact same plan as well as the same transaction id.
-  for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
-    const planned = buildAtomicImportMutations(repo, entry, idPrefix, normalizeItemId, opts.updateOnly, workspace.statuses,
-      workspace.settings.governance.create_mode_default);
-    itemIds.set(entry.issueNumber, planned.itemId);
-    mutations.push(...planned.mutations);
-    if (sdkOwnsFinalization && entry.fidelity) {
-      const row = buildGithubFinalizeMutation(entry, planned.itemId, workspace.statuses, Boolean(opts.updateOnly));
-      if (Object.keys(row.set).length || row.unset.length) mutations.push(row);
+  const snapshots = [...entries];
+  for (const [index, entry] of snapshots.entries()) {
+    // Direct SDK callers may supply a match from a list or get. Build their
+    // finalize projection from a fresh paired snapshot in that case.
+    if (sdkOwnsFinalization && entry.fidelity && entry.match?.id && !isImportSideWriteOnly(entry) && !importSnapshotHeads.has(entry.match)) {
+      submittedMatches.push(recoveryEntry(entry).match!);
+      snapshots[index] = { ...entry, match: await captureGithubImportMatch(entry.match.id, workspace) };
     }
   }
+  const { mutations, itemIds } = buildGithubAtomicRows(repo, snapshots, workspace, idPrefix, normalizeItemId, opts.updateOnly);
+  const matches = new Map(snapshots.flatMap(entry => entry.match?.id ? [[entry.match.id, entry.match] as const] : []));
   for (const entry of entries) {
     const id = itemIds.get(entry.issueNumber)!;
-    const target = githubImportTarget(repo, entry, id, !opts.updateOnly && !entry.match?.id);
+    const target = githubImportTarget(repo, entry, id, !opts.updateOnly && !entry.match?.id, pmRoot);
     if (!entry.linkOnly && !entry.preserveContent) {
       try { assertGithubImportOwner({ ...entry.match, id, author: entry.match?.author ?? "pm-github", description: entry.description, tags: importTagValues(entry) }, target); }
       catch (error: unknown) {
         if (!(error instanceof GithubImportOwnershipError)) throw error;
-        throw new GithubImportRecoveryError("github_import_plan_ownership_invalid", `Import plan for ${repo.toLowerCase()}#${entry.issueNumber} does not retain import ownership through its content updates. Build it with prepareGithubImport and retain explicit provenance or its proven importer-created ID. No item was written.`);
+        throw new GithubImportRecoveryError("github_import_plan_ownership_invalid", `Import plan for ${repo.toLowerCase()}#${entry.issueNumber} does not retain import ownership through its content updates. Build it with prepareGithubImport and retain explicit provenance or its proven importer-created ID.`);
       }
     }
   }
-  const transactionId = deriveAtomicTransactionId(repo, entries, mutations, await importContextVersions(pmRoot, entries, workspace.statuses));
+  const contextVersions = await importContextVersions(pmRoot, snapshots, workspace.statuses);
+  const closureHeads = new Map(closureEvidenceTargets(mutations).map(id => {
+    const match = matches.get(id);
+    const head = match ? importSnapshotHeads.get(match)! : hashClosureHistoryHead();
+    contextVersions.push(`closure:${id}:${head}`);
+    return [id, head] as const;
+  }));
+  const transactionId = deriveAtomicTransactionId(repo, snapshots, mutations, contextVersions);
   // Save all producer modes, before any SDK mutation, with their original targets.
-  if (opts.updateOnly || sdkOwnsFinalization) for (const entry of entries) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
-  const payload = { transactionId, repo: repo.toLowerCase(), entries, mutations, updateOnly: Boolean(opts.updateOnly),
+  if (opts.updateOnly || sdkOwnsFinalization) for (const entry of snapshots) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
+  const payload = { transactionId, repo: repo.toLowerCase(), entries: snapshots.map(recoveryEntry), mutations, updateOnly: Boolean(opts.updateOnly),
+    ...(closureHeads.size ? { closureHeads: Object.fromEntries(closureHeads) } : {}),
     ...(sdkOwnsFinalization ? { finalization: "transaction" as const } : {}), ...(opts.linkDeps ? { linkDeps: true, dependencyIssues: opts.dependencyIssues } : {}), itemIds: [...itemIds] };
-  const preflight = scanGithubImportPreflight(pmRoot, entries, mutations, payload);
+  const preflight = scanGithubImportPreflight(privacyRoot, snapshots, mutations, { ...payload, submittedMatches });
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
   validateGithubImportPlan(plan);
-  await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
-  const result = await commitGithubImportTransaction({ pmRoot, repo, entries, mutations, finalization: plan.finalization, transactionId, itemIds, opts, commit });
-  await removeGithubImportPlan(pmRoot, transactionId);
-  failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
-  return result;
+  pendingAnnotations ??= await planPendingGithubAnnotations(pmRoot, snapshots, itemIds);
+  const moves = await preflightGithubImportFileMoves(workspace, mutations, {
+    ...replayFileMoveSideData(plan, itemIds, pendingAnnotations), dependencySnapshotWarning: opts.dependencySnapshotWarning,
+  }, privacyRoot);
+  return { plan, config: { pmRoot, repo, entries: snapshots, mutations, finalization: plan.finalization, closureHeads: plan.closureHeads,
+    transactionId, itemIds, opts, commit, moves, pendingAnnotations, privacyRoot } };
+}
+
+/** Read native codes and the known code-less forms from supported SDK versions. */
+function importErrorCode(error: unknown): string | undefined {
+  if (error instanceof AmbiguousCitationError) return "ambiguous_citation";
+  if (error instanceof PlainImportStepError) return "github_import_step_failed";
+  if (isPmCliExpectedError(error)) {
+    if (error.context.code) return error.context.code;
+    if (error.exitCode === EXIT_CODE.NOT_FOUND && /^Item .+ not found$/.test(error.message)) return "item_not_found";
+    if (error.exitCode === EXIT_CODE.USAGE && error.message.startsWith('Invalid type value "')) return "unknown_item_type";
+    if (/^GitHub comment \d+ has an invalid source timestamp and was refused\.$/.test(error.message)) return "github_comment_invalid_timestamp";
+  }
+  if (error && typeof error === "object" && "code" in error && typeof error.code === "string") return error.code;
+  return undefined;
+}
+
+/** Recovery is opt-in at each catch and never takes precedence over these refusals. */
+const fatalImportCodes = new Set([
+  "workflow_policy_audit_failed", "github_import_preflight_failed", "github_import_closure_changed",
+  "github_import_source_drift", "item_revision_conflict", "transaction_partial_mutation",
+]);
+
+/** Recognize the SDK envelope even when its journal cannot be read. */
+function isSdkCompensationFailure(error: unknown): boolean {
+  return error instanceof AggregateError && error.message.startsWith("Workspace transaction failed and compensation failed:");
+}
+
+/** Classify every member before deciding whether a catch can continue. @internal */
+export function classifyImportError(error: unknown, recoverable: readonly string[] = []): "fatal-propagate" | "recoverable-skip" | "unknown" {
+  if (error instanceof AggregateError) {
+    const members = error.errors.map((member: unknown) => classifyImportError(member, recoverable));
+    if (members.includes("fatal-propagate") || isSdkCompensationFailure(error)) return "fatal-propagate";
+    return members.length && members.every(kind => kind === "recoverable-skip") ? "recoverable-skip" : "unknown";
+  }
+  const code = importErrorCode(error);
+  if (isGithubMutationGuardRefusal(error) || fatalImportCodes.has(code ?? "")) return "fatal-propagate";
+  if (code && recoverable.includes(code)) return "recoverable-skip";
+  return code === "workflow_policy_refused" ? "fatal-propagate" : "unknown";
+}
+
+/** Select the most severe diagnostic while retaining the complete original error. */
+function primaryImportRefusal(error: unknown): unknown {
+  if (!(error instanceof AggregateError)) return error;
+  const members: unknown[] = error.errors.map(primaryImportRefusal);
+  return members.find(member => classifyImportError(member) === "fatal-propagate") ??
+    members.find(isPmCliExpectedError) ?? members[0];
+}
+
+/** Durable workspace history effects reported in workflow policy receipts. */
+export interface ImportPolicySideEffect {
+  path: string;
+  op: string;
+  record_hash?: string;
+}
+
+/** Render a refusal without exposing disposable audit receipts or discarding aggregate members. @internal */
+export function throwImportError(error: unknown, options: { preview?: boolean; diagnostic?: string; recovery?: string } = {}): never {
+  const { preview, diagnostic, recovery } = options;
+  if (!diagnostic && !recovery && classifyImportError(error) === "unknown") throw error;
+  const refusal = primaryImportRefusal(error);
+  if (!isPmCliExpectedError(refusal)) {
+    if (!recovery && !diagnostic) throw error;
+    const code = importErrorCode(refusal);
+    const detail = classifyImportError(refusal) === "fatal-propagate" ? errorMessage(refusal) : undefined;
+    const message = [diagnostic, detail, recovery].filter(Boolean).join(" ");
+    if (!code) throw new CommandError(message, EXIT_CODE.GENERIC_FAILURE, error);
+    throw createPmCliExpectedError(message, { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code }, cause: error });
+  }
+  const { code, exitCode, context } = refusal;
+  const policyCode = isGithubMutationGuardRefusal(refusal) ? undefined : code;
+  let message = refusal.message;
+  let evidence = context;
+  if (policyCode === "workflow_policy_audit_failed" && preview) {
+    message = "Workflow policy refusal could not be recorded during staged validation.";
+    evidence = { code };
+  } else if (policyCode === "workflow_policy_refused") {
+    const violations = (context.policy_violations ?? []).map(({ policy_id, rule, missing_fields }) => ({ policy_id, rule, missing_fields }));
+    const count = context.policy_violation_count ?? violations.length;
+    const detail = violations.map(row => `${row.policy_id} (${row.rule})`).join(", ");
+    const missing = [...new Set(violations.flatMap(row => row.missing_fields))];
+    const effects = preview ? [] : (context as typeof context & { side_effects?: ImportPolicySideEffect[] }).side_effects ?? [];
+    const omitted = count > violations.length ? ` ${count - violations.length} more policy violation(s) omitted.` : "";
+    const audit = effects.length ? " A refusal audit was appended to tracker-relative history/_workspace.jsonl." : "";
+    message = `GitHub import refused (workflow_policy_refused): ${detail}.${missing.length ? ` Missing: ${missing.join(", ")}.` : ""}${omitted}${audit}`;
+    evidence = { code, policy_violations: violations, policy_violation_count: count, ...(effects.length ? { side_effects: effects } : {}) };
+  }
+  if (!diagnostic && !recovery && error === refusal && evidence === context) throw error;
+  const reported = createPmCliExpectedError([diagnostic, message, recovery].filter(Boolean).join(" "), { exitCode, context: evidence, cause: error });
+  if (isGithubMutationGuardRefusal(refusal)) rememberGithubMutationGuardRefusal(reported);
+  throw reported;
+}
+
+/** Preserve SDK policy evidence when a live citation update is refused. @internal */
+export async function applyGithubImportReferences(pmRoot: string, repo: string, mirrors: readonly IssueMirror[], planned: readonly LocalIssueReference[]) {
+  try {
+    return await applyLocalIssueReferences(pmRoot, repo, mirrors, planned);
+  } catch (error) {
+    throwImportError(error);
+  }
 }
 
 /** Validate every source-finalization input against its effective native lifecycle before writes. */
@@ -2042,10 +2578,11 @@ export function validateGithubImportFidelity(entry: PreparedGithubImport, repo: 
       throw new CommandError(`${context}: its persisted fidelity is invalid.`);
     }
     try {
+      // Older plans use an empty string for an absent closure.
       validateImportLifetime({ number: entry.issueNumber, created_at: fidelity.github_created_at,
-        updated_at: fidelity.github_updated_at, closed_at: fidelity.github_closed_at });
-    } catch {
-      throw new CommandError(`${context}: its persisted fidelity has an invalid source lifetime.`);
+        updated_at: fidelity.github_updated_at, closed_at: fidelity.github_closed_at || null });
+    } catch (error) {
+      throw new CommandError(`${context}: ${errorMessage(error)} For recovery, restore the verified original plan before replay.`);
     }
     // Missing source closure dates preserve native completion metadata.
     // Check the effective lifecycle from the current read-only snapshot too.
@@ -2091,12 +2628,74 @@ export function validateGithubImportPlan(record: GithubImportPlanRecord, items?:
     validateGithubImportFidelity(entry, record.repo, `Refresh cannot replay unfinished GitHub transaction ${record.transactionId}`, items);
     if (!fullImport) itemIds.set(entry.issueNumber, entry.match!.id!);
   }
+  const invalidReferencePlan = () => new GithubImportRecoveryError("github_import_plan_drift",
+    `Transaction ${record.transactionId} has invalid original citation mutations. Restore its recorded plan before retrying.`);
+  const pairs = new Set<string>();
+  for (const entry of record.entries) {
+    const refs = entry.localReferences;
+    if (entry.annotationOnly !== undefined && (entry.annotationOnly !== true || !fullImport || !entry.match?.id ||
+        !entry.syncAnnotations || !Array.isArray(entry.comments) || !entry.comments.length || refs || entry.referenceOnly ||
+        record.mutations.some(row => row?.id === entry.match!.id))) {
+      throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} has an invalid annotation-only target.`);
+    }
+    if (entry.referenceOnly !== undefined && (entry.referenceOnly !== true || !entry.match?.id || !refs?.length)) throw invalidReferencePlan();
+    if (refs === undefined) continue;
+    if (!Array.isArray(refs) || !refs.length || !canLinkImportReferences(entry)) throw invalidReferencePlan();
+    for (const edge of refs) {
+      if (edge?.kind !== "related" || edge.issue !== entry.issueNumber || edge.item !== itemIds.get(entry.issueNumber) ||
+          typeof edge.local_item !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(edge.local_item) || edge.local_item === edge.item) throw invalidReferencePlan();
+      const pair = JSON.stringify([edge.item, edge.local_item].sort());
+      if (pairs.has(pair)) throw invalidReferencePlan();
+      pairs.add(pair);
+    }
+  }
+  const referenceRows = importReferenceMutations(record.entries);
+  if (referenceRows.length && JSON.stringify(record.mutations.slice(-referenceRows.length)) !== JSON.stringify(referenceRows)) throw invalidReferencePlan();
   const allowedOps = new Set(fullImport ? ["create", "update", "close"] : ["update"]);
   if (record.finalization === "transaction") allowedOps.add("finalize");
   if (record.mutations.some(mutation => !allowedOps.has(mutation?.op) || ![...itemIds.values()].includes(mutation.id))) {
     throw new CommandError(`Refresh cannot replay unfinished GitHub transaction ${record.transactionId}: its persisted mutation targets are invalid.`);
   }
+  const heads = record.closureHeads ?? record.resolutionHeads;
+  // An unrelated legacy record without a usable target cannot authorize replay.
+  if (heads !== undefined && [...itemIds.values()].some(Boolean)) {
+    const targets = closureEvidenceTargets(record.mutations, record.closureHeads === undefined);
+    if (targets.length !== Object.keys(heads).length ||
+      targets.some(id => !/^[a-f0-9]{64}$/.test(String(ownValue(heads, id))))) {
+      throw new GithubImportRecoveryError("github_import_plan_drift", `Transaction ${record.transactionId} has invalid closure evidence history heads. Restore its original recorded plan before retrying.`);
+    }
+  }
   return itemIds;
+}
+
+/** Check authoritative item files even when the SDK already considers the import committed. */
+async function verifyRecoveredImportOwners(pmRoot: string, repo: string, itemIds: ReadonlyMap<number, string>, entries?: readonly PreparedGithubImport[]): Promise<void> {
+  const snapshot = await readGithubOwnershipSnapshot(pmRoot, [repo]);
+  const byIssue = new Map(entries?.map(entry => [entry.issueNumber, entry]));
+  for (const [number, id] of itemIds) {
+    const item = snapshot.byId.get(id);
+    if (!item) throw new GithubImportRecoveryError("github_import_owner_conflict", `Recovered target ${id} is missing; no publication is permitted.`);
+    const entry = byIssue.get(number);
+    assertGithubImportOwner(item, entry ? githubImportOwnershipTarget(repo, entry, id) : { id, repo, number }, snapshot);
+  }
+}
+
+/** Prove the exact saved SDK rows already committed and require no further tracker writes. */
+async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlanRecord): Promise<boolean> {
+  if (record.finalization !== "transaction" || record.linkDeps || record.entries.some(entry => entry.syncAnnotations)) return false;
+  const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${record.transactionId}.json`), "utf8")
+    .then(text => JSON.parse(text) as SdkTransactionJournal)
+    .catch(() => undefined);
+  if (journal?.status !== "committed" || journal.transactionId !== record.transactionId) return false;
+  const mutations = githubImportSdkMutations(record);
+  if (!isDeepStrictEqual(journal.recoveryData, { kind: "item-mutations-v1", createCompensation: "delete", mutations })) return false;
+  try {
+    const preview = await sdkPreviewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations });
+    return preview.state === "replayed_committed_plan";
+  } catch {
+    throw new GithubImportRecoveryError("github_import_plan_drift",
+      `Transaction ${record.transactionId} does not have a valid committed SDK journal for its original rows. Keep the journal and recovery plan for inspection.`);
+  }
 }
 
 /**
@@ -2111,14 +2710,31 @@ export async function resumeGithubImport(
   pmRoot: string,
   record: GithubImportPlanRecord,
   opts: AtomicImportOptions = {},
+  stagedSourceRoot?: string,
 ): Promise<GithubImportCommitResult> {
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const itemIds = validateGithubImportPlan(record);
-  assertGithubImportReplayPreflight(pmRoot, record);
+  assertGithubImportReplayPlanPrivacy(stagedSourceRoot ?? pmRoot, record);
+  if (opts.requireGitGate) {
+    if (await importRecoveryIsComplete(pmRoot, record)) {
+      // Retire only the operational receipt. Running the SDK writer again could
+      // recreate a journal if it was concurrently collected after the proof.
+      await verifyRecoveredImportOwners(pmRoot, record.repo, itemIds, record.entries);
+      await removeGithubImportPlan(pmRoot, record.transactionId);
+      return { transactionId: record.transactionId, recovered: true, recoveredItems: record.entries.length,
+        imported: 0, updated: 0, itemIds, referenceLinks: importReferenceLinks(record.entries) };
+    }
+    await assertGithubImportReplayGitGate(pmRoot, record);
+  }
   const { commitItemMutations: commit } = await resolveAtomicSdkFunctions(opts);
+  const pendingAnnotations = await planPendingGithubAnnotations(pmRoot, record.entries, itemIds);
+  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(pmRoot), record.mutations,
+    replayFileMoveSideData(record, itemIds, pendingAnnotations), stagedSourceRoot);
   const result = await commitGithubImportTransaction({
     pmRoot, repo: record.repo, entries: record.entries, mutations: record.mutations, finalization: record.finalization,
-    transactionId: record.transactionId, itemIds, opts: { ...opts, updateOnly: record.updateOnly !== false, linkDeps: record.linkDeps, dependencyIssues: record.dependencyIssues }, commit,
+    resolutionHeads: record.resolutionHeads, closureHeads: record.closureHeads,
+    transactionId: record.transactionId, itemIds, opts: { ...opts, updateOnly: record.updateOnly !== false, linkDeps: record.linkDeps, dependencyIssues: record.dependencyIssues },
+    staged: stagedSourceRoot !== undefined, commit, moves, pendingAnnotations, privacyRoot: stagedSourceRoot ?? pmRoot,
   });
   await removeGithubImportPlan(pmRoot, record.transactionId);
   failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
@@ -2133,11 +2749,16 @@ export class GithubImportRecoveryError extends CommandError {
   constructor(code: string, message: string) { super(message); this.code = code; }
 }
 
+/** Require explicit recovery before a fresh source snapshot can authorize writes. */
+function refuseSnapshotRecovery(): never {
+  throw new GithubImportRecoveryError("github_import_plan_pending", "Finish the pending GitHub import with its original options, then take a new source snapshot. The snapshot-bound run did not write anything.");
+}
+
 /** Replay one original repository batch before any current input can replace its steps or finalizer. */
 async function resumePendingGithubImport(pmRoot: string, repo: string, opts: AtomicImportOptions = {}, beforeReplay?: (record: GithubImportPlanRecord) => Promise<void>, selectedIds?: ReadonlySet<string>): Promise<GithubImportCommitResult | undefined> {
   const pending = await listUnfinishedGithubImports(pmRoot);
   const names = await fs.promises.readdir(importPlanDir(pmRoot)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return [];
     throw error;
   });
   const ids = new Set([...pending.map(journal => journal.transactionId), ...names.filter(name => name.endsWith(".json")).map(name => name.slice(0, -5))]);
@@ -2145,7 +2766,7 @@ async function resumePendingGithubImport(pmRoot: string, repo: string, opts: Ato
   for (const id of ids) {
     const journal = pending.find(journal => journal.transactionId === id);
     if (selectedIds && journal?.itemIds.length && journal.itemIds.every(itemId => !selectedIds.has(itemId))) continue;
-    const record = await readGithubImportPlan(pmRoot, id);
+    const record = await readPersistedGithubImportPlan(pmRoot, id);
     if (!record || record.transactionId !== id || typeof record.repo !== "string") throw new GithubImportRecoveryError("github_import_plan_missing", `Transaction ${id} has no readable original plan. Restore its original plan or reconcile its journal before retrying; no new import may start.`);
     if (record.repo.toLowerCase() !== repo.toLowerCase()) continue;
     const originalTargets = validateGithubImportPlan(record);
@@ -2163,9 +2784,7 @@ async function resumePendingGithubImport(pmRoot: string, repo: string, opts: Ato
 // Shared import core (used by both the legacy command and the importer)
 // ---------------------------------------------------------------------------
 
-// Build the GitHub issues list URL. `since`, `assignee`, `labels` and `state`
-// are honored server-side; `milestone` is filtered client-side (the REST API
-// keys milestones by number, not title).
+/** Build the REST list URL, leaving milestone titles for client-side filtering. */
 export function buildIssuesUrl(repo: string, opts: ImportOptions): string {
   const pageSize = opts.limit === undefined ? 100 : Math.min(100, opts.limit + 1);
   let url = `${githubApiBase()}/repos/${repo}/issues?state=${opts.state}&per_page=${pageSize}`;
@@ -2224,7 +2843,7 @@ export function parseIssueNumbers(repo: string, input: string): number[] {
   return [...numbers];
 }
 
-/** Fetch only selected REST issue endpoints, refusing PRs and missing numbers before writes. */
+/** Fetch selected REST endpoints and report unavailable members to a snapshot-bound caller. */
 async function fetchSelectedIssues(repo: string, numbers: readonly number[], opts: ImportOptions, token?: string): Promise<{ issues: GhIssue[]; missingIssues: number[] }> {
   const issues: GhIssue[] = [];
   const missingIssues: number[] = [];
@@ -2233,8 +2852,9 @@ async function fetchSelectedIssues(repo: string, numbers: readonly number[], opt
     try {
       ({ body } = await fetchJSON(`${githubApiBase()}/repos/${repo}/issues/${number}`, token));
     } catch (err: unknown) {
-      if (!/HTTP 404/.test(errorMessage(err))) throw err;
-      if (!opts.dryRun) throw new Error(`GitHub issue ${repo}#${number} was not found (HTTP 404); no issues were imported.`);
+      if (classifyImportError(err, ["github_api_http_404"]) !== "recoverable-skip" || !isGithubHttpRefusal(err)) throwImportError(err);
+      if (opts.expectSource !== undefined) return { issues, missingIssues: [number] };
+      if (!opts.dryRun) throw createPmCliExpectedError(`GitHub issue ${repo}#${number} was not found (HTTP 404); no issues were imported. ${err.message}`, { exitCode: EXIT_CODE.NOT_FOUND, context: err.context });
       missingIssues.push(number);
       console.error(`[dry-run] Missing issue: ${repo}#${number} (HTTP 404).`);
       continue;
@@ -2242,6 +2862,7 @@ async function fetchSelectedIssues(repo: string, numbers: readonly number[], opt
     const issue = JSON.parse(body) as GhIssue;
     if (issue.number !== number) throw new Error(`Unexpected GitHub issue response for ${repo}#${number}.`);
     if (issue.pull_request && !opts.includePrs) {
+      if (opts.expectSource !== undefined) return { issues, missingIssues: [number] };
       throw new Error(`${repo}#${number} is a pull request; use --include-prs to import it. No issues were imported.`);
     }
     issues.push(issue);
@@ -2268,16 +2889,20 @@ export async function fetchComments(issue: GhIssue, repo: string, token?: string
     try {
       page = JSON.parse(body);
     } catch {
-      throw new CommandError("GitHub comments response is not valid JSON.");
+      throw createPmCliExpectedError("GitHub comments response is not valid JSON.", {
+        exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_comments_invalid_response" },
+      });
     }
-    if (!Array.isArray(page)) throw new CommandError("GitHub comments response must be an array.");
+    if (!Array.isArray(page)) throw createPmCliExpectedError("GitHub comments response must be an array.", {
+      exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "github_comments_invalid_response" },
+    });
     comments.push(...(page as GhComment[]));
     nextUrl = parseNextLink(linkHeader);
   }
   return comments;
 }
 
-// Compose the pm item body for an issue, optionally appending its comments.
+/** Render the source body with an optional section of embedded issue comments. */
 export function composeBody(issue: GhIssue, comments: GhComment[]): string {
   let body = issue.body || "";
   if (comments.length > 0) {
@@ -2318,9 +2943,8 @@ export function composeBody(issue: GhIssue, comments: GhComment[]): string {
 //     PID (we know we don't hold it, so the PID was recycled). A lock with a
 //     LIVE owner is never age-broken — a slow-but-alive holder keeps its lock
 //     no matter how long it runs (a >TTL holder would otherwise lose the lock
-//     mid-append and the race would reopen). Only when the payload is missing
-//     or unparseable (caught mid-write, then abandoned) does the TTL (default
-//     5 min, age from file mtime) apply as the break criterion.
+//     mid-append and the race would reopen). The TTL applies when the payload
+//     has no usable owner PID. Age comes from the creation timestamp or mtime.
 //   - release   token-checked: each acquisition embeds a unique token in the
 //     payload and release() unlinks the file only while it still carries that
 //     token, so a holder whose lock was stale-broken (or swept by `pm gc`)
@@ -2339,6 +2963,7 @@ export function composeBody(issue: GhIssue, comments: GhComment[]): string {
 //     reports "degraded" and proceeds unlocked with a warning, matching the
 //     pre-lock best-effort behavior.
 
+/** Default age for reclaiming a comment lock whose payload has no usable owner PID. */
 export const IMPORT_LOCK_TTL_MS_DEFAULT = 5 * 60_000;
 /** Default total budget a caller waits to acquire a contended comment-sync lock before giving up and skipping that item's sync. */
 export const IMPORT_LOCK_WAIT_MS_DEFAULT = 30_000;
@@ -2470,7 +3095,7 @@ const publishingImportLockTokens = new Set<string>();
  * `undefined` when it is still legitimately held. A lock is stale only when its
  * owner is provably gone: the recorded PID is dead, or it equals our own PID on
  * a path this process does not hold (a recycled PID). A LIVE owner is never
- * age-broken; only a missing/unparseable payload falls back to the TTL, aged
+ * age-broken. A payload with no usable owner PID falls back to the TTL, aged
  * from `created_at` or the file mtime.
  *
  * @param lockPath - Absolute lock file path (also tracked in {@link heldImportLocks}).
@@ -2790,8 +3415,9 @@ export function parseCreatedItemId(stdout: string): string | undefined {
 // append it twice. The lock is per ITEM, not per import run: unrelated issues
 // in concurrent imports still sync in parallel, and only the one item whose
 // comments are actively being synced is serialized — the smallest scope that
-// closes the race. Stale locks (older than the TTL or owned by a dead PID) are
-// broken with a stderr warning. If a live concurrent import holds the lock
+// closes the race. A dead owner permits immediate reclamation. The TTL
+// applies when the payload has no usable owner PID. Reclamation emits a warning.
+// If a live concurrent import holds the lock
 // past the wait budget, this item's comment sync is skipped with a warning
 // (never run unlocked, so a wedged peer can cost a sync — recoverable on the
 // next import — but never cause a duplicate); if the lock mechanism itself is
@@ -2801,11 +3427,10 @@ export function parseCreatedItemId(stdout: string): string | undefined {
  *
  * Idempotent: comments already present (matched by their marker id) are skipped,
  * so re-running import never duplicates. Each GitHub comment becomes one pm
- * comment with its GitHub author and creation time. Failures are reported in the returned
- * `failed` count and logged, never thrown: a contended or unavailable lock, an
- * unreadable existing-comment collection, and each refused add all count every
- * comment that did not land (see {@link acquireImportLock}). Gated callers turn
- * a non-zero `failed` count into a fail-closed refusal; ungated ones continue.
+ * comment with its GitHub author and creation time. The failed count covers unwritten
+ * comments after contention, read errors or refused adds (see {@link acquireImportLock}).
+ * A staged workflow refusal retains its native policy detail. Gated callers reject
+ * incomplete writes. Ungated callers log failures and continue.
  *
  * @param itemId - The pm item to append comments to.
  * @param comments - The GitHub comments to sync.
@@ -2815,13 +3440,14 @@ export function parseCreatedItemId(stdout: string): string | undefined {
  */
 export async function syncGithubCommentsToAnnotations(
   itemId: string,
-  comments: GhComment[],
+  comments: readonly GhComment[],
   pmRoot: string,
   issueNumber: number,
   ownership?: GithubOwnedTarget,
+  staged = false,
 ): Promise<{ added: number; skipped: number; failed: number }> {
   if (comments.length === 0) return { added: 0, skipped: 0, failed: 0 };
-  if (ownership) return withGithubImportOwners(pmRoot, [ownership], () => syncGithubCommentsToAnnotations(itemId, comments, pmRoot, issueNumber));
+  if (ownership) return withGithubImportOwners(pmRoot, [ownership], () => syncGithubCommentsToAnnotations(itemId, comments, pmRoot, issueNumber, undefined, staged));
   const acquisition = await acquireImportLock(pmRoot, itemId);
   if (acquisition.status === "contended") {
     console.error(
@@ -2836,6 +3462,7 @@ export async function syncGithubCommentsToAnnotations(
     try {
       existing = await readStoredComments(itemId, pmRoot);
     } catch (err: unknown) {
+      if (classifyImportError(err, ["item_not_found", "ENOENT"]) !== "recoverable-skip") throwImportError(err, { preview: staged });
       const msg = errorMessage(err);
       console.error(`#${issueNumber}: could not read existing comments for ${itemId} — ${msg}`);
       return { added: 0, skipped: 0, failed: comments.length };
@@ -2855,6 +3482,12 @@ export async function syncGithubCommentsToAnnotations(
         added += writes;
         skipped += 1 - writes;
       } catch (err: unknown) {
+        // An internal ownership collision leaves this comment unwritten and can
+        // be retried after ownership is repaired. Project guard denials stay fatal.
+        if (classifyImportError(err, ["github_comment_invalid_timestamp", "github_import_owner_conflict",
+          "lock_conflict", "lock_lost", "ownership_conflict", "EACCES", "EPERM", "EROFS"]) !== "recoverable-skip") {
+          throwImportError(err, { preview: staged });
+        }
         const msg = errorMessage(err);
         console.error(`#${issueNumber}: comment ${c.id} sync failed — ${msg}`);
         failed++;
@@ -2946,6 +3579,10 @@ export function parseImportOptions(options: Record<string, unknown>): ImportOpti
       EXIT_CODE.USAGE,
     );
   }
+  const expectSource = optionString(options, "expect-source", "expectSource");
+  if (optionProvided(options, "expect-source", "expectSource") && !/^[a-f0-9]{64}$/.test(expectSource ?? "")) {
+    throw new CommandError("--expect-source requires the full source_snapshot from a gated import preview.", EXIT_CODE.USAGE);
+  }
   // --comments-mode controls how fetched GitHub comments are persisted.
   // Default "body" preserves the historical blockquoted-body behavior exactly.
   const commentsModeInput = optionString(options, "comments-mode", "commentsMode");
@@ -2983,17 +3620,9 @@ export function parseImportOptions(options: Record<string, unknown>): ImportOpti
     atomic: optionEnabled(options, "atomic"),
     linkDeps: optionEnabled(options, "link-deps", "linkDeps"),
     gate: optionEnabled(options, "gate"),
+    ...(expectSource ? { expectSource } : {}),
     adoptCited: optionEnabled(options, "adopt-cited", "adoptCited"),
   };
-}
-
-// Spawn the `pm` CLI with the given argv and return a normalized ok/stdout/stderr
-// result (ok = exit code 0). Centralizes every pm mutation so callers share one
-// error-handling shape.
-function pmRun(args: string[], input?: string): { ok: boolean; stderr: string; stdout: string } {
-  const maxBuffer = pmJsonMaxBuffer();
-  const result = spawnSync("pm", args, { encoding: "utf-8", maxBuffer, input, env: { ...process.env } });
-  return { ok: result.status === 0, stderr: result.stderr || "", stdout: result.stdout || "" };
 }
 
 // ---------------------------------------------------------------------------
@@ -3054,6 +3683,19 @@ export interface DepLinkResult {
   unresolved: number;
   orderingCycleWarnings: string[];
   failures: string[];
+  /** Durable policy audit and rule details for individual refused edges. */
+  policyRefusals?: Array<{
+    issue: number;
+    source_item: string;
+    target_item: string;
+    kind: ResolvedDepEdge["kind"];
+    code: "workflow_policy_refused";
+    policy_violations?: readonly { policy_id: string; rule: string; missing_fields: readonly string[] }[];
+    policy_violation_count?: number;
+    side_effects?: readonly ImportPolicySideEffect[];
+  }>;
+  /** Cause reported when dependency linking could not pass its snapshot preflight. */
+  snapshotWarning?: string;
 }
 
 // Strip fenced (```…```) and inline (`…`) code so `#123` mentions inside code
@@ -3103,7 +3745,7 @@ function phraseToKind(raw: string): { kind: DepRefKind; phrase: string } {
  * position. There is no nested quantifier or look-ahead over unbounded input,
  * so the parser cannot backtrack catastrophically on adversarial bodies.
  */
-export function parseDependencyReferences(body: string, sourceRepo: string): ParsedDepRef[] {
+export function parseDependencyReferences(body: string | null, sourceRepo: string): ParsedDepRef[] {
   if (!body) return [];
   const text = stripCodeSpans(body);
   const repoLc = sourceRepo.toLowerCase();
@@ -3145,9 +3787,10 @@ export function buildProvenanceIndexFromMetadata(
 ): Map<string, string> {
   const owners = new Map<string, Set<string>>();
   const invalid = new Set<string>();
+  const ownership = buildGithubOwnershipIndex(items, repositories);
   for (const item of items) {
     if (!item.id) continue;
-    const state = githubOwnershipClaims(item, false, false, repositories);
+    const state = ownershipStateOf(ownership, item);
     for (const key of state.claims) {
       const claimants = owners.get(key) ?? new Set<string>();
       claimants.add(item.id);
@@ -3170,7 +3813,7 @@ export function buildProvenanceIndexFromMetadata(
  */
 export function planDependencyLinks(
   repo: string,
-  issues: readonly GhIssue[],
+  issues: readonly Pick<GhIssue, "number" | "body">[],
   provenance: ReadonlyMap<string, string>,
 ): { edges: ResolvedDepEdge[]; unresolved: number } {
   const repoLc = repo.toLowerCase();
@@ -3184,7 +3827,7 @@ export function planDependencyLinks(
     // have nowhere to attach; leave them for a later re-run rather than count
     // them as unresolved targets.
     if (!sourceId) continue;
-    for (const ref of parseDependencyReferences(issue.body ?? "", repoLc)) {
+    for (const ref of parseDependencyReferences(issue.body, repoLc)) {
       const targetKey = `${ref.repo}#${ref.number}`;
       if (targetKey === sourceKey) continue; // self-reference by provenance
       const targetId = provenance.get(targetKey);
@@ -3206,7 +3849,7 @@ export function planDependencyLinks(
 export function countDependencyRefCandidates(repo: string, issues: readonly GhIssue[]): number {
   const repoLc = repo.toLowerCase();
   let n = 0;
-  for (const issue of issues) n += parseDependencyReferences(issue.body ?? "", repoLc).length;
+  for (const issue of issues) n += parseDependencyReferences(issue.body, repoLc).length;
   return n;
 }
 
@@ -3222,22 +3865,14 @@ interface DepLinkSdk {
 /**
  * Build the default SDK-backed dependency-link collaborators.
  *
- * Wires the `--link-deps` second pass to the top-level SDK imports so it never
- * needs a dynamic import. `listAllItemMetadata` returns full `ItemMetadata`
- * objects, projected here to the {@link DepLinkSnapshotItem} structural subset
- * the link pass reads; the SDK cycle detector reads only id/tags/dependencies,
- * so the cast on `collectNewOrderingCycleWarnings` is sound.
+ * Use the shared certified corpus for dependency ownership and the SDK cycle
+ * detector for the structural id, tags and dependency fields it consumes.
  *
  * @returns The default SDK collaborators.
  */
 function defaultDepLinkSdk(): DepLinkSdk {
   return {
-    listAllItemMetadata: async (pmRoot: string) => {
-      const raw = await sdkListAllItemMetadata(pmRoot);
-      return raw.map((i) => ({
-        ...i,
-      }));
-    },
+    listAllItemMetadata: async pmRoot => (await readGithubItemCorpus(pmRoot, false)).items,
     collectNewOrderingCycleWarnings:
       sdkCollectNewOrderingCycleWarnings as DepLinkSdk["collectNewOrderingCycleWarnings"],
   };
@@ -3248,39 +3883,64 @@ function defaultDepLinkSdk(): DepLinkSdk {
  *
  * Records the source issue and the matching phrase in the mutation message so
  * the resulting dependency is auditable. Returns the ok/stderr shape every edge
- * applier shares, never throwing.
+ * applier shares. Policy validation propagates a typed refusal.
  *
  * @param edge - The resolved workspace edge to write.
  * @param pmRoot - Workspace root for the `pm` invocation.
- * @returns Whether the write succeeded and any stderr.
+ * @returns Whether the write succeeded, whether it added an edge, and any stderr.
  */
-async function defaultApplyDependencyLink(edge: ResolvedDepEdge, pmRoot: string, repo: string, targetKey: string): Promise<{ ok: boolean; stderr: string }> {
-  try {
-    const [targetRepo, targetNumber] = targetKey.split("#");
-    await mutateGithubOwnedItem(pmRoot, { id: edge.sourceId, repo, number: edge.sourceIssue,
-      related: [{ id: edge.targetId, repo: targetRepo!, number: Number(targetNumber) }] }, "update", {
-      dep: [`id=${edge.targetId},kind=${edge.kind}`],
-      message: `GitHub #${edge.sourceIssue}: ${edge.phrase}`,
-    });
-    return { ok: true, stderr: "" };
-  } catch (error: unknown) { return { ok: false, stderr: `${error instanceof GithubImportOwnershipError || (error as { code?: string })?.code === "github_import_owner_conflict" ? "ambiguous_github_dependency_owner: " : ""}${errorMessage(error)}` }; }
+async function defaultApplyDependencyLink(edge: ResolvedDepEdge, pmRoot: string, repo: string, targetKey: string, moves: GithubImportMoveProof | undefined): Promise<{ ok: boolean; stderr: string; changed?: boolean }> {
+  const [targetRepo, targetNumber] = targetKey.split("#");
+  const target = { id: edge.sourceId, repo, number: edge.sourceIssue,
+    related: [{ id: edge.targetId, repo: targetRepo!, number: Number(targetNumber) }] };
+  const receipt = await mutateGithubOwnedItem(pmRoot, moves ? guardGithubImportFileMove(pmRoot, target, moves) : target, "update", {
+    dep: [`id=${edge.targetId},kind=${edge.kind}`],
+    message: `GitHub #${edge.sourceIssue}: ${edge.phrase}`,
+  }) as { changed_field_count?: number };
+  return { ok: true, stderr: "", changed: receipt.changed_field_count !== 0 };
 }
+
+/** Known edge failures leave just that edge retryable. */
+const dependencyWriteFailures = ["github_import_owner_conflict", "dependency_target_not_found", "lock_conflict", "lock_lost", "ownership_conflict"];
+
+/** The run's guarantees and the tracker used for this edge pass. */
+interface EdgeErrorContext {
+  gated: boolean;
+  sourceBound: boolean;
+  phase: "staged" | "live";
+}
+
+/** Use the live recovery rules in staging, with strict policy refusals for verified runs. @internal */
+export function decideEdgeError(error: unknown, { gated, sourceBound, phase }: EdgeErrorContext): ReturnType<typeof classifyImportError> {
+  const strict = phase === "staged" && (gated || sourceBound);
+  return classifyImportError(error, strict ? dependencyWriteFailures : [...dependencyWriteFailures, "workflow_policy_refused"]);
+}
+
+/** Known read failures leave the optional dependency pass retryable. */
+const dependencyReadFailures = ["ENOENT", "EACCES", "EPERM", "EIO", "lock_conflict"];
 
 /**
  * The `--link-deps` second pass. Snapshots the workspace, resolves body
  * references to edges, applies them idempotently, then re-snapshots and asks the
- * SDK which ordering cycles the batch newly introduced. Never throws for an
- * individual edge; a resolution/SDK failure surfaces through the returned
- * `failures`/warnings so the import result stays truthful.
+ * SDK which ordering cycles the batch newly introduced. A guard refusal fails
+ * the command. Recoverable edge and advisory errors are reported in the result.
  */
 export async function linkImportedDependencies(
   repo: string,
   issues: readonly GhIssue[],
   pmRoot: string,
   deps: ImportRunDependencies = {},
+  moves?: GithubImportMoveProof,
+  context: EdgeErrorContext = { gated: false, sourceBound: false, phase: "live" },
 ): Promise<DepLinkResult> {
-  const applyEdge = deps.applyDependencyLink ?? ((edge: ResolvedDepEdge, root: string) => defaultApplyDependencyLink(edge, root, repo, [...provenance].find(([, id]) => id === edge.targetId)![0]));
+  const staged = context.phase === "staged";
+  const applyEdge = deps.applyDependencyLink ?? ((edge: ResolvedDepEdge, root: string) => defaultApplyDependencyLink(edge, root, repo, [...provenance].find(([, id]) => id === edge.targetId)![0], moves));
   const failures: string[] = [];
+  const policyRefusals: NonNullable<DepLinkResult["policyRefusals"]> = [];
+  if (moves?.dependencySnapshotWarning !== undefined) {
+    return { linked: 0, unresolved: 0, orderingCycleWarnings: [], failures: [moves.dependencySnapshotWarning],
+      snapshotWarning: moves.dependencySnapshotWarning };
+  }
 
   // Resolve the SDK-backed helpers and take the pre-edge snapshot. This runs
   // AFTER the import has already committed, so a failure here (a host whose CLI
@@ -3302,12 +3962,9 @@ export async function linkImportedDependencies(
     collect = deps.collectOrderingCycleWarnings ?? sdk!.collectNewOrderingCycleWarnings;
     before = await listMeta(pmRoot);
   } catch (err: unknown) {
-    return {
-      linked: 0,
-      unresolved: 0,
-      orderingCycleWarnings: [],
-      failures: [`dependency linking skipped: ${errorMessage(err)}`],
-    };
+    if (classifyImportError(err, dependencyReadFailures) !== "recoverable-skip") throwImportError(err, { preview: staged });
+    const snapshotWarning = `dependency linking skipped: ${errorMessage(err)}`;
+    return { linked: 0, unresolved: 0, orderingCycleWarnings: [], failures: [snapshotWarning], snapshotWarning };
   }
 
   const ambiguities = new Map<string, string[]>();
@@ -3325,8 +3982,24 @@ export async function linkImportedDependencies(
   const changedSources = new Set<string>();
   let linked = 0;
   for (const edge of edges) {
-    const res = await applyEdge(edge, pmRoot);
+    let res;
+    try {
+      // Direct callers need the same guard attribution as the import command.
+      res = await withGithubMutationGuards(pmRoot, async () => applyEdge(edge, pmRoot));
+    } catch (error: unknown) {
+      if (decideEdgeError(error, context) !== "recoverable-skip") throwImportError(error, { preview: staged });
+      if (isPmCliExpectedError(error) && error.code === "workflow_policy_refused") {
+        // Older published SDK declarations predate the workspace audit receipt.
+        const { policy_violations, policy_violation_count } = error.context;
+        const { side_effects } = error.context as typeof error.context & { side_effects?: readonly ImportPolicySideEffect[] };
+        policyRefusals.push({ issue: edge.sourceIssue, source_item: edge.sourceId, target_item: edge.targetId, kind: edge.kind,
+          code: error.code, policy_violations, policy_violation_count, ...(!staged ? { side_effects } : {}) });
+      }
+      const ownership = importErrorCode(error) === "github_import_owner_conflict" ? "ambiguous_github_dependency_owner: " : "";
+      res = { ok: false, stderr: `${ownership}${errorMessage(error)}` };
+    }
     if (res.ok) {
+      if ("changed" in res && res.changed === false) continue;
       linked++;
       changedSources.add(edge.sourceId);
     } else {
@@ -3345,10 +4018,11 @@ export async function linkImportedDependencies(
         for (const w of collect(before, after, id)) warnings.add(w);
       }
     } catch (err: unknown) {
+      if (classifyImportError(err, dependencyReadFailures) !== "recoverable-skip") throwImportError(err, { preview: staged });
       failures.push(`ordering-cycle advisory skipped: ${errorMessage(err)}`);
     }
   }
-  return { linked, unresolved, orderingCycleWarnings: [...warnings], failures };
+  return { linked, unresolved, orderingCycleWarnings: [...warnings], failures, ...(policyRefusals.length ? { policyRefusals } : {}) };
 }
 
 /**
@@ -3373,13 +4047,32 @@ export async function prepareGithubImport(
   token: string | undefined,
   match: PmItem | undefined,
   fetchIssueComments: ImportRunDependencies["fetchIssueComments"] = fetchComments,
-  fidelityContext: { items: PmItem[]; ownership?: GithubOwnershipIndex; releases: ReturnType<typeof readImportReleases>; timeline: typeof fetchImportTimeline; statuses?: GithubStatusRegistry },
+  fidelityContext: { items: PmItem[]; ownership?: GithubOwnershipIndex; releases: ReturnType<typeof readImportReleases>; timeline: typeof fetchImportTimeline; statuses?: GithubStatusRegistry;
+    exportBindings?: ReadonlyMap<number, PmItem>; snapshotWorkspace?: Awaited<ReturnType<typeof readGithubWorkspace>>;
+    preflightCreate?: (issue: GhIssue, title: string) => Promise<PmItem | undefined> },
 ): Promise<PreparedGithubImport | undefined> {
   const title = issue.title.trim();
   if (!title) return undefined;
 
-  const identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
+  let identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
+  // An existing owner must agree with the confirmed export binding. An unclaimed
+  // issue can link back to its exported item instead of creating a duplicate.
+  const bound = issue.pull_request ? undefined : fidelityContext.exportBindings?.get(issue.number);
+  if (bound?.id) {
+    if (identity.item && identity.item.id !== bound.id) {
+      const key = `${repo.toLowerCase()}#${issue.number}`;
+      throw new GithubImportOwnershipError(identity.item.id!, key, [`${key} claimed by ${bound.id}`]);
+    }
+    if (!identity.item) identity = { item: bound, linkOnly: hasNonGithubProviderOwner(bound), via: "export-binding" };
+  }
   match = identity.item;
+  if (!match && fidelityContext.preflightCreate) {
+    match = await fidelityContext.preflightCreate(issue, title);
+    if (match) Object.assign(identity, { item: match, via: "delivery-reference", linkOnly: true });
+  }
+  if (sdkOwnsFinalization && match?.id && fidelityContext.snapshotWorkspace) {
+    match = await captureGithubImportMatch(match.id, fidelityContext.snapshotWorkspace);
+  }
   const preserveContent = Boolean(match && !importerCreatedItem(match, repo, issue.number));
   const timeline = await fidelityContext.timeline(issue, repo, token);
   const fidelity = buildImportFidelity(issue, fidelityContext.releases, timeline);
@@ -3399,8 +4092,11 @@ export async function prepareGithubImport(
     try {
       comments = await fetchIssueComments!(issue, repo, token);
     } catch (err: unknown) {
+      if (classifyImportError(err) === "fatal-propagate") throwImportError(err);
+      if (opts.gate || opts.expectSource !== undefined) {
+        throw new CommandError(`pm github gate: comments for issue #${issue.number} could not be read.`, EXIT_CODE.GENERIC_FAILURE, err);
+      }
       const msg = errorMessage(err);
-      if (opts.gate) throw new CommandError(`pm github gate: comments for issue #${issue.number} could not be read.`);
       // The gated case throws above, so this diagnostic always names the plain path.
       console.error(`#${issue.number}: failed to fetch comments — ${msg}`);
     }
@@ -3419,7 +4115,7 @@ export async function prepareGithubImport(
     body: writeCommentsToBody ? composeBody(issue, comments) : (issue.body || ""),
     sourceBody: issue.body ?? "",
     tags: toImportTags([...(preserveContent || identity.linkOnly || identity.via === "citation" ? match!.tags ?? [] : []), ...githubLabelsToTags(preserveContent ? [tag] : [...labels, tag, ...(ghAuthorTag ? [ghAuthorTag] : [])])]),
-    assignee: issue.assignee?.login,
+    assignee: issue.assignee === null ? null : issue.assignee?.login,
     milestone: issue.milestone?.title,
     comments,
     syncAnnotations,
@@ -3427,18 +4123,18 @@ export async function prepareGithubImport(
     fidelity,
     linkOnly: identity.linkOnly,
     ...(preserveContent ? { preserveContent: true } : {}),
-    identity: { via: identity.via, ...(preserveContent && match!.title !== title ? { title_conflict: true } : {}), ...(conflict ? { conflict } : {}) },
+    identity: { via: identity.via, ...(identity.via === "delivery-reference" ? { delivery_adoption: true } : {}), ...(preserveContent && match!.title !== title ? { title_conflict: true } : {}), ...(conflict ? { conflict } : {}) },
     ...(identity.citation_candidates ? { citation_candidates: identity.citation_candidates } : {}),
     match,
   };
 }
 
 /** Recognize a complete source projection without treating the SDK mutation clock as content. */
-export function importEntryUnchanged(entry: PreparedGithubImport, types?: ReadonlyMap<string, string>, statuses?: GithubStatusRegistry): boolean {
+export function importEntryUnchanged(entry: PreparedGithubImport, types?: ReadonlyMap<string, string>, statuses?: GithubStatusRegistry, compareType = true): boolean {
   if (!entry.match?.id || !entry.fidelity || refreshChanges(entry, statuses).length !== 0) return false;
   if (entry.linkOnly || entry.preserveContent) return true;
-  const fields: Record<string, unknown> = { type: entry.itemType, description: entry.description, body: entry.body,
-    ...(entry.assignee ? { assignee: entry.assignee } : {}), ...(entry.milestone ? { sprint: entry.milestone } : {}) };
+  const fields: Record<string, unknown> = { ...(compareType ? { type: entry.itemType } : {}), description: entry.description, body: entry.body,
+    ...(entry.assignee !== undefined ? { assignee: entry.assignee } : {}), ...(entry.milestone ? { sprint: entry.milestone } : {}) };
   return Object.entries(fields).every(([field, value]) => normalizeImportValue(field, ownValue(entry.match, field) ?? "", types, statuses) === normalizeImportValue(field, value, types, statuses));
 }
 
@@ -3565,7 +4261,7 @@ export function verifyImportIdempotency(
     throw new CommandError(
       `pm github gate: import plan is not idempotent — ${duplicateIdentities.size} duplicate import identity claim(s) ` +
         `in the existing corpus, ${untaggedNewEntries} new entr(y/ies) without a provenance tag, ` +
-        `${conflictingTargets} conflicting target(s). No item was written.`,
+        `${conflictingTargets} conflicting target(s).`,
       EXIT_CODE.GENERIC_FAILURE,
     );
   }
@@ -3621,7 +4317,7 @@ export function runCommandTrackerGate(input: TrackerGateInput): GateReport {
   try {
     return runTrackerGate(input);
   } catch (error: unknown) {
-    throw new CommandError(error instanceof GateInputError ? error.message : "pm github gate: scanner error; scan did not complete.", EXIT_CODE.GENERIC_FAILURE);
+    throw new CommandError(error instanceof GateInputError ? error.message : "pm github gate: scanner error; scan did not complete.", EXIT_CODE.GENERIC_FAILURE, error);
   }
 }
 
@@ -3643,7 +4339,7 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
   const lines = formatGateReport(report);
   console.error(lines.join("\n"));
   if (report.verdict === "fail") {
-    throw new CommandError(JSON.stringify({ ...report, error: "pm github gate: FAIL" }), EXIT_CODE.GENERIC_FAILURE);
+    throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...report, error: "pm github gate: FAIL" }));
   }
   return {
     verdict: report.verdict,
@@ -3653,11 +4349,123 @@ function gateImportWrites(pmRoot: string): ImportGateReceipt {
   };
 }
 
+/** Require a readable, passing gate input before any gated import writes or replays. */
+function assertImportWriteGate(input: TrackerGateInput): void {
+  const report = runCommandTrackerGate(input);
+  if (report.verdict === "fail") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...report, error: "pm github gate: FAIL before write" }));
+}
+
+/** Project body replacements from the exact native update rows. */
+function githubImportBodyReplacements(mutations: readonly GithubImportMutation[]): Map<string, string> {
+  return new Map(mutations.flatMap(row =>
+    row.op === "update" && typeof row.options?.body === "string" ? [[row.id, row.options.body] as const] : []));
+}
+
+/** Recover pending body rows from native history when SDK preview omits step execution. */
+async function legacyGithubImportPendingBodies(
+  workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  record: GithubImportPlanRecord,
+): Promise<GithubImportMutation[]> {
+  const { pmRoot, settings } = workspace;
+  const pending: GithubImportMutation[] = [];
+  for (const [index, row] of record.mutations.entries()) {
+    if (row.op !== "update") continue;
+    const id = sdkNormalizeItemId(row.id, settings.id_prefix);
+    const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+    const prefix = `bulk-item-transaction ${record.transactionId} ${index + 1}`;
+    const latest = new Map<string, string>();
+    for (const { message } of history.entries) {
+      const step = /^(bulk-item-transaction \S+ \d+)-update-\S+-([0-9a-f]{12}) (apply|compensate)$/.exec(String(message));
+      if (step?.[1] === prefix) latest.set(step[2]!, step[3]!);
+    }
+    // The marker can precede the journal checkpoint when a process dies mid-step.
+    if (![...latest.values()].includes("apply")) pending.push(row);
+  }
+  return pending;
+}
+
+/** Use the SDK preview to exclude updates the recovery journal would adopt or skip. */
+async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImportPlanRecord): Promise<void> {
+  const report = runCommandTrackerGate({ pmRoot });
+  if (report.verdict === "pass") return;
+  const mutations = githubImportSdkMutations(record);
+  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github" });
+  const workspace = await readGithubWorkspace(pmRoot);
+  const records: readonly { index: number; execution: "applied" | "adopted" }[] | undefined =
+    "records" in preview ? preview.records as readonly { index: number; execution: "applied" | "adopted" }[] : undefined;
+  const pending = records !== undefined
+    ? records.flatMap(row => row.execution === "applied" ? [record.mutations[row.index]!] : [])
+    : preview.state === "replayed_committed_plan" ? [] : await legacyGithubImportPendingBodies(workspace, record);
+  await assertGithubImportGitGate(workspace, githubImportBodyReplacements(pending));
+}
+
+/** Scan the Git input with the old body masked only on the working side of an exact replacement. */
+async function assertGithubImportGitGate(
+  workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  replacements: ReadonlyMap<string, string>,
+  plannedItems?: TrackerGateInput["plannedItems"],
+): Promise<void> {
+  const { pmRoot, settings, types } = workspace;
+  const bodies = new Map<string, { firstLine: number; lines: string[]; raw: string }>();
+  for (const [id, body] of replacements) {
+    const item = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
+    if (!item) continue;
+    const file = path.join(fs.realpathSync(path.dirname(item.itemPath)), path.basename(item.itemPath));
+    const { document, raw } = await sdkReadLocatedItem(item, { schema: settings.schema });
+    if (normalizeImportValue("body", document.body) === normalizeImportValue("body", body)) continue;
+    const lines = raw.split("\n");
+    if (item.item_format === "toon") {
+      const firstLine = lines.findIndex(line => line.startsWith("body:"));
+      bodies.set(file, { firstLine, lines: lines.slice(Math.max(0, firstLine), firstLine + 1), raw });
+    } else {
+      // The SDK exposes the Markdown body as a suffix trimmed at the end.
+      // Keep any line it shares with the metadata so that line is still scanned.
+      const offset = raw.trimEnd().length - document.body.length;
+      const firstLine = raw.slice(0, offset).split("\n").length - Number(raw[offset - 1] === "\n");
+      bodies.set(file, { firstLine, lines: lines.slice(firstLine), raw });
+    }
+  }
+  if (!bodies.size) {
+    assertImportWriteGate({ pmRoot, plannedItems });
+    return;
+  }
+  const readText = (file: string) => new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
+  assertImportWriteGate({ pmRoot, plannedItems, dependencies: {
+    readFileSync: file => {
+      const raw = readText(file);
+      const old = bodies.get(file);
+      if (!old || old.raw !== raw || raw.includes("\0")) return raw;
+      const lines = raw.split("\n");
+      lines.fill("", old.firstLine, old.firstLine + old.lines.length);
+      return lines.join("\n");
+    },
+    runGit: (cwd, args) => {
+      const result = runGitDefault(cwd, args);
+      if (!result.ok || args[1] !== "diff" || args.includes("--cached")) return result;
+      const file = path.resolve(cwd, args.at(-1)!);
+      const old = bodies.get(file);
+      if (!old || readText(file) !== old.raw) return result;
+      // Validate the original input before masking. Hunk counts stay intact,
+      // and the index-to-worktree diff is the only layer whose body can change.
+      parseUnifiedDiff(result.stdout);
+      let lineNumber = -1;
+      const stdout = result.stdout.split("\n").map(line => {
+        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+        if (hunk) lineNumber = Number(hunk[1]) - 1;
+        if (lineNumber < 0 || (line[0] !== " " && line[0] !== "+")) return line;
+        const oldLine = old.lines[lineNumber++ - old.firstLine];
+        return oldLine !== undefined && line === `+${oldLine}` ? "+" : line;
+      }).join("\n");
+      return { ...result, stdout };
+    },
+  } });
+}
+
 /** Use the apply plan's owned fields for both fresh and recovered privacy previews. */
-function importGatePlannedItems(planned: readonly PreparedGithubImport[]): TrackerGateInput["plannedItems"] {
+function importGatePlannedItems(planned: readonly PreparedGithubImport[], ids: ReadonlyMap<number, string>): TrackerGateInput["plannedItems"] {
   return planned.map(entry => ({
-        itemId: entry.match?.id ?? `github-issue-${entry.issueNumber}`,
-        fields: { ...entry.fidelity, title: entry.preserveContent ? entry.match!.title : entry.title, description: entry.preserveContent ? entry.match!.description : entry.description, body: entry.preserveContent ? entry.match!.body : entry.body, tags: entry.tags,
+        itemId: ids.get(entry.issueNumber)!,
+        fields: { ...entry.fidelity, type: entry.itemType, previous_type: entry.match?.type, title: entry.preserveContent ? entry.match!.title : entry.title, description: entry.preserveContent ? entry.match!.description : entry.description, body: entry.preserveContent ? entry.match!.body : entry.body, tags: entry.tags,
           assignee: entry.preserveContent ? entry.match!.assignee : entry.assignee, sprint: entry.preserveContent ? entry.match!.sprint : entry.milestone,
           comments: entry.syncAnnotations ? entry.comments.map(comment => ({
             author: comment.user?.login, text: comment.body, created_at: comment.created_at,
@@ -3665,13 +4473,297 @@ function importGatePlannedItems(planned: readonly PreparedGithubImport[]): Track
       }));
 }
 
-/** Scan both the content projection and exact SDK write payload with the shared privacy gate. */
-export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries, mutations }): ImportGateReceipt {
-  const report = runCommandTrackerGate({ pmRoot, planOnly: true, plannedItems: [
-    ...importGatePlannedItems(entries)!,
-    { itemId: "github-recovery-plan", fields: { recovery_plan: persisted } },
-    ...mutations.map(mutation => ({ itemId: mutation.id, fields: mutation.op === "create" || mutation.op === "update" ? mutation.options : { ...mutation } })),
-  ] });
+/** Native fields the importer replaces through its typed SDK update rows. */
+const githubImportMoveUpdateFields = ["title", "description", "body", "tags", "assignee", "sprint", "type", "status"] as const;
+
+/** Bind relocation approval to both the source document and the append-only history length. */
+function githubImportMoveRevision(pmRoot: string, id: string, item: PmItem) {
+  return { item, historyBytes: fs.statSync(sdkGetHistoryPath(pmRoot, id), { throwIfNoEntry: false })?.size };
+}
+
+/** One native source revision and the full path it may move to. */
+interface GithubImportFileMove {
+  source: string;
+  destination: string;
+  revision: ReturnType<typeof githubImportMoveRevision>;
+}
+
+/** Retain relocation approvals for the locked writer. */
+interface GithubImportMoveProof {
+  readonly moves: ReadonlyMap<string, GithubImportFileMove>;
+  readonly dependencySnapshotWarning?: string;
+  destination(id: string, type: unknown): string | undefined;
+}
+
+/** Bind one reverse move to the SDK's active rollback step and the live revision it owns. */
+interface GithubImportMoveCompensation {
+  id: string;
+  targetUpdatedAt: string;
+  revision: ReturnType<typeof githubImportMoveRevision>;
+}
+
+/** Read the rollback target and confirm that no other writer followed the type change. */
+async function readGithubImportMoveCompensation(
+  config: Pick<Parameters<typeof commitGithubImportTransactionUnchecked>[0], "pmRoot" | "transactionId" | "mutations">,
+  stepId: string,
+): Promise<GithubImportMoveCompensation | undefined> {
+  const { pmRoot, transactionId, mutations } = config;
+  const row = mutations[Number(stepId.split("-", 1)[0]) - 1];
+  if (row?.op !== "update") return;
+  const { id } = row;
+  const journal = JSON.parse(await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")) as SdkTransactionJournal;
+  const targetUpdatedAt = String(ownValue(journal.compensationData, stepId)?.target_updated_at);
+  const { settings, types } = await readGithubWorkspace(pmRoot);
+  const located = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
+  if (!located) return;
+  const { document } = await sdkReadLocatedItem(located, { schema: settings.schema });
+  const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, located.id), located.id);
+  if (history.entries.at(-1)?.after_hash !== sdkHashDocument(document)) return;
+  const transactionMarker = `bulk-item-transaction ${transactionId} `;
+  const undoSuffix = " compensate";
+  const lastForward = [...history.entries].reverse().find(entry => {
+    const message = String(entry.message);
+    return !isDeepStrictEqual(
+      [entry.op, message.slice(0, transactionMarker.length), message.slice(-undoSuffix.length)],
+      ["restore", transactionMarker, undoSuffix],
+    );
+  });
+  const [marker] = String(lastForward?.message).split(" | ", 1);
+  if (marker !== `${transactionMarker}${stepId} apply`) return;
+  return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
+    historyBytes: Buffer.byteLength(history.raw!) } };
+}
+
+/** Creation uses a new document or leaves an existing upsert target untouched. */
+function writesGithubImportItemFile(row: GithubImportMutation): boolean {
+  return row.op !== "create";
+}
+
+/** Recheck the authorized source at the native lock for every write to a new path. */
+function guardGithubImportFileMove(
+  pmRoot: string, target: GithubOwnedTarget, proof: GithubImportMoveProof,
+  activeCompensation?: () => GithubImportMoveCompensation | undefined,
+): GithubOwnedTarget {
+  const { id } = target;
+  return { ...target, verifyPeers: (peers, before, after) => {
+    target.verifyPeers?.(peers, before, after);
+    if (!before || !after) return;
+    const destination = proof.destination(id, after.type);
+    // The SDK refuses ambiguous physical paths before entering this hook. If
+    // the unique item already occupies the destination, this is a same-file write.
+    if (destination && fs.existsSync(destination)) return;
+    assertGithubImportOwner(before, target, peers);
+    const revision = githubImportMoveRevision(pmRoot, id, before);
+    const compensation = activeCompensation?.();
+    if (isDeepStrictEqual(compensation, { id, targetUpdatedAt: after.updated_at, revision })) return;
+    const approved = proof.moves.get(id);
+    if (!approved || approved.destination !== destination || !fs.existsSync(approved.source) ||
+        !isDeepStrictEqual(approved.revision, revision)) {
+      throw new GithubImportRecoveryError("github_import_plan_drift", `GitHub import target ${id} changed after relocation preflight. Re-plan before moving its item file.`);
+    }
+  } };
+}
+
+/** Item-file writes scheduled after the content transaction. */
+interface GithubImportMoveSideData {
+  repo: string;
+  pendingAnnotations: PendingGithubAnnotations;
+  itemIds: ReadonlyMap<number, string>;
+  dependencyIssues?: readonly Pick<GhIssue, "number" | "body">[];
+  listItemMetadata?: ImportRunDependencies["listItemMetadata"];
+  dependencySnapshotWarning?: string;
+}
+
+/** Reuse the saved destinations and original side-data inputs during recovery. */
+function replayFileMoveSideData(plan: GithubImportPlanRecord, itemIds: ReadonlyMap<number, string>,
+  pendingAnnotations: PendingGithubAnnotations): GithubImportMoveSideData {
+  const { repo, entries } = plan;
+  return { repo, pendingAnnotations, itemIds, dependencyIssues: plan.linkDeps
+    ? plan.dependencyIssues ?? entries.map(entry => ({ number: entry.issueNumber, body: entry.sourceBody ?? entry.body }))
+    : undefined };
+}
+
+/** Source comments whose markers were missing when the import was planned. */
+type PendingGithubAnnotations = ReadonlyMap<number, readonly GhComment[]>;
+
+/** Authorize the exact set handed to the native writer, which deduplicates again under its lock. */
+async function syncGithubImportEntryAnnotations(root: string, entry: PreparedGithubImport, owner: GithubOwnedTarget,
+  pending: PendingGithubAnnotations, privacyRoot: string, staged = false) {
+  const itemIds = new Map([[entry.issueNumber, owner.id]]);
+  const writes = staged ? pending : await planPendingGithubAnnotations(root, [entry], itemIds);
+  const comments = writes.get(entry.issueNumber);
+  if (!comments) return { added: 0, failed: 0 };
+  const moves = await preflightGithubImportFileMoves(await readGithubWorkspace(root), [],
+    { repo: owner.repo, itemIds, pendingAnnotations: new Map([[entry.issueNumber, comments]]) }, privacyRoot);
+  return syncGithubCommentsToAnnotations(owner.id, comments, root, entry.issueNumber,
+    guardGithubImportFileMove(root, owner, moves), staged);
+}
+
+/** Read each annotation target before staging; the write still deduplicates under its lock. */
+async function planPendingGithubAnnotations(pmRoot: string, entries: readonly PreparedGithubImport[],
+  itemIds: ReadonlyMap<number, string>): Promise<PendingGithubAnnotations> {
+  const pending = new Map<number, readonly GhComment[]>();
+  for (const entry of entries) {
+    if (!entry.syncAnnotations || !entry.comments.length) continue;
+    const read = () => readStoredComments(itemIds.get(entry.issueNumber)!, pmRoot);
+    const stored = await read().catch(error => {
+      // Retry the observation once before authorizing any file move. Policy and
+      // integrity refusals, and errors without a known I/O code, are not retried.
+      if (classifyImportError(error, ["EAGAIN", "EBUSY", "EINTR", "EIO", "ESTALE"]) !== "recoverable-skip") throw error;
+      return read();
+    }).catch(error => {
+      if (classifyImportError(error, ["item_not_found", "ENOENT"]) !== "recoverable-skip") {
+        throwImportError(error, { diagnostic: `GitHub import could not read existing annotations for issue #${entry.issueNumber} during preflight.` });
+      }
+      return [];
+    });
+    const synced = extractSyncedCommentIds(stored);
+    const missing = entry.comments.filter(comment => {
+      if (synced.has(comment.id)) return false;
+      synced.add(comment.id);
+      return true;
+    });
+    if (missing.length) pending.set(entry.issueNumber, missing);
+  }
+  return pending;
+}
+
+/** Resolve annotation and dependency writes that can also materialize an existing item as TOON. */
+async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMoveSideData) {
+  const { repo, itemIds, dependencyIssues, pendingAnnotations } = input;
+  const ids = new Set([...pendingAnnotations.keys()].map(number => itemIds.get(number)!));
+  let dependencySnapshotWarning = input.dependencySnapshotWarning;
+  if (dependencyIssues && dependencySnapshotWarning === undefined) {
+    const references = dependencyIssues.flatMap(issue => parseDependencyReferences(issue.body, repo));
+    if (references.length) {
+      const repositories = [repo, ...references.map(ref => ref.repo)];
+      const ambiguous = new Map<string, string[]>();
+      let metadata: DepLinkSnapshotItem[] | undefined;
+      try {
+        metadata = await (input.listItemMetadata ?? defaultDepLinkSdk().listAllItemMetadata)(pmRoot);
+      } catch (error: unknown) {
+        if (classifyImportError(error, dependencyReadFailures) !== "recoverable-skip") throwImportError(error);
+        dependencySnapshotWarning = `dependency linking skipped: ${errorMessage(error)}`;
+      }
+      if (metadata) {
+        const provenance = buildProvenanceIndexFromMetadata(metadata, ambiguous, repositories);
+        for (const [number, id] of itemIds) {
+          const key = `${repo.toLowerCase()}#${number}`;
+          if (!ambiguous.has(key)) provenance.set(key, id);
+        }
+        for (const edge of planDependencyLinks(repo, dependencyIssues, provenance).edges) ids.add(edge.sourceId);
+      }
+    }
+  }
+  const rows = [...ids].map<GithubImportMutation>(id => ({ op: "update", id, options: {} }));
+  return { rows, dependencySnapshotWarning };
+}
+
+/** Scan the retained fields of every existing item that the SDK will write to a different file. */
+async function preflightGithubImportFileMoves(
+  workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  mutations: readonly GithubImportMutation[],
+  sideData: GithubImportMoveSideData,
+  privacyRoot = workspace.pmRoot,
+): Promise<GithubImportMoveProof> {
+  const { pmRoot, settings, types } = workspace;
+  const typeNames = new Map(Object.entries(types.alias_to_type));
+  const destination = (id: string, type: unknown) => {
+    const canonical = String(normalizeImportValue("type", type, typeNames));
+    if (typeof ownValue(types.type_to_folder, canonical) !== "string") return undefined;
+    // The SDK's native mutation writer materializes TOON even when it read Markdown.
+    return sdkGetItemPath(pmRoot, canonical, id, "toon", types.type_to_folder);
+  };
+  const moves = new Map<string, GithubImportFileMove>();
+  const sources = new Map<string, { id: string; file: string; type: unknown; native: PmItem; retained: Record<string, unknown> } | null>();
+  const plannedItems: { itemId: string; fields: Record<string, unknown> }[] = [];
+  const sideWrites = await githubImportSideFileWrites(pmRoot, sideData);
+  for (const row of [...mutations, ...sideWrites.rows]) {
+    if (!writesGithubImportItemFile(row)) continue;
+    const requestedType = row.op === "update" && typeof row.options?.type === "string" ? row.options.type : undefined;
+    let source = sources.get(row.id);
+    if (source === undefined) {
+      const current = await sdkLocateItem(pmRoot, row.id, settings.id_prefix, settings.item_format, types.type_to_folder);
+      if (current) {
+        const { document } = await sdkReadLocatedItem(current, { schema: settings.schema });
+        const native = { ...document.metadata, body: document.body };
+        source = { id: current.id, file: current.itemPath, type: document.metadata.type, native, retained: native };
+      } else source = null;
+      sources.set(row.id, source);
+    }
+    if (!source && requestedType === undefined) continue;
+    const type = requestedType ?? source!.type;
+    const target = destination(source?.id ?? row.id, type);
+    if (!target) throw new CommandError(`The destination type for GitHub import item ${row.id} is not registered.`, EXIT_CODE.USAGE);
+    if (!source) continue;
+    const fields = { ...source.retained };
+    if (row.op === "update") {
+      for (const field of githubImportMoveUpdateFields) if (ownValue(row.options, field) !== undefined) delete fields[field];
+    } else if (row.op === "finalize") {
+      for (const field of Object.keys({ ...row.set })) delete fields[field];
+      for (const field of new Set(row.unset)) delete fields[field];
+    }
+    if (source.file !== target) {
+      if (!moves.has(row.id)) moves.set(row.id, { source: source.file, destination: target, revision: githubImportMoveRevision(pmRoot, source.id, source.native) });
+      // A later finalize row cannot sanitize the new file before the move writes it.
+      plannedItems.push({ itemId: row.id, fields });
+    }
+    source.file = target;
+    source.type = type;
+    source.retained = fields;
+  }
+  if (plannedItems.length) {
+    const report = runCommandTrackerGate({ pmRoot: privacyRoot, planOnly: true, plannedItems });
+    if (report.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({
+      ...report, error: "pm github gate: FAIL before write (item relocation); no item file was moved.",
+    }));
+  }
+  return { moves, destination, dependencySnapshotWarning: sideWrites.dependencySnapshotWarning };
+}
+
+/** Partition saved JSON by target without dropping unfamiliar fields from the privacy scan. */
+function recoveryGateItems(plan: Record<string, unknown>, ids: ReadonlyMap<number, string>) {
+  const items: { itemId: string; fields: Record<string, unknown> }[] = [];
+  const envelope: Record<string, unknown> = Object.create(null);
+  for (const [field, value] of Object.entries(plan)) {
+    if (!Array.isArray(value) || !["entries", "dependencyIssues", "mutations", "itemIds"].includes(field)) {
+      envelope[field] = value;
+      continue;
+    }
+    for (const row of value as unknown[]) {
+      let id: unknown;
+      if (field === "itemIds" && Array.isArray(row)) id = row[1];
+      if (isJsonRecord(row)) {
+        const number = field === "dependencyIssues" ? row.number : row.issueNumber;
+        id = field === "mutations" ? row.id : typeof number === "number" ? ids.get(number) : undefined;
+        // A dependency source can fall outside the transaction's item targets.
+        if (!id && field === "dependencyIssues") id = row.html_url;
+      }
+      items.push({ itemId: typeof id === "string" ? id : "", fields: { [field]: row } });
+    }
+  }
+  items.push({ itemId: "", fields: envelope });
+  return items;
+}
+
+/** Scan the rendered writes and all saved plan values before publication or replay. */
+export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries: entries.map(recoveryEntry), mutations }): ImportGateReceipt {
+  const plan = isJsonRecord(persisted) ? persisted : { payload: persisted };
+  const ids = new Map<number, string>();
+  if (Array.isArray(plan.itemIds)) for (const pair of plan.itemIds) {
+    if (Array.isArray(pair) && typeof pair[0] === "number" && typeof pair[1] === "string") ids.set(pair[0], pair[1]);
+  }
+  for (const entry of entries) if (!ids.has(entry.issueNumber)) {
+    ids.set(entry.issueNumber, entry.match?.id ?? entry.fidelity?.github_url ?? `#${entry.issueNumber}`);
+  }
+  const plannedItems = [
+    ...importGatePlannedItems(entries, ids)!,
+    ...recoveryGateItems(plan, ids),
+  ];
+  if (plan.mutations !== mutations) {
+    for (const mutation of mutations) plannedItems.push({ itemId: mutation.id, fields: { mutation } });
+  }
+  const report = runCommandTrackerGate({ pmRoot, planOnly: true, plannedItems });
   return { verdict: report.verdict, scanned_files: report.scanned_files, findings: report.findings.length, allowlisted: report.allowlisted, ...(report.findings.length ? { diagnostic: report } : {}) };
 }
 
@@ -3683,11 +4775,81 @@ function githubImportPreflightRefusal(preflight: ImportGateReceipt): GithubImpor
   }));
 }
 
-/** A saved passing verdict and a fresh passing scan are both required before any replay mutation. */
+/** Require the saved-plan scan and read-time live relocation scan before admitting a selected replay. */
 export function assertGithubImportReplayPreflight(pmRoot: string, record: GithubImportPlanRecord): void {
-  if (record.preflight?.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} has a failed or missing saved privacy preflight. Review the original plan and establish a passing preflight before explicit recovery; no item was written.`);
-  const current = scanGithubImportPreflight(pmRoot, record.entries, record.mutations, record);
-  if (current.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} failed its replay privacy preflight; no item was written.`);
+  assertGithubImportReplayPlanPrivacy(pmRoot, record);
+  const refusal = recoveryMoveRefusals.get(record);
+  if (refusal) throw refusal.error;
+}
+
+/** A saved passing verdict and a fresh scan of the replay payload are required to resume any plan. */
+function assertGithubImportReplayPlanPrivacy(pmRoot: string, record: GithubImportPlanRecord): void {
+  if (record.preflight?.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", `Transaction ${record.transactionId} has a failed or missing saved privacy preflight. Review the original plan and establish a passing preflight before explicit recovery.`);
+  const current = scanGithubImportPreflight(pmRoot, record.entries, record.mutations, { ...record, entries: record.entries.map(recoveryEntry) });
+  if (current.verdict !== "pass") throw new GithubImportRecoveryError("github_import_preflight_failed", JSON.stringify({ ...current.diagnostic, error: `Transaction ${record.transactionId} failed its replay privacy preflight. Recovery stopped.` }));
+}
+
+/** Use one typed refusal for unavailable or changed evidence in a snapshot-bound import. */
+function refuseImportSourceDrift(): never {
+  throw createPmCliExpectedError("GitHub import source drift: the selected issues, comments or closure evidence no longer match the preview. Start a new gated preview; this import wrote no tracker changes.", {
+    context: { code: "github_import_source_drift" },
+  });
+}
+
+/** Render the fields a plain import replaces on its first mirror write. */
+function plainGithubMirrorUpdate(entry: PreparedGithubImport): Record<string, unknown> {
+  const { title, description, body, assignee, milestone, issueNumber } = entry;
+  return { title, description, body, ...importTagOptions(entry), message: `Re-imported from GitHub #${issueNumber}`,
+    ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}) };
+}
+
+/** The SDK stores its independently enforced workflow policy at this tracker-relative path. @internal */
+export function hasWorkflowPolicy(pmRoot: string): boolean {
+  return fs.existsSync(path.join(pmRoot, "schema", "policies.json"));
+}
+
+/** A recoverable per-issue failure in the ordinary importer's best-effort batch. */
+class PlainImportStepError extends CommandError {}
+
+/** Apply one ordinary mirror's content and source lifecycle, retaining the existing native item type. */
+async function applyPlainImportEntry(pmRoot: string, repo: string, entry: PreparedGithubImport, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, preview = false, moves?: GithubImportMoveProof) {
+  const { match, issueNumber, assignee, milestone, fidelity } = entry;
+  const id = match?.id ?? deriveAtomicItemId(repo, issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId);
+  const owner = githubImportTarget(repo, entry, id, !match?.id, preview ? workspace.pmRoot : pmRoot);
+  const target = moves ? guardGithubImportFileMove(pmRoot, owner, moves) : owner;
+  return withCurrentImportBindings(pmRoot, repo, [target], async () => {
+    const linked = entry.linkOnly || entry.preserveContent;
+    const content = { title: entry.title, description: entry.description, body: entry.body, ...importTagOptions(entry),
+      ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}) };
+    const action = match?.id ? "update" : "create";
+    const preflightDiagnostic = preview ? "GitHub import: 1 planned write(s) failed during preflight." : undefined;
+    if (!linked || importTagArguments(entry).length) {
+      const options = linked ? importTagOptions(entry) : match?.id
+        ? plainGithubMirrorUpdate(entry)
+        : { ...content, type: entry.itemType, author: "pm-github", status: githubStatusIsTerminal(entry.status, workspace.statuses) ? "open" : entry.status,
+          ...githubImportCreateOptions(workspace.settings.governance.create_mode_default, entry, `Imported from GitHub #${issueNumber}`) };
+      const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
+      try {
+        await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
+      } catch (error) {
+        const linkFailure = linked ? `Could not link GitHub issue #${issueNumber} to its existing owner.` : undefined;
+        if (classifyImportError(error, ["unknown_item_type", "lock_conflict", "lock_lost", "ownership_conflict"]) !== "recoverable-skip") {
+          throwImportError(error, { preview, diagnostic: isGithubMutationGuardRefusal(error) ? linkFailure ?? preflightDiagnostic : undefined });
+        }
+        await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
+        if (linkFailure) throw new CommandError(linkFailure);
+        throw new PlainImportStepError(`#${issueNumber}: ${action} failed — ${errorMessage(error)}`);
+      }
+    }
+    try {
+      await persistImportFidelity(pmRoot, id, fidelity!, Boolean(entry.linkOnly), false, assignee, entry.preserveContent, target);
+    } catch (error) {
+      const cancelFailure = githubStatusKind(entry.status, workspace.statuses) === "canceled" ? `Could not cancel GitHub issue #${issueNumber}.` : undefined;
+      // A failed finalizer leaves an incomplete mirror and stops the entire import.
+      throwImportError(error, { preview, diagnostic: isGithubMutationGuardRefusal(error) ? cancelFailure ?? preflightDiagnostic : undefined });
+    }
+    return id;
+  });
 }
 
 /**
@@ -3725,24 +4887,19 @@ export async function runImport(
   }
   const repo = repoArg;
   const recoveryRoot = sdkResolvePmRoot(process.cwd(), pmPath);
-  const recovered = await resumePendingGithubImport(recoveryRoot, repo, {}, async record => {
+  const recovered = await resumePendingGithubImport(recoveryRoot, repo, { gate: opts.gate, requireGitGate: opts.gate }, async record => {
+    if (opts.expectSource !== undefined) refuseSnapshotRecovery();
     if (opts.dryRun) throw new GithubImportRecoveryError("github_import_plan_pending", `Transaction ${record.transactionId} must replay its original plan before a fresh preview. Retry without --dry-run.`);
-    assertGithubImportReplayPreflight(recoveryRoot, record);
   });
   if (recovered) {
-    failClosedOnPlanDivergence(opts.gate, 0, 0, recovered.commentWriteFailures ?? 0);
     if (opts.gate) {
-      const corpus = certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: recoveryRoot, noExtensions: true }));
-      for (const [number, id] of recovered.itemIds) {
-        const items = decodeCompletePmItems(corpus);
-        const item = items.find(item => item.id === id);
-        if (!item) throw new GithubImportRecoveryError("github_import_owner_conflict", `Recovered target ${id} is missing; no publication is permitted.`);
-        assertGithubImportOwner(item, { id, repo, number }, items);
-      }
+      await verifyRecoveredImportOwners(recoveryRoot, repo, recovered.itemIds);
       gateImportWrites(recoveryRoot);
     }
     return { transactionId: recovered.transactionId, recovered: recovered.recovered, recoveredItems: recovered.recoveredItems,
-      imported: recovered.imported, updated: recovered.updated, adopted: 0, skipped: 0, atomic: true, replayedOriginalPlan: true, ...(recovered.commentWriteFailures ? { commentWriteFailures: recovered.commentWriteFailures } : {}), ...depLinkResultFields(recovered.depLink) };
+      imported: recovered.imported, updated: recovered.updated, adopted: 0, skipped: 0, atomic: true, replayedOriginalPlan: true,
+      ...(recovered.commentWriteFailures ? { commentWriteFailures: recovered.commentWriteFailures } : {}),
+      ...(recovered.addedComments ? { addedComments: recovered.addedComments } : {}), ...depLinkResultFields(recovered.depLink), ...localIssueReferenceReceipt(recovered.referenceLinks) };
   }
   const selectedNumbers = opts.issue === undefined ? undefined : parseIssueNumbers(repo, opts.issue);
 
@@ -3760,13 +4917,15 @@ export async function runImport(
       fetched = await (dependencies.fetchIssues ?? fetchAllIssues)(repo, opts, token);
     }
   } catch (err: unknown) {
+    if (classifyImportError(err) === "fatal-propagate") throwImportError(err);
     const msg = errorMessage(err);
-    const hint = !token && /HTTP 403/.test(msg)
-      ? " — set GITHUB_TOKEN/GH_TOKEN or run `gh auth login` to raise the rate limit (60→5000/hr) and reach private repos"
-      : "";
-    const exitCode = /HTTP 404/.test(msg) ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE;
-    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}${hint}`, exitCode);
+    if (isGithubHttpRefusal(err)) {
+      const exitCode = err.code === "github_api_http_404" ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE;
+      throw createPmCliExpectedError(`Failed to fetch issues from ${repo}: ${msg}`, { exitCode, context: err.context });
+    }
+    throw new CommandError(`Failed to fetch issues from ${repo}: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
   }
+  if (opts.expectSource !== undefined && missingIssues.length > 0) refuseImportSourceDrift();
 
   const eligible = applyClientFilters(fetched, opts);
   const filtered = opts.limit === undefined ? eligible : eligible.slice(0, opts.limit);
@@ -3776,7 +4935,19 @@ export async function runImport(
   };
   if (opts.limit !== undefined && eligible.length > opts.limit) console.error(`Issue list truncated at --limit ${opts.limit}.`);
 
+  /** Check the source evidence before any item or journal is written. */
+  const sourceReceipt = (entries: readonly PreparedGithubImport[]) => {
+    if (!opts.gate && opts.expectSource === undefined) return {};
+    const assignmentIntent = [...filtered].sort((a, b) => a.number - b.number)
+      .map(issue => [issue.number, issue.assignee === undefined ? ["omitted"] : ["supplied", issue.assignee?.login ?? null]]);
+    const snapshot = crypto.createHash("sha256").update(importSourceSnapshot(repo, filtered, missingIssues, entries))
+      .update(JSON.stringify(assignmentIntent)).digest("hex");
+    if (opts.expectSource !== undefined && opts.expectSource !== snapshot) refuseImportSourceDrift();
+    return { source_snapshot: snapshot };
+  };
+
   if (filtered.length === 0) {
+    const source = sourceReceipt([]);
     console.error("No issues found.");
     // Even a no-op gated import must prove the workspace is gateable (a Git work
     // tree the scanner can read), so the empty-change gate scan runs here too.
@@ -3790,26 +4961,72 @@ export async function runImport(
         wouldSkip: 0,
         ...(opts.atomic ? { atomic: true } : {}),
         ...fetchFields,
+        ...source,
       };
     }
-    return { imported: 0, updated: 0, adopted: 0, skipped: 0, ...fetchFields, ...(emptyGateReceipt ? { gate: emptyGateReceipt } : {}) };
+    return { imported: 0, updated: 0, adopted: 0, skipped: 0, ...fetchFields, ...source, ...(emptyGateReceipt ? { gate: emptyGateReceipt } : {}) };
   }
 
   console.error(`Found ${filtered.length} issue(s).`);
 
+  const requireStagedPolicy = opts.gate || (opts.linkDeps && opts.expectSource !== undefined);
+  const selected = (pmRoot: string) => runSelectedImport({
+    repo, pmRoot, sourceRoot: recoveryRoot, opts, dependencies, filtered, token, fetchFields, sourceReceipt, requireStagedPolicy,
+  });
+  // Even a native corpus read can populate derived caches in an unprimed tracker.
+  return opts.dryRun && requireStagedPolicy
+    ? withIsolatedGithubTracker(recoveryRoot, selected)
+    : withGithubMutationGuards(recoveryRoot, () => selected(recoveryRoot));
+}
+
+/** Apply the native create scorer and its configured strict threshold/limit without starting a transaction. */
+function githubImportDuplicatePreflight(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, ownership: GithubOwnershipIndex, repo: string, adoptCited: boolean) {
+  const policy = workspace.settings.governance;
+  const refusals: string[] = [];
+  return {
+    refusals,
+    async create(issue: GhIssue, title: string) {
+      const key = `${repo.toLowerCase()}#${issue.number}`;
+      const delivery = issue.pull_request ? undefined : deliveryReferenceAdoption(ownership, key, adoptCited);
+      if (!delivery && policy.duplicate_detection_mode !== "strict") return;
+      const { items } = await findSimilarItems({ title }, {
+        pmRoot: workspace.pmRoot, threshold: policy.duplicate_detection_threshold, limit: policy.duplicate_detection_limit,
+      });
+      const deliveryDuplicate = delivery && items.some(item => item.id === delivery.item.id);
+      if (deliveryDuplicate && delivery.allowed) return delivery.item;
+      if (!deliveryDuplicate && (policy.duplicate_detection_mode !== "strict" || items.length === 0)) return;
+      const idAndRemedy = items.map(({ id }) => {
+        const candidate = ownership.byId.get(id);
+        const references = candidate ? deliveryReferenceKeys(candidate).map(value => `gh:${value}`) : [];
+        const label = references.length ? `${id} (${references.join(", ")})` : id;
+        const link = candidate && (candidate === delivery?.item || references.length === 0 && canFirstLinkDelivery(candidate, ownership))
+          ? renderPmCommand([...repairScopeArgs(githubInvocationPath()), "update", id, "--field", `github_url=${issue.html_url}`, "--field", `github_number=${issue.number}`])
+          : undefined;
+        return link ? `${label}: if this is the intended owner, run \`${link}\`` : `${label}: review its existing ownership`;
+      });
+      refusals.push(`#${issue.number}: ${idAndRemedy.join("; ")}`);
+    },
+  };
+}
+
+/** Plan a fetched batch against one tracker, using its original Git repository for tags and the privacy allowlist. */
+async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies, filtered, token, fetchFields, sourceReceipt, requireStagedPolicy }: {
+  repo: string; pmRoot: string; sourceRoot: string; opts: ImportOptions; dependencies: ImportRunDependencies;
+  filtered: GhIssue[]; token: string | undefined; fetchFields: { limit?: number; truncated?: boolean; missingIssues?: number[] };
+  requireStagedPolicy: boolean;
+  sourceReceipt: (entries: readonly PreparedGithubImport[]) => { source_snapshot?: string };
+}) {
   // Build the idempotency index once up-front — including for a dry run. Skipping
   // it on a non-atomic dry run made every issue look like a create, so the preview
   // reported "would import N, skip 0" where the real run performs updates for
   // already-linked issues. A preview that overstates creates reads as "this will
   // duplicate my whole tracker" and is the one thing --dry-run exists to rule out.
-  const workspace = await readGithubWorkspace(pmPath);
-  const pmRoot = workspace.pmRoot;
+  const workspace = await readGithubWorkspace(pmRoot);
   const typeNames = new Map(Object.entries(workspace.types.alias_to_type));
   /** Read the complete raw corpus in-process, retaining all provider metadata and bodies. */
   const readImportItems = async (): Promise<PmItem[]> => {
     if (dependencies.readItems) return dependencies.readItems(pmRoot);
-    const corpus = certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true }));
-    return decodeCompletePmItems(corpus);
+    return readGithubItems(pmRoot);
   };
   const existingItems = await readImportItems();
   const identityConflictFields: { identity_conflicts?: LegacyGithubIdentityConflict[] } = {};
@@ -3817,7 +5034,22 @@ export async function runImport(
   const importTargets = new Set(filtered.map(issue => `${repo.toLowerCase()}#${issue.number}`));
   warnGithubOwnershipScope(ownership, existingItems.filter(item => ownershipStateOf(ownership, item).claims.some(key => importTargets.has(key))));
   const existing = indexByImportIdentity(existingItems, ownership, importTargets);
-  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, releases: readImportReleases(pmRoot),
+  /** Confirmed export bindings are durable identity for the exported issue; index them once per snapshot. */
+  const exportBindings = new Map<number, PmItem>();
+  const itemsById = new Map(existingItems.flatMap(item => item.id ? [[item.id, item] as const] : []));
+  for (const binding of readExportBindings(pmRoot, repo)) {
+    const key = `${binding.repo}#${binding.number}`;
+    if (!importTargets.has(key)) continue;
+    const bound = itemsById.get(binding.id);
+    if (!bound) continue;
+    if (exportBindings.has(binding.number)) {
+      throw new GithubImportOwnershipError(bound.id!, key, [`${key} claimed by ${exportBindings.get(binding.number)!.id}`]);
+    }
+    exportBindings.set(binding.number, bound);
+  }
+  const duplicatePreflight = opts.gate ? githubImportDuplicatePreflight(workspace, ownership, repo, opts.adoptCited === true) : undefined;
+  const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, exportBindings, preflightCreate: duplicatePreflight?.create,
+    snapshotWorkspace: opts.atomic && (opts.gate || !opts.dryRun) ? workspace : undefined, releases: readImportReleases(sourceRoot),
     timeline: dependencies.fetchIssueTimeline ?? (dependencies.fetchIssues ? async () => [] : fetchImportTimeline) };
 
   let imported = 0;
@@ -3828,7 +5060,9 @@ export async function runImport(
   // refused add, unparsable created id). Ungated runs warn and continue; gated
   // runs add this to the plan-divergence refusal at the end.
   let commentWriteFailures = 0;
+  let addedComments = 0;
 
+  let commandMoves: GithubImportMoveProof | undefined;
   // Plan every import BEFORE any mutation, including ungated citation refusals.
   // The same prepare step builds every entry up front, so gated completeness
   // (every fetched issue accounted for exactly once) and idempotency (every
@@ -3838,6 +5072,8 @@ export async function runImport(
   let gateCompleteness: ImportPlanCompletenessReceipts | undefined;
   let gateIdempotency: ImportIdempotencyReceipts | undefined;
   let gatePlanByNumber: Map<number, PreparedGithubImport> | undefined;
+  const itemIds = new Map<number, string>();
+  let sourceFields: ReturnType<typeof sourceReceipt>;
   const citationCandidates: (CitationCandidate & { issue: number })[] = [];
   let citationReceipt: { citation_candidates?: typeof citationCandidates } = {};
   {
@@ -3857,7 +5093,7 @@ export async function runImport(
           fidelityContext,
         );
       } catch (error) {
-        if (!(error instanceof AmbiguousCitationError)) throw error;
+        if (classifyImportError(error, ["ambiguous_citation"]) !== "recoverable-skip" || !(error instanceof AmbiguousCitationError)) throwImportError(error);
         ambiguous.push(error.entry);
         for (const candidate of error.entry.citation_candidates ?? []) citationCandidates.push({ issue: issue.number, ...candidate });
         continue;
@@ -3877,10 +5113,16 @@ export async function runImport(
       return { dryRun: true, wouldImport: 0, wouldUpdate: 0, wouldAdopt: 0, wouldSkip: skippedNumbers.length,
         ...(opts.atomic ? { atomic: true } : {}), ...refusal, ...fetchFields };
     }
+    if (duplicatePreflight?.refusals.length) {
+      throw createPmCliExpectedError(`GitHub import duplicate preflight refused before any tracker write:\n${duplicatePreflight.refusals.join("\n")}`,
+        { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "likely_duplicate" } });
+    }
+    sourceFields = sourceReceipt(planned);
     const ownership = planned.length ? await readGithubOwnershipSnapshot(pmRoot, [repo]) : buildGithubOwnershipIndex([], [repo]);
     for (const entry of planned) {
-      const target = githubImportTarget(repo, entry,
-        entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId), !entry.match?.id);
+      const id = entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId);
+      itemIds.set(entry.issueNumber, id);
+      const target = githubImportTarget(repo, entry, id, !entry.match?.id, pmRoot);
       await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target, ownership));
       if (!entry.match?.id) assertGithubImportOwner({ id: target.id, author: "pm-github", description: entry.description, tags: importTagValues(entry) }, target);
     }
@@ -3893,21 +5135,25 @@ export async function runImport(
     gatePlan = planned;
     gatePlanByNumber = new Map(planned.map((entry) => [entry.issueNumber, entry]));
     skipped = skippedNumbers.length;
-    if (opts.atomic) {
-      const preflight = scanGithubImportPreflight(pmRoot, planned, [], { entries: planned, ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
+    if (opts.atomic && planned.length) {
+      const preflight = scanGithubImportPreflight(sourceRoot, planned, [], { entries: planned.map(recoveryEntry), itemIds: [...itemIds], ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
       if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
     }
     if (opts.gate) {
-      const preview = runCommandTrackerGate({ pmRoot, planOnly: opts.dryRun, plannedItems: importGatePlannedItems(planned) });
-      if (preview.verdict === "fail") throw new CommandError(JSON.stringify({ ...preview, error: "pm github gate: FAIL before write" }));
+      const plannedItems = importGatePlannedItems(planned, itemIds);
+      if (opts.dryRun) assertImportWriteGate({ pmRoot: sourceRoot, planOnly: true, plannedItems });
+      else {
+        const replacements = new Map(planned.flatMap(entry =>
+          entry.match?.id && !entry.linkOnly && !entry.preserveContent ? [[entry.match.id, entry.body] as const] : []));
+        await assertGithubImportGitGate(workspace, replacements, plannedItems);
+      }
     }
-    if (opts.gate) console.error(
-      `pm github gate: plan verified — ${gateCompleteness!.planned} planned, ${gateCompleteness!.skipped} skipped, ` +
-        `${gateIdempotency!.matched_by_provenance} matched by provenance, ${gateIdempotency!.adopted} adopted, ${gateIdempotency!.new_entries} new.`,
-    );
+
   }
 
   const strictCreate = workspace.settings.governance.create_mode_default === "strict";
+  /** Plain updates preserve the current type while atomic updates carry the requested type. */
+  const isUnchanged = (entry: PreparedGithubImport) => importEntryUnchanged(entry, typeNames, workspace.statuses, opts.atomic);
   const deferredMirrors = strictCreate ? gatePlan!.filter(entry => !entry.match?.id) : [];
   if (strictCreate) {
     console.error(`pm github import preflight: strict creation policy — ${deferredMirrors.length} issue(s) will be admitted with deferrals.`);
@@ -3924,8 +5170,15 @@ export async function runImport(
   const fidelityPlan = () => gatePlan!.map(entry => {
     const source = entry.fidelity!;
     const reason = source.github_close_reason.split(" (", 1)[0]!;
+    const preservesBody = entry.linkOnly || entry.preserveContent;
+    const plannedType = entry.match && (preservesBody || !opts.atomic) ? entry.match.type : entry.itemType;
     return { issue: entry.issueNumber, item: entry.match?.id,
-      action: importEntryUnchanged(entry, typeNames, workspace.statuses) ? "unchanged" : entry.identity?.via === "citation" ? "adopt" : entry.linkOnly ? "link" : entry.match?.id ? "update" : "create", status: entry.status,
+      previous_type: entry.match?.type, type: normalizeImportValue("type", plannedType, typeNames),
+      github_comments: {
+        embedded_in_body: !preservesBody && entry.body !== entry.sourceBody ? entry.comments.length : 0,
+        mirrored_as_annotations: entry.syncAnnotations ? entry.comments.length : 0,
+      },
+      action: isUnchanged(entry) ? "unchanged" : entry.identity?.via === "citation" ? "adopt" : entry.linkOnly ? "link" : entry.match?.id ? "update" : "create", status: entry.status,
       ...source, github_close_reason: reason,
       created_at: entry.linkOnly || entry.preserveContent ? entry.match!.created_at : source.github_created_at,
       updated_at_policy: "sdk-mutation-clock; source in github_updated_at",
@@ -3935,9 +5188,66 @@ export async function runImport(
       identity: entry.identity,
       ...(entry.citation_candidates ? { citation_candidates: entry.citation_candidates } : {}) };
   });
+  const mirrors = gatePlan!.filter(canLinkImportReferences).map(entry => ({
+    issue: entry.issueNumber,
+    item: entry.match?.id ?? deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId),
+  }));
+  const referencePlan = planImportReferences(existingItems, repo, mirrors, gatePlan!);
   const adoptionCount = gatePlan!.filter(entry => entry.identity?.via === "citation").length;
-  const planFields = { ...identityConflictFields, ...curationReceipt, ...(opts.gate || adoptionCount > 0 || citationCandidates.length > 0 ? { plan: fidelityPlan() } : {}), ...citationReceipt };
+  const planFields = { ...identityConflictFields, ...curationReceipt, ...sourceFields, ...(opts.gate || adoptionCount > 0 || citationCandidates.length > 0 ? { plan: fidelityPlan() } : {}), ...citationReceipt };
   const gatePlanFields = { ...planFields, ...(opts.gate ? { gate: { completeness: gateCompleteness, idempotency: gateIdempotency, scan: opts.dryRun ? "plan" : "post-write" } } : {}) };
+  if (!gatePlan!.length && (opts.atomic || opts.gate)) {
+    if (!opts.dryRun) throw new CommandError(`Imported 0 issue(s); ${skipped} failed.`);
+    console.error(`[dry-run] ${opts.atomic ? "Atomic plan would" : "Would"} import 0, update 0, skip ${skipped}.`);
+    return { dryRun: true, wouldImport: 0, wouldUpdate: 0, wouldAdopt: 0, wouldSkip: skipped,
+      ...(opts.atomic ? { atomic: true } : {}), ...fetchFields, ...gatePlanFields };
+  }
+
+  const pendingAnnotations = await planPendingGithubAnnotations(pmRoot, gatePlan!, itemIds);
+  if (!opts.dryRun) await dependencies.afterAnnotationPlan?.();
+  const syncEntryComments = (root: string, entry: PreparedGithubImport, id: string, staged = false) =>
+    syncGithubImportEntryAnnotations(root, entry, githubImportTarget(repo, entry, id), pendingAnnotations, sourceRoot, staged);
+  /** Count native comment mutations separately from item content updates. */
+  const mirrorAnnotations = async (entry: PreparedGithubImport, id: string) => {
+    const receipt = await syncEntryComments(pmRoot, entry, id);
+    commentWriteFailures += receipt.failed;
+    addedComments += receipt.added;
+  };
+
+  const strictCreatePreflight = opts.gate && workspace.settings.governance.duplicate_detection_mode === "strict" &&
+    gatePlan!.some(entry => !entry.match?.id);
+  const validateWorkflowPolicy = opts.dryRun || hasWorkflowPolicy(pmRoot) || strictCreatePreflight;
+  const edgeRun = { gated: opts.gate, sourceBound: opts.expectSource !== undefined };
+
+  let stagedDepLink: DepLinkResult | undefined;
+  let stagedMutationWarning: string | undefined;
+  let stagedSideWritesDeferred = false;
+  const dependencyReads = { listItemMetadata: dependencies.listItemMetadata };
+  /** Run the staged edge pass after the item and annotation mutations it depends on. */
+  const stageDependencyLinks = async (root: string) => {
+    if (opts.linkDeps && commandMoves?.dependencySnapshotWarning === undefined) {
+      stagedDepLink = await linkImportedDependencies(repo, filtered, root, dependencyReads, undefined, { ...edgeRun, phase: "staged" });
+    }
+  };
+  /** Combine edge-pass and file-preflight evidence without counting staged writes as live edges. */
+  const dependencyWarning = () => stagedDepLink?.snapshotWarning ?? commandMoves?.dependencySnapshotWarning ??
+    (opts.linkDeps ? stagedMutationWarning : undefined);
+  /** Report verification only after every applicable pre-write check has passed. */
+  const reportVerifiedPlan = (mutationGuardsDeferred = false) => {
+    const warning = dependencyWarning();
+    const failures = stagedDepLink?.failures.length ?? 0;
+    if (opts.gate && mutationGuardsDeferred) console.error("pm github gate: mutation guards run on apply.");
+    if (stagedSideWritesDeferred) console.error("pm github gate: dependency and citation guards deferred to apply after pending annotations.");
+    if (stagedMutationWarning) console.error(`pm github gate: mutation validation unavailable — ${stagedMutationWarning}`);
+    if (warning !== undefined) console.error(`--link-deps: dependency validation unavailable — ${warning}`);
+    else if (failures > 0) console.error(`--link-deps: dependency validation incomplete — ${failures} failure(s).`);
+    else if (opts.gate && !mutationGuardsDeferred && !stagedMutationWarning && !stagedSideWritesDeferred) console.error(
+      `pm github gate: plan verified — ${gateCompleteness!.planned} planned, ${gateCompleteness!.skipped} skipped, ` +
+      `${gateIdempotency!.matched_by_provenance} matched by provenance, ${gateIdempotency!.adopted} adopted, ${gateIdempotency!.new_entries} new.`);
+  };
+
+  const moveSideData = { repo, itemIds, pendingAnnotations,
+    dependencyIssues: opts.linkDeps ? filtered : undefined, listItemMetadata: dependencies.listItemMetadata };
 
   if (opts.atomic) {
     // The gated pipeline already prepared every entry (and counted its skips)
@@ -3945,30 +5255,45 @@ export async function runImport(
     // phase cannot diverge from the verified plan.
     const prepared: PreparedGithubImport[] = [...gatePlan!];
 
-    if (prepared.length === 0) {
-      if (opts.dryRun) {
-        console.error(`[dry-run] Atomic plan would import 0, update 0, skip ${skipped}.`);
-        return {
-          dryRun: true,
-          wouldImport: 0,
-          wouldUpdate: 0,
-          wouldAdopt: 0,
-          wouldSkip: skipped,
-          atomic: true,
-          ...fetchFields,
-        };
-      }
-      throw new CommandError(
-        `Imported 0 issue(s); ${skipped} failed.`,
-        EXIT_CODE.GENERIC_FAILURE,
-      );
-    }
-
     // Preserve the complete ordered plan while a transaction is resumable.
     // Otherwise omit each normalized no-op, including in mixed batches.
     const changed = (await listUnfinishedGithubImports(pmRoot)).length > 0 ? prepared
-      : prepared.filter(entry => !importEntryUnchanged(entry, typeNames, workspace.statuses));
+      : prepared.filter(entry => !isUnchanged(entry));
     const changedAdoptions = changed.filter(entry => entry.identity?.via === "citation").length;
+    const transaction = withPendingImportAnnotations(withImportReferences(changed, prepared, referencePlan), prepared, pendingAnnotations);
+    if (opts.dryRun || opts.linkDeps || pendingAnnotations.size) {
+      const { mutations } = buildGithubAtomicRows(repo, transaction, workspace, workspace.settings.id_prefix, sdkNormalizeItemId);
+      commandMoves = await preflightGithubImportFileMoves(workspace, mutations, moveSideData, sourceRoot);
+    }
+    const transactionOptions = { gate: opts.gate, requireFreshSource: opts.expectSource !== undefined, linkDeps: opts.linkDeps, dependencyIssues: filtered,
+      dependencySnapshotWarning: commandMoves?.dependencySnapshotWarning };
+    const hasPlannedMutations = transaction.length > 0 || opts.linkDeps || pendingAnnotations.size > 0;
+    if (requireStagedPolicy && validateWorkflowPolicy && hasPlannedMutations) {
+      const validate = async (root: string) => {
+        if (transaction.length) {
+          const missingHistory = opts.dryRun && transaction.find(entry => entry.match && !isImportSideWriteOnly(entry) &&
+            importSnapshotHeads.get(entry.match) === hashClosureHistoryHead());
+          if (missingHistory && !strictCreatePreflight) {
+            // The real SDK requires history for a restorable update. Keep the
+            // read-only projection available for legacy items without it.
+            stagedMutationWarning = `Item ${missingHistory.match!.id} has no restorable history.`;
+            return;
+          }
+          const result = await previewGithubTransaction(root, repo, transaction, transactionOptions, sourceRoot, dependencyReads, pendingAnnotations);
+          failClosedOnPlanDivergence(true, 0, 0, result.commentWriteFailures ?? 0);
+          stagedDepLink = result.depLink;
+          return;
+        }
+        for (const entry of prepared) if (pendingAnnotations.has(entry.issueNumber)) {
+          const receipt = await syncEntryComments(root, entry, entry.match!.id!, true);
+          failClosedOnPlanDivergence(true, 0, 0, receipt.failed);
+        }
+        await stageDependencyLinks(root);
+      };
+      if (opts.dryRun) await validate(pmRoot);
+      else await withIsolatedGithubTracker(pmRoot, validate);
+    }
+    reportVerifiedPlan(hasPlannedMutations && !validateWorkflowPolicy);
     if (opts.dryRun) {
       imported = changed.filter((entry) => !entry.match?.id).length;
       updated = changed.length - imported - changedAdoptions;
@@ -3982,7 +5307,7 @@ export async function runImport(
       if (opts.linkDeps) {
         console.error(
           `[dry-run] --link-deps: ${countDependencyRefCandidates(repo, filtered)} candidate reference(s) parsed; ` +
-            `resolution + edge writes run only on a real import.`,
+            `source tracker edges are written only on apply.`,
         );
       }
       return {
@@ -3994,6 +5319,9 @@ export async function runImport(
         atomic: true,
         ...(opts.linkDeps ? { wouldLinkDependencyCandidates: countDependencyRefCandidates(repo, filtered) } : {}),
         ...gatePlanFields,
+        ...(stagedMutationWarning ? { mutationValidation: "unavailable", mutationValidationWarning: stagedMutationWarning } : {}),
+        ...dependencyPreviewFields(stagedDepLink, dependencyWarning()),
+        ...localIssueReferenceReceipt(referencePlan),
         ...fetchFields,
       };
     }
@@ -4001,35 +5329,33 @@ export async function runImport(
     // Mixed create/update batches can select a fresh journal after the first
     // apply. Replaying an otherwise identical SDK UPDATE advances updated_at.
     // Never hide an interrupted journal behind the unchanged-state shortcut.
-    const unchanged = changed.length === 0;
-    const result = unchanged ? { transactionId: undefined, recovered: false, recoveredItems: undefined, imported: 0, updated: 0,
+    const unchanged = transaction.length === 0;
+    const result: Omit<GithubImportCommitResult, "transactionId"> & { transactionId?: string } = unchanged ? { transactionId: undefined, recovered: false, recoveredItems: undefined, imported: 0, updated: 0,
       itemIds: new Map(prepared.map(entry => [entry.issueNumber, entry.match!.id!])) }
-      : await (dependencies.commitAtomic ? dependencies.commitAtomic(pmRoot, repo, changed) : importGithubAtomic(pmRoot, repo, changed, { gate: opts.gate, linkDeps: opts.linkDeps, dependencyIssues: filtered }));
+      : await (dependencies.commitAtomic ? dependencies.commitAtomic(pmRoot, repo, transaction)
+        : runGithubAtomicImport(pmRoot, repo, transaction, { ...transactionOptions, requireGitGate: opts.gate }, pendingAnnotations));
     for (const entry of prepared) if (!changed.includes(entry)) result.itemIds.set(entry.issueNumber, entry.match!.id!);
     if (opts.gate) verifyImportedProvenance(await readImportItems(), prepared, repo);
     // Planned native comments are part of the verified plan: a contended lock,
     // a refused add, or a committed entry whose created id is missing from the
     // post-commit routing map all leave planned comments unwritten, so they are
     // counted and gated runs fail closed below instead of exiting clean.
-    let commentWriteFailures = "commentWriteFailures" in result ? result.commentWriteFailures ?? 0 : 0;
+    commentWriteFailures = "commentWriteFailures" in result ? result.commentWriteFailures ?? 0 : 0;
+    addedComments = "addedComments" in result ? result.addedComments ?? 0 : 0;
     const synchronized = new Set("annotationIssueNumbers" in result ? result.annotationIssueNumbers : []);
     for (const entry of prepared) {
-      if (!entry.syncAnnotations || synchronized.has(entry.issueNumber)) continue;
+      const comments = entry.syncAnnotations ? entry.comments : [];
+      if (!comments.length || synchronized.has(entry.issueNumber)) continue;
       const itemId = result.itemIds.get(entry.issueNumber);
       if (itemId) {
-        commentWriteFailures += (await syncGithubCommentsToAnnotations(
-          itemId,
-          entry.comments,
-          pmRoot,
-          entry.issueNumber,
-          githubImportTarget(repo, entry, itemId),
-        )).failed;
+        await mirrorAnnotations(entry, itemId);
       } else {
-        commentWriteFailures += entry.comments.length;
+        commentWriteFailures += comments.length;
       }
     }
     failClosedOnPlanDivergence(opts.gate, skipped, skipped, commentWriteFailures);
-    if (unchanged) console.error("Atomic import unchanged; no item transaction was needed.");
+    const referenceLinks = result.referenceLinks ?? [];
+    if (unchanged) console.error("No item transaction was needed for this atomic import.");
     else if (result.recovered) {
       console.error(
         `Atomic import recovered transaction ${result.transactionId} covering ${result.recoveredItems ?? prepared.length} item(s).`,
@@ -4040,7 +5366,7 @@ export async function runImport(
       );
     }
     const atomicDepLink = "depLink" in result && result.depLink ? result.depLink : opts.linkDeps
-      ? await linkImportedDependencies(repo, filtered, pmRoot, dependencies)
+      ? await linkImportedDependencies(repo, filtered, pmRoot, dependencies, commandMoves, { ...edgeRun, phase: "live" })
       : undefined;
     reportDepLink(atomicDepLink);
     // itemIds is an internal post-commit routing map for native comments. Maps
@@ -4050,7 +5376,8 @@ export async function runImport(
     const gateReceipt = opts.gate ? gateImportWrites(pmRoot) : undefined;
     return {
       transactionId: result.transactionId,
-      ...(unchanged ? { unchanged: true } : {}),
+      ...(unchanged && addedComments === 0 && commentWriteFailures === 0 && !atomicDepLink?.linked && !atomicDepLink?.policyRefusals ? { unchanged: true } : {}),
+      ...localIssueReferenceReceipt(referenceLinks),
       recovered: result.recovered,
       imported: result.imported,
       updated: result.updated - (result.recovered ? 0 : changedAdoptions),
@@ -4059,6 +5386,7 @@ export async function runImport(
       skipped,
       atomic: true,
       ...(commentWriteFailures ? { commentWriteFailures } : {}),
+      ...(addedComments > 0 ? { addedComments } : {}),
       ...depLinkResultFields(atomicDepLink),
       ...fetchFields,
       ...planFields,
@@ -4066,148 +5394,76 @@ export async function runImport(
     };
   }
 
-  for (const issue of filtered) {
-    // Every import reuses the pre-mutation identity plan, including ungated runs.
-    const prepared = gatePlanByNumber!.get(issue.number);
-    if (!prepared) {
-      continue;
-    }
-
-    const labels = issue.labels.map((l) => l.name).filter(Boolean);
-    const {
-      title,
-      status,
-      assignee,
-      milestone,
-      match,
-      description,
-      body,
-      comments,
-      syncAnnotations,
-    } = prepared;
-
-    /** Native SDK writes retain expected revisions and validate the live corpus inside their item lock. */
-    const ownedPmRun = async (id: string, action: "create" | "update" | "close", options: Record<string, unknown>) => {
-      const target = githubImportTarget(repo, prepared, id, action === "create");
-      const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
-      try {
-        const result = await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
-        return { ok: true, stdout: JSON.stringify(result), stderr: "" };
-      } catch (error: unknown) {
-        if (error && typeof error === "object" && "code" in error && ["github_import_owner_conflict", "github_identity_conflict"].includes(String(error.code))) throw error;
-        await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
-        return { ok: false, stdout: "", stderr: errorMessage(error) };
+  commandMoves = opts.gate ? await preflightGithubImportFileMoves(workspace, gatePlan!.flatMap(entry => {
+    const id = entry.match?.id;
+    if (!id || isUnchanged(entry)) return [];
+    return [{ op: "update" as const, id, options: entry.linkOnly || entry.preserveContent ? importTagOptions(entry) : plainGithubMirrorUpdate(entry) }];
+  }), moveSideData, sourceRoot) : undefined;
+  // Plain apply cannot roll back a partially applied item batch. Gated writes
+  // validate it even when the only restrictions come from mutation guards.
+  if ((requireStagedPolicy || (!opts.dryRun && validateWorkflowPolicy)) &&
+      (referencePlan.length || opts.linkDeps || pendingAnnotations.size || gatePlan!.some(entry => !isUnchanged(entry)))) {
+    const validate = async (root: string) => {
+      const stagedItemIds = new Map<number, string>();
+      for (const entry of gatePlan!) {
+        let id = entry.match?.id;
+        if (!isUnchanged(entry)) {
+          try {
+            id = await applyPlainImportEntry(root, repo, entry, workspace, true);
+          } catch (error) {
+            if (classifyImportError(error, ["github_import_step_failed"]) !== "recoverable-skip" || !(error instanceof PlainImportStepError)) throwImportError(error);
+            if (!opts.gate) continue;
+            throw new CommandError(`pm github gate: 1 planned write(s) failed during preflight. ${error.message}`);
+          }
+        }
+        stagedItemIds.set(entry.issueNumber, id!);
       }
+      // Policy-free apply attempts pending annotations once in the live phase.
+      if (!validateWorkflowPolicy && pendingAnnotations.size) {
+        stagedSideWritesDeferred = true;
+        return;
+      }
+      for (const [number, id] of stagedItemIds) if (pendingAnnotations.has(number)) {
+        const receipt = await syncEntryComments(root, gatePlanByNumber!.get(number)!, id, true);
+        failClosedOnPlanDivergence(opts.gate, 0, 0, receipt.failed);
+      }
+      await stageDependencyLinks(root);
+      await applyLocalIssueReferences(root, repo, mirrors, referencePlan);
     };
+    if (opts.dryRun) await validate(pmRoot);
+    else await withIsolatedGithubTracker(pmRoot, validate);
+  }
 
-    // Annotation sync still runs when only comments changed; native content
-    // mutations must never advance the SDK clock for an identical projection.
-    if (importEntryUnchanged(prepared, typeNames, workspace.statuses)) {
-      if (!opts.dryRun && syncAnnotations) {
-        commentWriteFailures += (await syncGithubCommentsToAnnotations(match!.id!, comments, pmRoot, issue.number, githubImportTarget(repo, prepared, match!.id!))).failed;
-      }
-      continue;
-    }
-
+  reportVerifiedPlan();
+  const finalizedItemIds = new Map<number, string>();
+  for (const issue of filtered) {
+    const entry = gatePlanByNumber!.get(issue.number);
+    if (!entry) continue;
+    const changed = !isUnchanged(entry);
     if (opts.dryRun) {
-      const action = prepared.identity?.via === "citation" ? "adopt" : match?.id ? "update" : "import";
-      const metadata = !opts.gate && labels.length > 0 ? `${status}, ${labels.join(",")}` : status;
-      console.error(`  [dry-run] #${issue.number} ${action}: ${opts.gate ? "(gated title)" : title} (${metadata})`);
-      if (prepared.identity?.via === "citation") adopted++;
-      else if (match?.id) updated++;
-      else imported++;
-      continue;
-    }
-
-    if (prepared.linkOnly || prepared.preserveContent) {
-      const ownerId = match!.id!;
-      const nativeTags = importTagArguments(prepared);
-      const linked = nativeTags.length
-        ? await ownedPmRun(ownerId, "update", importTagOptions(prepared)) : { ok: true };
-      if (!linked.ok) throw new CommandError(`Could not link GitHub issue #${issue.number} to its existing owner.`);
-      if (syncAnnotations) {
-        commentWriteFailures += (await syncGithubCommentsToAnnotations(ownerId, comments, pmRoot, issue.number, githubImportTarget(repo, prepared, ownerId))).failed;
-      }
-      await persistImportFidelity(pmRoot, ownerId, prepared.fidelity!, Boolean(prepared.linkOnly), false, undefined, prepared.preserveContent, githubImportTarget(repo, prepared, ownerId));
-      if (prepared.identity?.via === "citation") adopted++;
-      else updated++;
-      continue;
-    }
-    if (match?.id) {
-      // Idempotent update — never duplicate. Status transitions go through the
-      // proper command (close requires a reason; reopen via update --status).
-      const upd = await ownedPmRun(match.id, "update", {
-        title, description, body, ...importTagOptions(prepared), message: `Re-imported from GitHub #${issue.number}`,
-        ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}),
-      });
-      if (!upd.ok) {
-        console.error(`#${issue.number}: update failed — ${upd.stderr}`);
-        skipped++;
-        continue;
-      }
-      // Reconcile status separately.
-      if (canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("canceled", workspace.statuses) && canonicalGithubStatus(match.status, workspace.statuses) !== canonicalGithubStatus("canceled", workspace.statuses)) {
-        const cancel = await ownedPmRun(match.id, "update", { status: "canceled", closeReason: prepared.fidelity!.github_close_reason });
-        if (!cancel.ok) throw new CommandError(`Could not cancel GitHub issue #${issue.number}.`);
-      }
-      if (canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("closed", workspace.statuses) && canonicalGithubStatus(match.status, workspace.statuses) !== canonicalGithubStatus("closed", workspace.statuses)) {
-        // Close through `pm close` so the reason is real provenance; pass the
-        // source completion time as --completed-at when GitHub recorded one.
-        const close = await ownedPmRun(match.id, "close", { reason: prepared.fidelity!.github_close_reason, ...(githubStatusIsTerminal(match.status, workspace.statuses) ? { force: true } : {}) });
-        if (!close.ok) {
-          console.error(`#${issue.number}: close reconciliation failed — ${close.stderr}`);
-          skipped++;
-          continue;
-        }
-      } else if (canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("open", workspace.statuses) && githubStatusIsTerminal(match.status, workspace.statuses)) {
-        const reopen = await ownedPmRun(match.id, "update", { status: "open", message: `GitHub issue #${issue.number} reopened` });
-        if (!reopen.ok) {
-          console.error(`#${issue.number}: reopen reconciliation failed — ${reopen.stderr}`);
+      if (!changed) continue;
+      const labels = issue.labels.map(label => label.name).filter(Boolean);
+      const action = entry.identity?.via === "citation" ? "adopt" : entry.match?.id ? "update" : "import";
+      const metadata = !opts.gate && labels.length ? `${entry.status}, ${labels.join(",")}` : entry.status;
+      console.error(`  [dry-run] #${issue.number} ${action}: ${opts.gate ? "(gated title)" : entry.title} (${metadata})`);
+    } else {
+      let id = entry.match?.id;
+      if (changed) {
+        try {
+          id = await applyPlainImportEntry(pmRoot, repo, entry, workspace, false, commandMoves);
+        } catch (error) {
+          if (classifyImportError(error, ["github_import_step_failed"]) !== "recoverable-skip" || !(error instanceof PlainImportStepError)) throwImportError(error);
+          console.error(error.message);
           skipped++;
           continue;
         }
       }
-      if (syncAnnotations) {
-        commentWriteFailures += (await syncGithubCommentsToAnnotations(match.id, comments, pmRoot, issue.number, githubImportTarget(repo, prepared, match.id))).failed;
-      }
-      await persistImportFidelity(pmRoot, match.id, prepared.fidelity!, false, false, assignee);
-      if (prepared.identity?.via === "citation") adopted++;
-      else updated++;
-      continue;
+      finalizedItemIds.set(entry.issueNumber, id!);
+      if (!changed) continue;
     }
-
-    // A closed upstream issue cannot be born closed: governance
-    // `require_close_reason` rejects `pm create --status closed`. Create the
-    // item open, then close it through `pm close` with the source's real
-    // completion timestamp (`closed_at`) as --completed-at provenance.
-    const createStatus = canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("closed", workspace.statuses) ? "open" : status;
-    const mustClose = canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("closed", workspace.statuses);
-    const destination = deriveAtomicItemId(repo, issue.number, workspace.settings.id_prefix, sdkNormalizeItemId);
-    const created = await ownedPmRun(destination, "create", {
-      title, type: opts.itemType, author: "pm-github", status: createStatus, description, body, ...importTagOptions(prepared),
-      ...githubImportCreateOptions(workspace.settings.governance.create_mode_default, prepared, `Imported from GitHub #${issue.number}`),
-      ...(canonicalGithubStatus(status, workspace.statuses) === canonicalGithubStatus("canceled", workspace.statuses) ? { closeReason: prepared.fidelity!.github_close_reason } : {}),
-      ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}),
-    });
-    if (!created.ok) {
-      console.error(`#${issue.number}: create failed — ${created.stderr}`);
-      skipped++;
-      continue;
-    }
-    const createdId = destination;
-    if (mustClose) {
-      const close = await ownedPmRun(createdId, "close", { reason: prepared.fidelity!.github_close_reason });
-      if (!close.ok) {
-        console.error(`#${issue.number}: close after import failed — ${close.stderr}`);
-        skipped++;
-        continue;
-      }
-    }
-    if (syncAnnotations) {
-      commentWriteFailures += (await syncGithubCommentsToAnnotations(createdId, comments, pmRoot, issue.number, githubImportTarget(repo, prepared, createdId))).failed;
-    }
-    await persistImportFidelity(pmRoot, createdId, prepared.fidelity!, false, false, assignee);
-    imported++;
+    if (entry.identity?.via === "citation") adopted++;
+    else if (entry.match?.id) updated++;
+    else imported++;
   }
 
   if (opts.dryRun) {
@@ -4215,7 +5471,7 @@ export async function runImport(
     if (opts.linkDeps) {
       console.error(
         `[dry-run] --link-deps: ${countDependencyRefCandidates(repo, filtered)} candidate reference(s) parsed; ` +
-          `resolution + edge writes run only on a real import.`,
+          `source tracker edges are written only on apply.`,
       );
     }
     return {
@@ -4226,10 +5482,15 @@ export async function runImport(
       wouldSkip: skipped,
       ...(opts.linkDeps ? { wouldLinkDependencyCandidates: countDependencyRefCandidates(repo, filtered) } : {}),
       ...gatePlanFields,
+      ...dependencyPreviewFields(stagedDepLink, dependencyWarning()),
+      ...localIssueReferenceReceipt(referencePlan),
       ...fetchFields,
     };
   }
 
+  for (const [number, id] of finalizedItemIds) {
+    await mirrorAnnotations(gatePlanByNumber!.get(number)!, id);
+  }
   console.error(`Imported ${imported} new, updated ${updated} existing, adopted ${adopted}, skipped ${skipped}.`);
   if (imported === 0 && updated === 0 && adopted === 0 && skipped > 0) {
     throw new CommandError(`Imported 0 issue(s); ${skipped} failed.`);
@@ -4246,14 +5507,24 @@ export async function runImport(
     commentWriteFailures,
   );
   const depLink = opts.linkDeps
-    ? await linkImportedDependencies(repo, filtered, pmRoot, dependencies)
+    ? await linkImportedDependencies(repo, filtered, pmRoot, dependencies, commandMoves, { ...edgeRun, phase: "live" })
     : undefined;
   reportDepLink(depLink);
+  const referenceLinks = await applyGithubImportReferences(pmRoot, repo, mirrors, referencePlan);
   // Gated pipeline, phase 2 — the writes are on disk but nothing is committed or
   // pushed; scan the proposed tracker change now and fail closed.
   if (opts.gate) verifyImportedProvenance(await readImportItems(), gatePlan!, repo);
   const gateReceipt = opts.gate ? gateImportWrites(pmRoot) : undefined;
-  return { imported, updated, adopted, skipped, ...(commentWriteFailures ? { commentWriteFailures } : {}), ...fetchFields, ...depLinkResultFields(depLink), ...planFields, ...(gateReceipt ? { gate: gateReceipt } : {}) };
+  return { imported, updated, adopted, skipped, ...(commentWriteFailures ? { commentWriteFailures } : {}),
+    ...(addedComments > 0 ? { addedComments } : {}), ...fetchFields, ...depLinkResultFields(depLink), ...localIssueReferenceReceipt(referenceLinks), ...planFields, ...(gateReceipt ? { gate: gateReceipt } : {}) };
+}
+
+/** Report snapshot availability, staged edge failures, and unresolved references in a preview. */
+function dependencyPreviewFields(result: DepLinkResult | undefined, warning: string | undefined): Record<string, unknown> {
+  if (warning !== undefined) return { dependencyValidation: "unavailable", dependencyLinkFailures: [warning] };
+  if (!result) return {};
+  return { unresolvedDependencyRefs: result.unresolved,
+    ...(result.failures.length > 0 ? { dependencyValidation: "incomplete", dependencyLinkFailures: result.failures } : {}) };
 }
 
 /**
@@ -4269,7 +5540,10 @@ function reportDepLink(result: DepLinkResult | undefined): void {
   if (result.unresolved > 0) parts.push(`${result.unresolved} unresolved ref(s)`);
   console.error(`--link-deps: ${parts.join(", ")}.`);
   for (const warning of result.orderingCycleWarnings) console.error(`  ⚠ ${warning}`);
-  for (const failure of result.failures) console.error(`  ✗ link failed: ${failure}`);
+  for (const failure of result.failures) {
+    const prefix = failure === result.snapshotWarning ? "⚠" : "✗ link failed:";
+    console.error(`  ${prefix} ${failure}`);
+  }
 }
 
 /**
@@ -4287,6 +5561,8 @@ function depLinkResultFields(
     unresolvedDependencyRefs: result.unresolved,
     orderingCycleWarnings: result.orderingCycleWarnings,
     ...(result.failures.length > 0 ? { dependencyLinkFailures: result.failures } : {}),
+    ...(result.snapshotWarning !== undefined ? { dependencyValidation: "unavailable" } : {}),
+    ...(result.policyRefusals ? { dependencyPolicyRefusals: result.policyRefusals } : {}),
   };
 }
 
@@ -4363,7 +5639,7 @@ function requireRequestedItems<TItem extends PmItem>(items: TItem[], requested: 
 }
 
 /** Legacy option retained for compatibility; tags always remain references. */
-export interface UpstreamIdentityOptions { allowReferenceTags?: boolean; corpus?: readonly PmItem[] }
+export interface UpstreamIdentityOptions { allowReferenceTags?: boolean; corpus?: readonly PmItem[]; pmRoot?: string }
 
 /** Resolve one upstream target per item and reject competing owners before any remote write. */
 function upstreamTargets(items: readonly PmItem[], repo: string, ownership: GithubOwnershipIndex): Map<string, number> {
@@ -4377,20 +5653,53 @@ function upstreamTargets(items: readonly PmItem[], repo: string, ownership: Gith
   return targets;
 }
 
+/** Add confirmed bindings from live peers without granting a binding-only item native Status authority. */
+function statusSyncOwnership(corpus: readonly PmItem[], repo: string, pmRoot?: string): GithubOwnershipIndex {
+  const ids = new Set(corpus.map(item => item.id));
+  const recorded = pmRoot ? readExportBindings(pmRoot, repo).filter(binding => ids.has(binding.id)) : [];
+  return buildGithubOwnershipIndex([...corpus, ...recorded.map(binding => ({
+    id: binding.id, github_repo: binding.repo, github_number: binding.number,
+  }))], [repo]);
+}
+
 /** Re-resolve current ownership immediately before sending an upstream write. */
-export function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): void {
-  const corpus = readPmItems(pmRoot);
+export async function assertCurrentUpstreamTarget(pmRoot: string, repo: string, entry: { id?: string; number?: number }, options: UpstreamIdentityOptions): Promise<PmItem> {
+  const corpus = await readGithubItems(pmRoot);
   const item = corpus.find(item => item.id === entry.id);
   if (!item) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", `${repo.toLowerCase()}#${entry.number ?? "new"}`, ["missing tracker item"]);
-  const ownership = buildGithubOwnershipIndex(corpus, [repo]);
+  const ownership = statusSyncOwnership(corpus, repo, sdkResolvePmRoot(process.cwd(), pmRoot));
   const keys = githubOwnedIdentityKeys(item, ownership);
   const current = keys.filter(key => key.startsWith(`${repo.toLowerCase()}#`)).map(key => Number(key.split("#")[1]))[0];
   if (current !== entry.number) throw new GithubImportOwnershipError(item.id!, `${repo.toLowerCase()}#${entry.number ?? "new"}`, githubOwnershipClaims(item).claims);
+  return item;
+}
+
+/** Reject a changed selected item under its lease without parsing the peer corpus a second time. */
+async function assertNativeStatusSyncTarget(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  repo: string, entry: SyncPlanEntry,
+): Promise<void> {
+  const { pmRoot, settings, types } = workspace;
+  const located = await locateItem(pmRoot, entry.id, settings.id_prefix, settings.item_format, types.type_to_folder);
+  if (!located) throw new GithubImportOwnershipError(entry.id, `${repo.toLowerCase()}#${entry.number}`, ["missing tracker item"]);
+  const { document } = await readLocatedItem(located, { schema: settings.schema });
+  assertGithubImportOwner({ ...document.metadata, body: document.body }, { id: entry.id, repo, number: entry.number });
+}
+
+/** Fence REST writes with the item-ID lease shared by ordinary pm mutations. */
+async function withNativeRestIssueTarget<T>(root: string, repo: string, entry: { id?: string; number?: number }, run: () => Promise<T>): Promise<T> {
+  const id = entry.id;
+  if (!id || id.includes("/") || id.includes("\\") || id.includes("\0")) {
+    throw new GithubImportOwnershipError(id ?? "<unknown>", repo, ["missing tracker item"]);
+  }
+  const { locks, governance } = await sdkReadSettings(root);
+  const lease = await acquireLockLease(root, id, locks.ttl_seconds, "pm-github:rest-issue", false, governance.force_required_for_stale_lock, locks.wait_ms);
+  try { return await lease.fence(run); }
+  finally { await lease.release(); }
 }
 
 // Build the pm → GitHub state plan from the same explicit ownership resolver used by export.
 export function planSync(items: PmItem[], repo: string, statuses?: GithubStatusRegistry, options: UpstreamIdentityOptions = {}): SyncPlanEntry[] {
-  const ownership = buildGithubOwnershipIndex(options.corpus ?? items, repo ? [repo] : []);
+  const ownership = statusSyncOwnership(options.corpus ?? items, repo, options.pmRoot);
   for (const item of items) githubOwnedIdentityKeys(item, ownership);
   warnGithubOwnershipScope(ownership, items);
   const targets = upstreamTargets(items, repo, ownership);
@@ -4434,17 +5743,17 @@ async function runSync(ctx: CommandHandlerContext) {
     );
   }
 
-  const corpus = readPmItems(ctx.pm_root);
+  const corpus = await readGithubItems(ctx.pm_root);
   const conflictFields: { identity_conflicts?: LegacyGithubIdentityConflict[] } = {};
   const selected = requireRequestedItems(corpus, scopedIds);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const plan = planSync(selected, repo, workspace.statuses, { corpus, allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
+  const plan = planSync(selected, repo, workspace.statuses, { corpus, pmRoot: workspace.pmRoot, allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
 
   if (plan.length === 0) {
     const scopeNote = scopedIds.length > 0 ? ` from --ids (${scopedIds.join(", ")})` : "";
     console.error(
-      `No pm items${scopeNote} linked to ${repo} ` +
-        `(set github_url explicitly; reference tags never establish links).`,
+      `No pm items${scopeNote} linked to ${repo}. Set github_url explicitly or use pm github import ${repo} --gate --adopt-cited for eligible items. ` +
+        `Reference tags grant no GitHub write authority.`,
     );
     return {
       ...conflictFields,
@@ -4458,42 +5767,47 @@ async function runSync(ctx: CommandHandlerContext) {
   let synced = 0;
   let skipped = 0;
   for (const entry of plan) {
-    // Fetch current state so we only PATCH on a genuine divergence.
-    let current: GhIssue;
-    try {
-      const { body } = await fetchJSON(
-        `${githubApiBase()}/repos/${repo}/issues/${entry.number}`,
-        token,
-      );
-      current = JSON.parse(body) as GhIssue;
-    } catch (err: unknown) {
-      const msg = errorMessage(err);
-      console.error(`#${entry.number}: could not read upstream state — ${msg}`);
-      skipped++;
-      continue;
-    }
-    if (current.state === entry.to) {
-      skipped++;
-      continue;
-    }
+    /** Preserve the per-item read failure receipt for either status lookup. */
+    const readState = async (): Promise<GhIssue | undefined> => {
+      try {
+        const { body } = await fetchJSON(`${githubApiBase()}/repos/${repo}/issues/${entry.number}`, token);
+        return JSON.parse(body) as GhIssue;
+      } catch (err: unknown) {
+        console.error(`#${entry.number}: could not read upstream state — ${errorMessage(err)}`);
+        skipped++;
+        return undefined;
+      }
+    };
+    // Probe before taking a lease so missing issues never block native mutations.
+    const preview = await readState();
+    if (!preview) continue;
     if (dryRun) {
-      console.error(`  [dry-run] #${entry.number} "${entry.title}": ${current.state} → ${entry.to}`);
+      if (preview.state === entry.to) { skipped++; continue; }
+      console.error(`  [dry-run] #${entry.number} "${entry.title}": ${preview.state} → ${entry.to}`);
       synced++;
       continue;
     }
-    assertCurrentUpstreamTarget(ctx.pm_root, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
     try {
-      await request(
-        "PATCH",
-        `${githubApiBase()}/repos/${repo}/issues/${entry.number}`,
-        token,
-        JSON.stringify({ state: entry.to }),
-      );
-      console.error(`#${entry.number} "${entry.title}": ${current.state} → ${entry.to}`);
-      synced++;
+      await withGithubOwnershipLock(workspace.pmRoot, () => withNativeRestIssueTarget(workspace.pmRoot, repo, entry, async () => {
+        const ownerOptions = { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") };
+        await assertNativeStatusSyncTarget(workspace, repo, entry);
+        const current = await readState();
+        if (!current) return;
+        const item = await assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, ownerOptions);
+        const desired = pmStatusToGithubState(item.status, workspace.statuses);
+        if (current.state === desired) { skipped++; return; }
+        try {
+          await request("PATCH", `${githubApiBase()}/repos/${repo}/issues/${entry.number}`, token, JSON.stringify({ state: desired }));
+          console.error(`#${entry.number} "${entry.title}": ${current.state} → ${desired}`);
+          synced++;
+        } catch (err: unknown) {
+          console.error(`#${entry.number}: PATCH failed — ${errorMessage(err)}`);
+          skipped++;
+        }
+      }));
     } catch (err: unknown) {
-      const msg = errorMessage(err);
-      console.error(`#${entry.number}: PATCH failed — ${msg}`);
+      if (!isPmCliExpectedError(err) || err.code !== "lock_conflict") throw err;
+      console.error(`#${entry.number}: skipped — item lease is held by another writer.`);
       skipped++;
     }
   }
@@ -4543,11 +5857,12 @@ function itemToGithubPayload(item: PmItem, labelMap?: Map<string, string>, statu
   };
 }
 
-// One planned export action: create a new GitHub issue, or update an existing
-// one already linked to this pm item via its `gh:repo#N` provenance tag.
+// A native export creates, updates a known issue, or holds an unresolved delivery.
 export interface ExportPlanEntry {
   id?: string;
-  action: "create" | "update";
+  /** Preserve the native target across JSON serialization without exposing a tracker path. */
+  target_repo?: string | null;
+  action: "create" | "update" | "reconcile";
   number?: number;
   payload: GithubExportPayload;
 }
@@ -4559,25 +5874,46 @@ export function buildExportPlan(
   repo: string | undefined,
   labelMap?: Map<string, string>,
   statuses?: GithubStatusRegistry,
-  options: UpstreamIdentityOptions = {},
+  options: UpstreamIdentityOptions & { pmRoot?: string } = {},
 ): ExportPlanEntry[] {
   const repoLc = repo?.toLowerCase();
-  const ownership = buildGithubOwnershipIndex(options.corpus ?? items, repo ? [repo] : []);
+  const corpus = options.corpus ?? items;
+  const bindings = new Map<string, number | null>();
+  const recordedOwners: PmItem[] = [];
+  if (repoLc && options.pmRoot) {
+    const root = sdkResolvePmRoot(process.cwd(), options.pmRoot);
+    for (const item of corpus) {
+      if (!item.id) continue;
+      const binding = readExportBinding(root, repoLc, item.id);
+      if (!binding) continue;
+      bindings.set(item.id, binding.number);
+      if (binding.number !== null) recordedOwners.push({ id: item.id, github_repo: repoLc, github_number: binding.number });
+    }
+  }
+  const ownership = buildGithubOwnershipIndex([...corpus, ...recordedOwners], repo ? [repo] : []);
   for (const item of items) githubOwnedIdentityKeys(item, ownership);
   warnGithubOwnershipScope(ownership, items);
   const targets = repoLc ? upstreamTargets(items, repoLc, ownership) : new Map<string, number>();
   const plan: ExportPlanEntry[] = [];
   for (const item of items) {
     const payload = itemToGithubPayload(item, labelMap, statuses);
-    const number = item.id ? targets.get(item.id) : undefined;
+    const native = item.id ? targets.get(item.id) : undefined;
+    const binding = item.id ? bindings.get(item.id) : undefined;
+    if (typeof binding === "number") {
+      const target = { id: item.id!, repo: repoLc!, number: binding };
+      assertGithubOwnershipConsistency({ id: item.id }, target, ownership);
+      if (native !== undefined && native !== binding) throw new GithubImportOwnershipError(target.id, `${repoLc}#${binding}`, [`${repoLc}#${native}`]);
+    }
+    const number = native ?? binding ?? undefined;
     plan.push({
       id: item.id,
-      action: number === undefined ? "create" : "update",
+      ...(item.id ? { target_repo: repoLc ?? null } : {}),
+      action: number !== undefined ? "update" : binding === null ? "reconcile" : "create",
       ...(number === undefined ? {} : { number }),
       payload,
     });
   }
-  exportOwnershipContexts.set(plan, { items, options });
+  exportOwnershipContexts.set(plan, { items, options, repo: repoLc });
   return plan;
 }
 
@@ -4594,7 +5930,7 @@ export function exportWillApply(options: Record<string, unknown>): boolean {
 // A single per-item write failure encountered while applying an export plan.
 export interface ExportApplyFailure {
   id?: string;
-  action: "create" | "update";
+  action: ExportPlanEntry["action"];
   number?: number;
   title: string;
   error: string;
@@ -4606,6 +5942,7 @@ export interface ExportApplyResult {
   updated: number;
   failed: number;
   failures: ExportApplyFailure[];
+  creates?: CreateReceipt[];
 }
 
 // The minimal signature the apply loop needs from `request`. Kept injectable so
@@ -4618,16 +5955,78 @@ export type ExportRequestFn = (
 ) => Promise<unknown>;
 
 /** Source snapshots for package-built plans; raw transport plans contain only explicit caller-supplied targets. */
-const exportOwnershipContexts = new WeakMap<ExportPlanEntry[], { items: readonly PmItem[]; options: UpstreamIdentityOptions }>();
+const exportOwnershipContexts = new WeakMap<ExportPlanEntry[], { items: readonly PmItem[]; options: UpstreamIdentityOptions & { pmRoot?: string }; repo?: string }>();
+
+/** Send exactly the issue operation selected by the caller or the live plan. */
+function writeExportEntry(entry: ExportPlanEntry, url: string, token: string | undefined, requestFn: ExportRequestFn): Promise<unknown> {
+  const { title, body, labels, state } = entry.payload;
+  const payload = { title, body, labels: uniqueGithubLabelNames(labels) };
+  if (entry.action === "update") {
+    if (entry.number === undefined) throw new Error("update entry is missing its GitHub issue number");
+    return requestFn("PATCH", `${url}/${entry.number}`, token, JSON.stringify({ ...payload, state }));
+  }
+  if (entry.action !== "create") throw new Error("Only a create plan can send an issue POST. Reconciliation requires the original tracker.");
+  return requestFn("POST", url, token, JSON.stringify(payload));
+}
+
+/** Hold the tracker ownership lease and the native item fence through REST dispatch and binding publication. */
+async function applyTrackedExportEntry(root: string, repo: string, entry: ExportPlanEntry, send: () => Promise<unknown>): Promise<CreateReceipt | undefined> {
+  const dispatch = async (): Promise<CreateReceipt | undefined> => {
+    const corpus = await readGithubItems(root);
+    const item = corpus.find(candidate => candidate.id === entry.id);
+    // The native fence above already refused a missing or malformed entry id.
+    if (!item?.id) throw new GithubImportOwnershipError(entry.id!, repo, ["missing tracker item"]);
+    const live = buildExportPlan([item], repo, undefined, undefined, { corpus, pmRoot: root })[0]!;
+    if (live.number !== entry.number) {
+      if (entry.action !== "update" && live.number !== undefined && readExportBinding(root, repo, item.id)?.number === live.number) {
+        return confirmedExport(item.id, repo, live.number, "already_bound");
+      }
+      throw new GithubImportOwnershipError(item.id, `${repo}#${entry.number ?? "new"}`, [`${repo}#${live.number ?? "new"}`]);
+    }
+    if (entry.action === "reconcile" || live.action === "reconcile") return { id: item.id, outcome: "ambiguous" };
+    if (entry.action !== live.action) throw new GithubImportOwnershipError(item.id, repo, ["export action changed"]);
+    if (entry.action === "create") return createExportIssue(root, repo, item.id, send);
+    await send();
+    return undefined;
+  };
+  let completed: { receipt: CreateReceipt | undefined } | undefined;
+  try {
+    await withGithubOwnershipLock(root, () => withNativeRestIssueTarget(root, repo, entry, async () => {
+      completed = { receipt: await dispatch() };
+    }));
+  } catch (error) {
+    if (!completed) throw error;
+    const cleanupError = `REST issue write completed but lease cleanup failed — ${errorMessage(error)}`;
+    console.error(cleanupError);
+    if (completed.receipt) return { ...completed.receipt, cleanupError };
+  }
+  return completed!.receipt;
+}
+
+/** Keep completed creates on every terminal batch error, while preserving typed refusal metadata. */
+function abortExport(error: unknown, repo: string, creates: CreateReceipt[]): never {
+  if (creates.length === 0) throw error;
+  const expected = isPmCliExpectedError(error) ? error : undefined;
+  const prior = expected && "details" in expected.context ? expected.context.details : undefined;
+  const details = { repo, creates, ...(prior === undefined ? {} : { original_details: prior }) };
+  if (error instanceof GithubImportOwnershipError) {
+    Object.assign(error.context, { details });
+    throw error;
+  }
+  const context = { code: "github_export_interrupted", ...expected?.context, details };
+  throw createPmCliExpectedError(`GitHub export interrupted. ${errorMessage(error)}`, {
+    exitCode: expected?.exitCode ?? EXIT_CODE.GENERIC_FAILURE, context, cause: error,
+  });
+}
 
 /**
  * Apply an already-built export plan to GitHub, one issue at a time.
  *
  * Each create/update is isolated: a single failed write (e.g. a 422 for a label
  * that does not exist on the repo) is recorded and the loop CONTINUES with the
- * remaining items — it never abandons the rest of the batch. Pure aside from the
- * injected `requestFn`, so the per-item isolation is directly unit-testable
- * without real network I/O.
+ * remaining items. Identified planner entries use the supplied tracker or the
+ * active workspace even after serialization. Detached raw transport entries
+ * can opt into the same checks by supplying pmRoot.
  */
 export async function applyExportPlan(
   plan: ExportPlanEntry[],
@@ -4635,86 +6034,91 @@ export async function applyExportPlan(
   token: string | undefined,
   requestFn: ExportRequestFn,
   beforeWrite?: (entry: ExportPlanEntry) => void | Promise<void>,
+  pmRoot?: string,
 ): Promise<ExportApplyResult> {
   let created = 0;
   let updated = 0;
   const failures: ExportApplyFailure[] = [];
-  for (const entry of plan) {
-    const context = exportOwnershipContexts.get(plan);
-    if (context) {
-      const corpus = context.options.corpus ?? context.items;
-      const item = context.items.find(item => item.id === entry.id);
-      const ownership = buildGithubOwnershipIndex(corpus, [repo]);
-      const keys = item ? githubOwnedIdentityKeys(item, ownership) : [];
-      const number = keys.filter(key => key.startsWith(`${repo.toLowerCase()}#`)).map(key => Number(key.split("#")[1]))[0];
-      if (number !== entry.number) throw new GithubImportOwnershipError(entry.id ?? "<unknown>", `${repo.toLowerCase()}#${entry.number ?? "new"}`, item ? githubOwnershipClaims(item).claims : ["missing tracker item"]);
-    }
-    await beforeWrite?.(entry);
-    const p = entry.payload;
-    try {
-      // An "update" entry must carry the issue number; without it we must NOT
-      // silently fall through to a POST (that would create a duplicate issue).
-      // Record it as a per-item failure and continue.
-      if (entry.action === "update" && entry.number === undefined) {
-        throw new Error("update entry is missing its GitHub issue number");
-      }
-      if (entry.action === "update" && entry.number !== undefined) {
-        await requestFn(
-          "PATCH",
-          `${githubApiBase()}/repos/${repo}/issues/${entry.number}`,
-          token,
-          JSON.stringify({ title: p.title, body: p.body, labels: uniqueGithubLabelNames(p.labels), state: p.state }),
-        );
-        updated++;
-      } else {
-        await requestFn(
-          "POST",
-          `${githubApiBase()}/repos/${repo}/issues`,
-          token,
-          JSON.stringify({ title: p.title, body: p.body, labels: uniqueGithubLabelNames(p.labels) }),
-        );
-        created++;
-      }
-    } catch (err: unknown) {
-      // Isolate the failure: record it and keep going so one bad item never
-      // abandons the items that follow it (and that may already be writable).
-      const msg = errorMessage(err);
-      const label = entry.action === "update" && entry.number !== undefined
-        ? `#${entry.number}`
-        : entry.id ?? `"${p.title}"`;
-      console.error(`${label}: ${entry.action} failed — ${msg}`);
-      failures.push({
-        id: entry.id,
-        action: entry.action,
-        ...(entry.number === undefined ? {} : { number: entry.number }),
-        title: p.title,
-        error: msg,
-      });
-    }
+  const creates: CreateReceipt[] = [];
+  const context = exportOwnershipContexts.get(plan);
+  if (!validExportRepository(repo) || context?.repo && context.repo !== repo.toLowerCase()) {
+    throw new CommandError("Export requires the planned owner/repo target.", EXIT_CODE.USAGE);
   }
-  return { created, updated, failed: failures.length, failures };
+  if (plan.some(entry => entry.target_repo && entry.target_repo !== repo.toLowerCase())) {
+    throw new CommandError("Export entry belongs to a different repository.", EXIT_CODE.USAGE);
+  }
+  try {
+    for (const draft of plan) {
+      let root = context?.options.pmRoot ?? pmRoot;
+      if (context && !root) {
+        const corpus = context.options.corpus ?? context.items;
+        const item = context.items.find(item => item.id === draft.id);
+        const ownership = buildGithubOwnershipIndex(corpus, [repo]);
+        const keys = item ? githubOwnedIdentityKeys(item, ownership) : [];
+        const number = keys.filter(key => key.startsWith(`${repo.toLowerCase()}#`)).map(key => Number(key.split("#")[1]))[0];
+        if (number !== draft.number) throw new GithubImportOwnershipError(draft.id ?? "<unknown>", `${repo.toLowerCase()}#${draft.number ?? "new"}`, item ? githubOwnershipClaims(item).claims : ["missing tracker item"]);
+      }
+      if (!root && Object.hasOwn(draft, "target_repo") && draft.id) root = sdkResolvePmRoot(process.cwd(), process.env.PM_PATH);
+      await beforeWrite?.(draft);
+      // Validate and dispatch the same operation across the reservation wait.
+      const entry = { ...draft };
+      const p = entry.payload;
+      try {
+        const url = `${githubApiBase()}/repos/${repo}/issues`;
+        const send = () => writeExportEntry(entry, url, token, requestFn);
+        if (root) {
+          const receipt = await applyTrackedExportEntry(sdkResolvePmRoot(process.cwd(), root), repo, entry, send);
+          if (receipt) {
+            creates.push(receipt);
+            if (receipt.outcome === "ambiguous") throw new Error("Issue creation is ambiguous. Verify delivery on GitHub before reconciling the export binding.");
+            if (receipt.outcome === "already_bound") continue;
+            created++;
+            if (receipt.outcome === "binding_failed") throw new Error(`Created ${receipt.url}, but saving the export binding failed. Reconcile this confirmed issue before retrying.`);
+          } else updated++;
+        } else {
+          await send();
+          if (entry.action === "update") updated++;
+          else created++;
+        }
+      } catch (err: unknown) {
+        if (err instanceof GithubImportOwnershipError) throw err;
+        // Isolate the failure: record it and keep going so one bad item never
+        // abandons the items that follow it (and that may already be writable).
+        const msg = errorMessage(err);
+        const label = entry.action === "update" && entry.number !== undefined
+          ? `#${entry.number}`
+          : entry.id ?? `"${p.title}"`;
+        console.error(`${label}: ${entry.action} failed — ${msg}`);
+        failures.push({
+          id: entry.id,
+          action: entry.action,
+          ...(entry.number === undefined ? {} : { number: entry.number }),
+          title: p.title,
+          error: msg,
+        });
+      }
+    }
+  } catch (error) { abortExport(error, repo, creates); }
+  return { created, updated, failed: failures.length, failures, creates };
 }
 
 // Decide the EXIT STATUS of a completed `export --apply` batch.
 //
 // The per-item-continue design above is intentional: one bad item never aborts
 // the batch. But the batch as a WHOLE still has to report honest success or
-// failure to the shell. A non-empty plan that wrote NOTHING (zero creates, zero
-// updates) yet recorded at least one failure is a total failure — exiting 0 in
-// that case would let a CI/script step believe the export succeeded when in
-// fact nothing reached GitHub. Returns a CommandError to throw in that case, or
+// failure to the shell. A non-empty plan with failed operations and no
+// confirmed writes must exit nonzero. Returns a CommandError in that case, or
 // undefined when the batch should succeed (exit 0):
 //   - empty plan (nothing to do)                       → success
 //   - any creates/updates landed (partial or full)     → success (per-item
 //     failures are already reported; the batch still wrote real changes)
-//   - non-empty plan, nothing written, >=1 failure     → GENERIC_FAILURE
+//   - non-empty plan, no confirmed write, >=1 failure  → GENERIC_FAILURE
 /**
  * Decide the exit status of a completed `export --apply` batch.
  *
  * Per-item continuation is intentional (one bad item never aborts the batch),
- * but the batch as a whole must still report honestly: a non-empty plan that
- * wrote NOTHING while recording at least one failure is a total failure, so it
- * returns a {@link CommandError} to throw; otherwise `undefined` (exit 0).
+ * but the batch still fails if it records errors and confirms no writes.
+ * Returns a {@link CommandError} in that case, otherwise `undefined` (exit 0).
  *
  * @param plan - The plan that was applied.
  * @param result - What the apply loop actually wrote.
@@ -4727,9 +6131,10 @@ export function applyOutcomeError(
   repo: string,
 ): CommandError | undefined {
   if (plan.length > 0 && result.created === 0 && result.updated === 0 && result.failed > 0) {
+    const count = result.failed === plan.length ? `All ${result.failed}` : `${result.failed} of ${plan.length}`;
     return new CommandError(
-      `All ${result.failed} item(s) failed to apply to ${repo}; ` +
-        "no issues were created or updated. See errors above.",
+      `${count} item(s) failed to apply to ${repo}; ` +
+        "no issue writes were confirmed. See errors above.",
       EXIT_CODE.GENERIC_FAILURE,
     );
   }
@@ -4743,7 +6148,7 @@ export function applyOutcomeError(
 // Export is SAFE BY DEFAULT: it previews the create/update plan and writes
 // NOTHING. Real writes happen only with --apply (or --no-dry-run / legacy
 // --push) AND a token AND --repo <owner/repo>. With --repo, items already
-// linked to an issue in that repo (via the `gh:repo#N` provenance tag) are
+// linked to an issue in that repo by explicit identity or a confirmed export are
 // UPDATEd (upsert) rather than duplicated. --label-map translates pm tags to
 // GitHub labels. --json returns the plan object; we never write our own
 // stdout in JSON mode (pm renders the return value). Used by both the
@@ -4773,9 +6178,7 @@ async function runExport(ctx: CommandHandlerContext) {
     );
   }
 
-  const items = optionProvided(options, "form")
-    ? decodeCompletePmItems(certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot: ctx.pm_root })))
-    : readPmItems(ctx.pm_root);
+  const items = await readGithubItems(ctx.pm_root);
   const selected = requireRequestedItems(items, scopedIds);
   const completions: IssueFormCompletion[] = [];
   if (optionProvided(options, "form")) {
@@ -4788,7 +6191,7 @@ async function runExport(ctx: CommandHandlerContext) {
     refuseIssueForm("invalid_form_input", [{ field: "form", reason: "selection", remedy: "Pass --form with --repo and --form-ref to enforce an issue-form contract." }]);
   }
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const plan = buildExportPlan(selected, repo, labelMap, workspace.statuses, { corpus: items, allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
+  const plan = buildExportPlan(selected, repo, labelMap, workspace.statuses, { pmRoot: workspace.pmRoot, corpus: items, allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") });
   for (const [index, completion] of completions.entries()) {
     plan[index]!.payload.body = completion.body;
     plan[index]!.payload.labels = uniqueGithubLabelNames([...plan[index]!.payload.labels, ...completion.report.contract.labels]);
@@ -4802,7 +6205,7 @@ async function runExport(ctx: CommandHandlerContext) {
       if (format === "md" || format === "markdown") {
         const md = plan
           .map((e) => {
-            const head = e.action === "update" ? `## [update #${e.number}] ${e.payload.title}` : `## [create] ${e.payload.title}`;
+            const head = `## [${e.action === "update" ? `update #${e.number}` : e.action}] ${e.payload.title}`;
             return `${head}\n\n${e.payload.body}\n\n_labels: ${e.payload.labels.join(", ")} · state: ${e.payload.state}_\n`;
           })
           .join("\n");
@@ -4825,6 +6228,7 @@ async function runExport(ctx: CommandHandlerContext) {
       console.error(
         `[dry-run] Would create ${creates} and update ${updates} issue(s)` +
           `${repo ? ` on ${repo}` : " (no --repo: all treated as create)"}. ` +
+          (plan.length > creates + updates ? ` ${plan.length - creates - updates} item(s) need delivery reconciliation.` : "") +
           scopeNote +
           labelNote +
           "Re-run with --apply --repo <owner/repo> to write to GitHub.",
@@ -4835,6 +6239,7 @@ async function runExport(ctx: CommandHandlerContext) {
       plan,
       would_create: creates,
       would_update: updates,
+      would_reconcile: plan.length - creates - updates,
       repo,
       ...(labelMap ? { label_map: Object.fromEntries(labelMap) } : {}),
       ...(scopedIds.length > 0 ? { scoped_ids: scopedIds } : {}),
@@ -4855,36 +6260,37 @@ async function runExport(ctx: CommandHandlerContext) {
   // Apply each item independently: a single failed create/update is
   // recorded and the batch CONTINUES, so one bad item (e.g. a 422 for a
   // missing label) never abandons the rest of the export.
-  const { created, updated, failed, failures } = await applyExportPlan(
+  const result = await applyExportPlan(
     plan,
     repo,
     token,
-    request,
-    entry => assertCurrentUpstreamTarget(ctx.pm_root, repo, entry, { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") }),
+    (method, url, auth, payload) => request(method, url, auth, payload, 4, method === "POST"),
   );
+  const { created, updated, failed } = result;
   if (!jsonMode) {
     console.error(`Created ${created} and updated ${updated} issue(s) on ${repo}.`);
     if (failed > 0) {
-      console.error(`${failed} item(s) failed and were skipped (see errors above).`);
+      console.error(`${failed} item(s) failed to complete (see per-item outcomes above).`);
     }
   }
-  // Honest batch-level exit status. Per-item failures are tolerated as long
-  // as SOMETHING was written, but a non-empty plan that wrote nothing and
-  // recorded only failures must exit non-zero — otherwise a CI/script step
-  // sees success when no issue reached GitHub. Thrown AFTER the summary so
-  // the per-item errors and the summary line are emitted first for context.
+  // Exit nonzero when the batch records failures and confirms no writes.
+  // Emit the summary and per-item errors first.
   const outcomeError = applyOutcomeError(
     plan,
-    { created, updated, failed, failures },
+    result,
     repo,
   );
+  if (outcomeError && result.creates?.length) {
+    const ambiguous = result.creates.some(row => row.outcome === "ambiguous");
+    const context = { code: ambiguous ? "github_export_ambiguous" : "github_export_failed",
+      required: ambiguous ? "Verify delivery on GitHub before reconciling the export binding." : "Review the failed items before retrying.",
+      details: { repo, creates: result.creates } };
+    throw createPmCliExpectedError(`${context.code}: ${outcomeError.message}`, { exitCode: outcomeError.exitCode, context });
+  }
   if (outcomeError) throw outcomeError;
   return {
     applied: true,
-    created,
-    updated,
-    failed,
-    failures,
+    ...result,
     repo,
     ...(labelMap ? { label_map: Object.fromEntries(labelMap) } : {}),
     ...(scopedIds.length > 0 ? { scoped_ids: scopedIds } : {}),
@@ -4909,9 +6315,6 @@ export const BLOCKER_TERMINAL_STATUSES: ReadonlySet<string> = new Set(["closed",
 
 /** How many blocker references are resolved per GraphQL request. */
 export const BLOCKER_STATES_BATCH_SIZE = 25;
-
-/** Shape an `owner/repo` (or `--repo`) hint must have before it resolves bare references. */
-const BLOCKER_REPO_SHAPE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 
 /** The syntactic form a parsed GitHub reference was recognized in. */
 export type BlockerReferenceForm =
@@ -5065,7 +6468,7 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
   let previous = 0;
   for (const token of tokens) {
     const target = parseGithubIssueUrl(token.raw);
-    if (target && !target.api && target.number <= 999999999 && BLOCKER_REPO_SHAPE.test(target.repo)) out.push({ repo: target.repo, number: target.number, form: "url", raw: token.raw });
+    if (target && !target.api && target.number <= 999999999 && GITHUB_REPO_SHAPE.test(target.repo)) out.push({ repo: target.repo, number: target.number, form: "url", raw: token.raw });
     else out.push({ form: "unparsed_url", raw: token.raw });
     pieces.push(masked.slice(previous, token.index), " ".repeat(token.end - token.index));
     previous = token.end;
@@ -5118,7 +6521,7 @@ export function resolveBlockerReferences(
     let repo = ref.repo;
     if (repo === undefined) {
       for (const hint of [itemRepo, fallbackRepo]) {
-        if (hint === undefined || !BLOCKER_REPO_SHAPE.test(hint)) continue;
+        if (hint === undefined || !GITHUB_REPO_SHAPE.test(hint)) continue;
         if (ref.form === "short_repo_hash" && hint.split("/")[1]!.toLowerCase() !== ref.raw.split("#")[0]!.toLowerCase()) continue;
         repo = hint.toLowerCase();
         break;
@@ -5160,7 +6563,7 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   const itemRepo = (() => {
     for (const tag of item.tags ?? []) {
       const provenance = parseProvenanceTag(tag);
-      if (provenance && BLOCKER_REPO_SHAPE.test(provenance.repo)) return provenance.repo;
+      if (provenance && GITHUB_REPO_SHAPE.test(provenance.repo)) return provenance.repo;
     }
     return undefined;
   })();
@@ -5336,7 +6739,7 @@ export function decodeBlockerPmItems(parsed: unknown): BlockerPmItem[] {
  * @throws On unreadable, incomplete, omitted, or invalid tracker data.
  */
 export async function readBlockerPmItems(pmRoot: string): Promise<BlockerPmItem[]> {
-  const result = certifyCompleteListResult(await listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true }));
+  const result = await readGithubItemCorpus(pmRoot);
   return decodeBlockerPmItems(result);
 }
 
@@ -5711,7 +7114,7 @@ export async function appendBlockerComments(
       const text = pending.map(buildBlockerClearedComment).join("\n\n");
       if (dryRun) { added++; continue; }
       try {
-        await pmCommentsFn(entry.itemId, { add: text, author: "pm-github" }, { pmRoot, cwd: pmRoot });
+        await pmCommentsFn(entry.itemId, { add: text, author: "pm-github" }, { pmRoot });
         added++;
       } catch (err: unknown) {
         console.error(`${entry.itemId}: blocker comment failed — ${errorMessage(err)}`);
@@ -5743,7 +7146,7 @@ export async function appendBlockerComments(
 async function runBlockers(ctx: CommandHandlerContext) {
   const options = ctx.options;
   const fallbackRepo = optionString(options, "repo");
-  if (fallbackRepo !== undefined && !BLOCKER_REPO_SHAPE.test(fallbackRepo)) {
+  if (fallbackRepo !== undefined && !GITHUB_REPO_SHAPE.test(fallbackRepo)) {
     throw new CommandError(
       "Usage: pm github blockers [--repo owner/repo] [--ids pm-1,pm-2] [--comment] [--dry-run]  " +
         "(--repo must be owner/repo)",
@@ -5974,13 +7377,13 @@ function detectTokenSource(): "env" | "gh" | "none" {
 
 // Command handler for `pm github validate`: checks token source, gh CLI, rate
 // limit, and the reachable issue counts for the configured repo.
-async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport> {
+async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport & { httpRefusal?: PmCliExpectedError }> {
   const options = ctx.options;
   const repo = optionString(options, "repo") || (ctx.args[0] as string | undefined);
   const gh_cli = detectGhCli();
   const token_source = detectTokenSource();
   const token = resolveGitHubToken();
-  const report: ValidateReport = {
+  const report: ValidateReport & { httpRefusal?: PmCliExpectedError } = {
     ok: true,
     gh_cli,
     token: Boolean(token),
@@ -6022,10 +7425,10 @@ async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport> 
               ".",
           );
         }
-        // fetchJSON only resolves for 2xx; every other status throws into the catch
-        // below, so a returned response is accessible by construction.
         report.messages.push(`Repo ${repo} is accessible (HTTP ${res.status}).`);
       } catch (err: unknown) {
+        // Retain the provider refusal alongside the validation report for the command to render.
+        if (isGithubHttpRefusal(err)) report.httpRefusal = err;
         report.ok = false;
         report.repo_accessible = false;
         report.messages.push(`Repo ${repo} check failed: ${errorMessage(err)}`);
@@ -6109,14 +7512,16 @@ interface GraphqlProjectItemContent {
 /** The `fieldValueByName("Status")` single-select value on a project item
  * node. Both fields are optional (an item may have no Status set). */
 interface GraphqlFieldValueByName {
-  name?: string;
-  optionId?: string;
+  name?: string | null;
+  optionId?: string | null;
 }
 
 /** One node in the project-items connection. The id is the stable idempotency
  * key; `content` and `fieldValueByName` are null when the item is redacted. */
 interface GraphqlProjectItemNode {
   id?: string;
+  updatedAt?: string;
+  project?: { id: string };
   fieldValueByName?: GraphqlFieldValueByName | null;
   content?: GraphqlProjectItemContent | null;
 }
@@ -6207,6 +7612,7 @@ export async function githubGraphQLResponse<T>(
   token: string | undefined,
   query: string,
   variables: Record<string, unknown>,
+  maxRetries?: number,
 ): Promise<GraphQLResponse<T>> {
   if (!token) {
     throw new CommandError(
@@ -6215,7 +7621,7 @@ export async function githubGraphQLResponse<T>(
     );
   }
   const payload = JSON.stringify({ query, variables });
-  const res = await request("POST", graphqlUrl(), token, payload);
+  const res = await request("POST", graphqlUrl(), token, payload, maxRetries);
   let parsed: GraphQLResponse<T>;
   try {
     parsed = JSON.parse(res.body) as GraphQLResponse<T>;
@@ -6230,6 +7636,11 @@ export async function githubGraphQLResponse<T>(
   }
   return parsed;
 }
+
+const PROJECT_ITEM_STATUS_GQL = `
+  id updatedAt
+  fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue{ name optionId } }
+`;
 
 const STATUS_FIELD_GQL = `
   statusField: field(name: "Status") {
@@ -6312,13 +7723,12 @@ function normalizeProjectItemNode(n: GraphqlProjectItemNode): ProjectItem {
     // counted but never mutated.
     content = { typename: "Unknown", title: "" };
   }
-  const sv = n?.fieldValueByName;
-  return {
-    id: n?.id ?? "",
-    statusOptionId: sv?.optionId ?? undefined,
-    statusName: sv?.name ?? undefined,
-    content,
-  };
+  return { id: n?.id ?? "", ...normalizeBoardStatus(n), content };
+}
+
+/** GitHub can omit nullable Status fields or return them as null. */
+function normalizeBoardStatus({ fieldValueByName, updatedAt }: GraphqlProjectItemNode): BoardStatus {
+  return { statusOptionId: fieldValueByName?.optionId ?? undefined, statusName: fieldValueByName?.name ?? undefined, updatedAt };
 }
 
 /**
@@ -6339,8 +7749,7 @@ async function fetchProjectItems(projectId: string, token: string | undefined): 
         items(first:100, after:$cursor){
           pageInfo{ hasNextPage endCursor }
           nodes{
-            id
-            fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue{ name optionId } }
+            ${PROJECT_ITEM_STATUS_GQL}
             content{
               __typename
               ... on DraftIssue { title body }
@@ -6385,38 +7794,196 @@ async function gqlAddDraft(
   token: string | undefined,
 ): Promise<string> {
   const q = `mutation($p:ID!,$t:String!,$b:String){ addProjectV2DraftIssue(input:{projectId:$p,title:$t,body:$b}){ projectItem{ id } } }`;
-  const d = await githubGraphQL<GraphqlAddDraftData>(token, q, { p: projectId, t: title, b: body });
-  const id = d.addProjectV2DraftIssue?.projectItem?.id;
+  // An ambiguous creation may have committed. Recover by marker on the next run.
+  const { data } = await githubGraphQLResponse<GraphqlAddDraftData>(token, q, { p: projectId, t: title, b: body }, 0);
+  const id = data?.addProjectV2DraftIssue?.projectItem?.id;
   if (!id) throw new CommandError("addProjectV2DraftIssue returned no item id.");
   return id;
 }
 
 /**
- * Link an existing repo issue/PR to a board and return the new project-item id.
+ * Attach an issue/PR once. A fresh push plan checks the board before sending again.
  *
  * @param projectId - GraphQL node id of the board.
  * @param contentId - GraphQL node id of the issue/PR to attach.
  * @param token - GitHub token.
- * @returns The newly created project-item id.
+ * @returns The project item ID, which GitHub may have created or reused.
  */
 async function gqlAddIssue(projectId: string, contentId: string, token: string | undefined): Promise<string> {
   const q = `mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{projectId:$p,contentId:$c}){ item{ id } } }`;
-  const d = await githubGraphQL<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId });
-  const id = d.addProjectV2ItemById?.item?.id;
+  const { data } = await githubGraphQLResponse<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId }, 0);
+  const id = data!.addProjectV2ItemById?.item?.id;
   if (!id) throw new CommandError("addProjectV2ItemById returned no item id.");
   return id;
 }
 
-// Set a project item's single-select Status field to the given option id.
-async function gqlSetStatus(
-  projectId: string,
-  itemId: string,
-  fieldId: string,
-  optionId: string,
-  token: string | undefined,
-): Promise<void> {
+type ProjectRefusalCode = "conflict_newer_native_edit" | "project_status_option_changed";
+
+class ProjectWriteRefusal extends PmCliError {
+  readonly outcome: ProjectRefusalCode;
+
+  /** Preserve the reason through the SDK's locked mutation callback. */
+  constructor(outcome: ProjectRefusalCode, message: string) {
+    super(message, EXIT_CODE.GENERIC_FAILURE, { code: outcome });
+    this.outcome = outcome;
+  }
+}
+
+interface ProjectStatusObservation {
+  value: unknown;
+  updatedAt?: string;
+}
+
+/** Compare Status itself. An unrelated edit may advance updatedAt. */
+function assertProjectStatusUnchanged(side: "Tracker item" | "Board item", planned: ProjectStatusObservation, current: ProjectStatusObservation | undefined): void {
+  if (!current) throw new ProjectWriteRefusal("conflict_newer_native_edit", `${side} is missing after planning.`);
+  if (!isDeepStrictEqual(planned.value, current.value)) {
+    const revision = current.updatedAt ? ` (updatedAt ${planned.updatedAt ?? "unknown"} → ${current.updatedAt})` : "";
+    throw new ProjectWriteRefusal("conflict_newer_native_edit", `${side} Status changed after planning${revision}. Build a fresh plan.`);
+  }
+}
+
+interface ProjectStatusBatch {
+  field: GraphqlStatusField | null | undefined;
+  items: Map<string, GraphqlProjectItemNode>;
+}
+type ReadProjectStatus = (itemId: string) => Promise<ProjectStatusBatch>;
+
+/** Re-read one bounded group of cards and their Status configuration in a single request. */
+async function readProjectStatusBatch(meta: ProjectMeta, token: string | undefined, ids: string[]): Promise<ProjectStatusBatch> {
+  const query = `query($id:ID!,$ids:[ID!]!){
+    node(id:$id){ ... on ProjectV2 { id ${STATUS_FIELD_GQL} } }
+    nodes(ids:$ids){ ... on ProjectV2Item { ${PROJECT_ITEM_STATUS_GQL} project{ id } } }
+  }`;
+  const { data, errors } = await githubGraphQLResponse<{
+    node?: Pick<GraphqlProjectNode, "id" | "statusField"> | null;
+    nodes?: Array<GraphqlProjectItemNode | null>;
+  }>(token, query, { id: meta.id, ids });
+  const errorsOtherThanMissingCards = errors?.filter(error => error.type !== "NOT_FOUND" || error.path?.[0] !== "nodes");
+  if (data?.node?.id !== meta.id || data.nodes?.length !== ids.length || errorsOtherThanMissingCards?.length) {
+    throw new CommandError("Could not verify the current Projects board Status. Build a fresh plan after restoring board access.");
+  }
+  const items = new Map<string, GraphqlProjectItemNode>();
+  for (const node of data.nodes) {
+    if (node?.id && node.project?.id === meta.id) items.set(node.id, node);
+  }
+  return { field: data.node.statusField, items };
+}
+
+/** Each serial write gets its own observation of the card and field options. */
+function projectStatusReader(meta: ProjectMeta, token: string | undefined): ReadProjectStatus {
+  return id => readProjectStatusBatch(meta, token, [id]);
+}
+
+/** Check that the selected option and field definition retained their planning-time meaning. */
+function assertProjectOption(meta: ProjectMeta, live: ProjectStatusBatch, option: ProjectStatusOption): void {
+  if (live.field?.id !== meta.statusField?.id || live.field?.name !== meta.statusField?.name ||
+      !live.field?.options?.some(candidate => candidate.id === option.id && candidate.name === option.name)) {
+    throw new ProjectWriteRefusal("project_status_option_changed", `Board Status option "${option.name}" was renamed or removed, or its field changed. Build a fresh plan.`);
+  }
+}
+
+/** Check the board side of a Status plan before either a GitHub or native write. */
+async function checkProjectBoardStatus(meta: ProjectMeta, read: ReadProjectStatus, id: string, planned: BoardStatus, target?: ProjectStatusOption): Promise<void> {
+  const live = await read(id);
+  const node = live.items.get(id);
+  const current = node && normalizeBoardStatus(node);
+  if (current) {
+    const source = meta.statusField?.options.find(option => option.id === planned.statusOptionId);
+    if (source) assertProjectOption(meta, live, source);
+    if (target) assertProjectOption(meta, live, target);
+  }
+  const observation = ({ statusOptionId, statusName, updatedAt }: BoardStatus) => ({ value: [statusOptionId, statusName], updatedAt });
+  assertProjectStatusUnchanged("Board item", observation(planned), current && observation(current));
+}
+
+/** Apply a single-select change using a fresh board observation and send the mutation at most once. */
+async function guardedProjectFieldWrite(meta: ProjectMeta, read: ReadProjectStatus, itemId: string, planned: BoardStatus, target: ProjectStatusOption, token: string | undefined, verifySource: () => Promise<void>): Promise<void> {
+  await checkProjectBoardStatus(meta, read, itemId, planned, target);
+  await verifySource();
   const q = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){ projectV2Item{ id } } }`;
-  await githubGraphQL<GraphqlSetStatusData>(token, q, { p: projectId, i: itemId, f: fieldId, o: optionId });
+  await confirmProjectMutation("Status write", async () => {
+    const { data, errors } = await githubGraphQLResponse<GraphqlSetStatusData>(token, q, { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id }, 0);
+    if (errors?.length || data?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== itemId) {
+      throw new CommandError("GitHub did not confirm the Projects Status write.");
+    }
+  });
+}
+
+interface ProjectRefusalReceipt {
+  outcome: ProjectRefusalCode;
+  itemId: string;
+  pmId?: string;
+  message: string;
+  priorWrite?: "tracker_content_updated" | "tracker_item_created" | "board_item_added" | "board_item_existing";
+}
+
+type ProjectWriteOutcome = "confirmed" | "unconfirmed" | "not_attempted";
+
+interface ProjectWriteResult {
+  outcome: ProjectWriteOutcome;
+  changed: boolean;
+  error?: string;
+  itemId?: string;
+  priorWrite?: ProjectRefusalReceipt["priorWrite"];
+  refusal?: ProjectRefusalReceipt;
+}
+
+type ProjectSyncWriteFailure = {
+  direction: "push" | "pull";
+  pmId: string;
+  itemId?: string;
+  outcome: ProjectWriteOutcome;
+  confirmedEffects: boolean;
+  message: string;
+  priorWrite?: ProjectRefusalReceipt["priorWrite"];
+  refusalCode?: ProjectRefusalCode;
+};
+
+class ProjectWriteUnconfirmed extends Error {}
+
+/** A sent mutation without a usable receipt may have reached GitHub. */
+async function confirmProjectMutation<T>(operation: string, send: () => Promise<T>): Promise<T> {
+  try { return await send(); }
+  catch (error) {
+    // Rate limiting rejects the request. An ambiguous transport or mutation receipt is different.
+    if (isGithubHttpRefusal(error) && error.code === "github_api_http_429") throw error;
+    throw new ProjectWriteUnconfirmed(`Projects ${operation} is unconfirmed: ${errorMessage(error)} Verify the board and build a fresh plan.`);
+  }
+}
+
+/** Keep confirmation of earlier effects independent of the overall row outcome. */
+function projectWriteResult(outcome: ProjectWriteOutcome, details: Omit<Partial<ProjectWriteResult>, "outcome" | "changed"> = {}, changed = outcome === "confirmed"): ProjectWriteResult {
+  return { ...details, outcome, changed };
+}
+
+/** Preserve known side effects even when a later failure is not a guard refusal. */
+function projectWriteFailure(error: unknown, itemId: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"], confirmed = false): ProjectWriteResult {
+  const message = errorMessage(error);
+  const confirmedEffects = confirmed || priorWrite === "board_item_added";
+  const outcome = error instanceof ProjectWriteUnconfirmed ? "unconfirmed" : confirmedEffects ? "confirmed" : "not_attempted";
+  const prior = priorWrite ? { priorWrite } : {};
+  if (!(error instanceof ProjectWriteRefusal)) return projectWriteResult(outcome, { error: message, itemId, ...prior }, confirmedEffects);
+  return projectWriteResult(outcome, { error: `${error.outcome}: ${message}`, itemId, ...prior, refusal: { outcome: error.outcome, itemId, pmId, message, ...prior } }, confirmedEffects);
+}
+
+/** Preserve every failed row when a batch exits nonzero, including on older hosts. */
+function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = []): PmCliError {
+  const describe = ({ outcome, itemId, pmId, message, priorWrite }: ProjectRefusalReceipt | ProjectSyncWriteFailure) =>
+    `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`;
+  const context = {
+    code: "project_apply_failed",
+    verification_errors: [...refusals.map(describe), ...failures.filter(row => !row.refusalCode).map(describe)],
+    ...(failures.length ? { details: { writeFailures: failures } } : {}),
+  };
+  return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, context);
+}
+
+/** Include typed counts in the human-readable summary. */
+function projectRefusalSummary(refusals: ProjectRefusalReceipt[]): string {
+  const counts = new Map<ProjectRefusalCode, number>();
+  for (const { outcome } of refusals) counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  return [...counts].map(([outcome, count]) => ` ${outcome}: ${count}.`).join("");
 }
 
 /**
@@ -6642,6 +8209,157 @@ async function runProjectFields(ctx: CommandHandlerContext) {
 
 // --- project import --------------------------------------------------------
 
+interface ProjectHistoryBaseline {
+  pmRoot: string;
+  streams: ReadonlyMap<string, fs.BigIntStats>;
+}
+const PROJECT_MAX_HISTORY_APPEND_BYTES = 16n * 1024n * 1024n;
+
+/** Capture native stream positions before reading the tracker items used by the plan. @internal */
+export function captureProjectHistory(pmRoot: string, ids?: string[]): ProjectHistoryBaseline {
+  const directory = path.dirname(sdkGetHistoryPath(pmRoot, "item"));
+  let names: string[];
+  try { names = fs.readdirSync(directory); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pmRoot, streams: new Map() };
+    throw error;
+  }
+  const scope = new Set(ids);
+  const baseline = new Map<string, fs.BigIntStats>();
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    const id = name.slice(0, -6);
+    if (scope.size && !scope.has(id)) continue;
+    const stat = fs.statSync(path.join(directory, name), { bigint: true, throwIfNoEntry: false });
+    if (stat) baseline.set(id, stat);
+  }
+  return { pmRoot, streams: baseline };
+}
+
+/** Plan against one corpus read, checking history positions only for selected targets when supplied. */
+async function observeProjectTracker<T>(pmRoot: string, historyRoot: string | undefined,
+  prepare: (items: PmItem[]) => { data: T; targets?: ReadonlySet<string> }, ids?: string[]) {
+  const plan = async () => prepare(await readGithubItems(pmRoot));
+  if (!historyRoot) return { data: (await plan()).data };
+  let before = captureProjectHistory(historyRoot, ids);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, targets } = await plan();
+    const after = captureProjectHistory(historyRoot, ids);
+    const revision = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+    const stamps = (baseline: ProjectHistoryBaseline) => new Map([...baseline.streams]
+      .filter(([id]) => !targets || targets.has(id)).map(([id, stat]) => [id, revision(stat)]));
+    if (isDeepStrictEqual(stamps(before), stamps(after))) return { data, history: after };
+    before = after;
+  }
+  throw new CommandError("Tracker history changed while observing Projects Status. Build a fresh plan when the tracker is stable.");
+}
+
+/** A root or metadata replacement can change Status even without an explicit Status path. */
+function projectStatusHistoryLine(line: string, ownCreate: boolean): boolean {
+  const event: unknown = JSON.parse(line);
+  if (!isJsonRecord(event) || !Array.isArray(event.patch)) return true;
+  if (ownCreate) return event.op !== "create";
+  return event.patch.some(operation => {
+    const path = isJsonRecord(operation) ? operation.path : undefined;
+    return typeof path !== "string" || path === "" || path === "/metadata" ||
+      path === "/metadata/status" || path.startsWith("/metadata/status/");
+  });
+}
+
+/** Read only appends since planning, refusing missing, replaced, truncated or unreadable evidence. @internal */
+export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats | undefined, ownCreate: boolean): boolean {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const current = fs.fstatSync(fd, { bigint: true });
+      const offset = baseline?.size ?? 0n;
+      if (baseline && (current.dev !== baseline.dev || current.ino !== baseline.ino || current.size < offset)) return true;
+      if (current.size === offset) {
+        return ownCreate || Boolean(baseline && (current.mtimeNs !== baseline.mtimeNs || current.ctimeNs !== baseline.ctimeNs));
+      }
+      const appendedBytes = current.size - offset;
+      if (appendedBytes > PROJECT_MAX_HISTORY_APPEND_BYTES) return true;
+      const buffer = Buffer.alloc(Number(appendedBytes));
+      if (fs.readSync(fd, buffer, 0, buffer.length, offset) !== buffer.length) return true;
+      return buffer.toString("utf8").trimEnd().split("\n").some((line, index) => projectStatusHistoryLine(line, ownCreate && index === 0));
+    } finally { fs.closeSync(fd); }
+  } catch (error) {
+    return ownCreate || baseline !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+interface ProjectNativeGuard {
+  verifyBoard: () => Promise<unknown>;
+  statuses?: GithubStatusRegistry;
+  planned?: NativeProjectStatus;
+  history?: ProjectHistoryBaseline;
+  createdByImport?: boolean;
+}
+
+/** Run the native ownership, Status and intervening history checks under the SDK item lock. */
+async function guardedProjectNativeWrite<T extends { item: PmItem }>(
+  pmRoot: string, entry: { itemId: string }, id: string | undefined, run: () => Promise<T>,
+  guard: ProjectNativeGuard,
+): Promise<T> {
+  const binding = getProjectWriteBinding(entry)!;
+  let verified = false;
+  const verifyTracker = (item: PmItem) => {
+    if (!guard.planned) return;
+    assertProjectStatusUnchanged("Tracker item", guard.planned, nativeProjectStatus(item, guard.statuses));
+    if (id && guard.history && projectStatusEditedSince(
+      sdkGetHistoryPath(guard.history.pmRoot, id), guard.history.streams.get(id), guard.createdByImport === true,
+    )) {
+      throw new ProjectWriteRefusal("conflict_newer_native_edit", "Tracker item Status history changed after planning or could not be verified. Build a fresh plan.");
+    }
+  };
+  let result: T;
+  try {
+    result = await withGithubItemConsistency(pmRoot, id, binding.owners, run,
+      (item, peers) => assertProjectWriteBinding(binding.scope, entry.itemId, item, peers), async item => {
+        if (item) verifyTracker(item);
+        await guard.verifyBoard();
+        verified = true;
+      });
+  } catch (error) {
+    // Deletion and an already-terminal close can stop in the SDK before its mutation hook.
+    if (id && error instanceof PmCliError && error.exitCode === EXIT_CODE.NOT_FOUND) {
+      throw new ProjectWriteRefusal("conflict_newer_native_edit", "Tracker item is missing after planning.");
+    }
+    if (id && guard.planned && error instanceof PmCliError && /^Item .* is already terminal;/.test(error.message)) {
+      const current = await locateItem(pmRoot, id);
+      if (current) verifyTracker((await readLocatedItem(current)).document.metadata);
+      else assertProjectStatusUnchanged("Tracker item", guard.planned, undefined);
+    }
+    throw error;
+  }
+  // An SDK no-op can skip the hook when a peer already applied the target Status.
+  if (!verified) verifyTracker(result.item);
+  return result;
+}
+
+/** Derive actual import writes once, both for the history scope and for execution. */
+function planProjectImportUpdate(entry: ImportPlanEntry, current: PmItem, description: string, closeReason: string, statuses: GithubStatusRegistry) {
+  const binding = getProjectWriteBinding(entry)!;
+  const declaration = legacyGithubDescriptionIdentity(current);
+  // A native legacy declaration can be the only issue ownership or issue/PR
+  // kind evidence. Keep it and use the Projects tag for board provenance.
+  const replacesDescription = !(declaration && binding.owners.includes(declaration.key));
+  const addedTags = nativeTagAdditions(current.tags, entry.tags);
+  const mappedStatus = entry.mappedStatus;
+  const mapsToClose = mappedStatus === statuses.close_status;
+  const statusChanged = mappedStatus !== undefined && mappedStatus !== binding.status!.value;
+  const closeAfterUpdate = mapsToClose && statusChanged;
+  const writesCloseReason = mappedStatus !== undefined && !mapsToClose && githubStatusIsTerminal(mappedStatus, statuses);
+  const updatesContent = current.title !== entry.title || (replacesDescription && current.description !== description) ||
+    addedTags.length !== 0 || Boolean(entry.body && normalizeImportValue("body", current.body) !== normalizeImportValue("body", entry.body));
+  // Native create can omit the reason on a custom terminal status even when
+  // given one. Preserve that omission on repeat and repair recorded reasons.
+  const changesCloseReason = writesCloseReason && typeof current.close_reason === "string" && current.close_reason !== closeReason;
+  const needsUpdate = updatesContent || (!mapsToClose && statusChanged) || changesCloseReason;
+  if (!needsUpdate && !closeAfterUpdate) return undefined;
+  return { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate };
+}
+
 /**
  * Command handler for `pm github project import`: import board items as pm items.
  *
@@ -6665,78 +8383,101 @@ async function runProjectImport(ctx: CommandHandlerContext) {
 
   // Reading the local store is non-mutating and keeps dry-run faithful: linked
   // project items must preview as updates, not misleading duplicate creates.
-  const pmItems = readPmItems(ctx.pm_root);
   const workspace = await readGithubWorkspace(ctx.pm_root);
-  const plan = buildProjectImportPlan(projectItems, ref, pmItems, statusMap, workspace.statuses);
+  const { data: plan, history } = await observeProjectTracker(ctx.pm_root, dryRun ? undefined : workspace.pmRoot, items => {
+    const currentItems = new Map(items.map(item => [item.id, item]));
+    const targets = new Set<string>();
+    const data = buildProjectImportPlan(projectItems, ref, items, statusMap, workspace.statuses).map(entry => {
+      const description = projectItemDescription(ref, entry.content);
+      const closeReason = projectImportCloseReason(ref, entry.content);
+      const update = entry.pmId && planProjectImportUpdate(entry, currentItems.get(entry.pmId)!, description, closeReason, workspace.statuses);
+      if (update) targets.add(entry.pmId!);
+      return { entry, description, closeReason, update };
+    });
+    return { data, targets };
+  });
+  const readStatus = projectStatusReader(meta, token);
+  const refusals: ProjectRefusalReceipt[] = [];
+  const refuse = (entry: ImportPlanEntry, error: unknown, detail: string, pmId?: string, priorWrite?: ProjectRefusalReceipt["priorWrite"]) => {
+    const result = projectWriteFailure(error, entry.itemId, pmId, priorWrite);
+    if (result.refusal) refusals.push(result.refusal);
+    console.error(`  ${entry.title}: ${detail} — ${result.error}`);
+  };
 
   let imported = 0;
   let updated = 0;
   let skipped = 0;
-  for (const entry of plan) {
-    const description = projectItemDescription(ref, entry.content);
-    if (dryRun) {
-      console.error(`  [dry-run] ${entry.action} "${entry.title}" (${entry.status})`);
-      if (entry.action === "create") imported++;
-      else updated++;
-      continue;
-    }
+  for (const { entry, description, closeReason, update } of plan) {
+    const binding = getProjectWriteBinding(entry)!;
+    const verifyBoard = () => checkProjectBoardStatus(meta, readStatus, entry.itemId, binding.board);
+
+    const client = PmClient.forActiveExtensionHost({ pmRoot: ctx.pm_root, noExtensions: true });
     if (entry.action === "update" && entry.pmId) {
-      const addedTags = nativeTagAdditions(pmItems.find(item => item.id === entry.pmId)!.tags!, entry.tags);
-      const updArgs = [
-        "--path", ctx.pm_root, "update", entry.pmId,
-        "--title", entry.title,
-        "--description", description,
-        ...(addedTags.length ? ["--add-tags", addedTags.join(",")] : []),
-        "--message", `Re-imported from GitHub project ${ref.owner}/${ref.number}`,
-      ];
-      if (entry.body) updArgs.push("--body", entry.body);
-      // Refresh the mapped pm status alongside the other fields — but ONLY when
-      // the board Status mapped to a known pm status. An unknown mapping is
-      // skipped (no --status) so we never overwrite a real pm state with a guess
-      // (no data loss). `entry.status` carries a fallback for the create path;
-      // `entry.mappedStatus` is set only for an explicit, resolvable mapping.
-      // A `closed` mapping cannot go through `pm update --status closed`
-      // (governance require_close_reason rejects it since pm-cli 2026.8.3);
-      // the update omits --status and a separate `pm close` records the reason.
-      const closeAfterUpdate = entry.mappedStatus !== undefined && canonicalGithubStatus(entry.mappedStatus, workspace.statuses) === workspace.statuses.close_status;
-      if (entry.mappedStatus && !closeAfterUpdate) {
-        updArgs.push("--status", entry.mappedStatus);
-        if (githubStatusIsTerminal(entry.mappedStatus, workspace.statuses)) updArgs.push("--close-reason", projectImportCloseReason(ref, entry.content));
+      if (!update) continue;
+      const { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate } = update;
+      if (dryRun) {
+        console.error(`  [dry-run] update "${entry.title}" (${entry.status})`);
+        updated++;
+        continue;
       }
-      const upd = pmRun(updArgs);
-      if (!upd.ok) { console.error(`  ${entry.title}: update failed — ${upd.stderr}`); skipped++; continue; }
+      const id = entry.pmId;
+      const guard = { statuses: workspace.statuses, planned: mappedStatus === undefined ? undefined : binding.status, history, verifyBoard };
+      if (needsUpdate) {
+        try {
+          await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.update(id, {
+            title: entry.title, message: `Re-imported from GitHub project ${ref.owner}/${ref.number}`,
+            ...(replacesDescription ? { description } : {}),
+            ...(addedTags.length ? { addTags: addedTags } : {}),
+            ...(entry.body ? { body: entry.body } : {}),
+            ...(statusChanged && !mapsToClose ? { status: mappedStatus } : {}),
+            ...(writesCloseReason ? { closeReason } : {}),
+          }), guard);
+        } catch (error) { refuse(entry, error, "update failed", id); skipped++; continue; }
+      }
       if (closeAfterUpdate) {
-        const close = pmRun(["--path", ctx.pm_root, "close", entry.pmId, "--reason", projectImportCloseReason(ref, entry.content)]);
-        if (!close.ok) { console.error(`  ${entry.title}: close failed — ${close.stderr}`); skipped++; continue; }
+        try {
+          await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.close(id, closeReason), guard);
+        } catch (error) {
+          refuse(entry, error, needsUpdate ? "close failed after tracker update" : "close failed", id,
+            needsUpdate ? "tracker_content_updated" : undefined);
+          skipped++;
+          continue;
+        }
       }
       updated++;
+      continue;
+    }
+    if (dryRun) {
+      console.error(`  [dry-run] create "${entry.title}" (${entry.status})`);
+      imported++;
       continue;
     }
     // A `closed` upstream item cannot be born closed: governance
     // `require_close_reason` rejects `pm create --status closed` (pm-cli
     // 2026.8.3+). Create open, then close through `pm close` with factual
-    // provenance. `--json` is needed to read the assigned id for the close.
+    // provenance. The native create receipt supplies the assigned id.
     const mustClose = canonicalGithubStatus(entry.status, workspace.statuses) === workspace.statuses.close_status;
     const createStatus = mustClose ? workspace.statuses.open_status : entry.status;
-    const createArgs = [
-      "--path", ctx.pm_root, "create",
-      "--title", entry.title,
-      "--type", itemType,
-      "--status", createStatus,
-      "--description", description,
-      "--tags", serializeImportTags(entry.tags),
-      "--message", `Imported from GitHub project ${ref.owner}/${ref.number}`,
-    ];
-    if (entry.body) createArgs.push("--body", entry.body);
-    if (!mustClose && githubStatusIsTerminal(entry.status, workspace.statuses)) createArgs.push("--close-reason", projectImportCloseReason(ref, entry.content));
-    if (mustClose) createArgs.push("--json");
-    const created = pmRun(createArgs);
-    if (!created.ok) { console.error(`  ${entry.title}: create failed — ${created.stderr}`); skipped++; continue; }
+    let created: { item: PmItem & { id: string } };
+    try {
+      created = await guardedProjectNativeWrite(ctx.pm_root, entry, undefined, () => client.create({
+        title: entry.title, type: itemType, status: createStatus, description, tags: serializeImportTags(entry.tags),
+        message: `Imported from GitHub project ${ref.owner}/${ref.number}`,
+        ...(entry.body ? { body: entry.body } : {}),
+        ...(!mustClose && githubStatusIsTerminal(entry.status, workspace.statuses) ? { closeReason } : {}),
+      }), { verifyBoard });
+    } catch (error) { refuse(entry, error, "create failed"); skipped++; continue; }
     if (mustClose) {
-      const createdId = parseCreatedItemId(created.stdout);
-      if (!createdId) { console.error(`  ${entry.title}: close failed — could not read created item id`); skipped++; continue; }
-      const close = pmRun(["--path", ctx.pm_root, "close", createdId, "--reason", projectImportCloseReason(ref, entry.content)]);
-      if (!close.ok) { console.error(`  ${entry.title}: close failed — ${close.stderr}`); skipped++; continue; }
+      const id = created.item.id;
+      try {
+        await guardedProjectNativeWrite(ctx.pm_root, entry, id, () => client.close(id, closeReason), {
+          statuses: workspace.statuses, history, verifyBoard, createdByImport: true, planned: nativeProjectStatus(created.item, workspace.statuses),
+        });
+      } catch (error) {
+        refuse(entry, error, `close failed after creating tracker item ${id}`, id, "tracker_item_created");
+        skipped++;
+        continue;
+      }
     }
     imported++;
   }
@@ -6745,91 +8486,107 @@ async function runProjectImport(ctx: CommandHandlerContext) {
     console.error(`[dry-run] Would import ${imported}, update ${updated}.`);
     return { dryRun: true, project: `${ref.owner}/${ref.number}`, wouldImport: imported, wouldUpdate: updated, planned: plan.length };
   }
-  console.error(`Imported ${imported} new, updated ${updated}, skipped ${skipped}.`);
-  if (imported === 0 && updated === 0 && skipped > 0) {
-    throw new CommandError(`Imported 0 project item(s); ${skipped} failed.`);
+  console.error(`Imported ${imported} new, updated ${updated}, skipped ${skipped}.${projectRefusalSummary(refusals)}`);
+  if (imported === 0 && updated === 0 && skipped > refusals.length) {
+    throw projectApplyFailure(`Imported 0 project item(s); ${skipped} failed.`, refusals);
   }
-  return { imported, updated, skipped, project: `${ref.owner}/${ref.number}`, planned: plan.length };
+  return { imported, updated, skipped, project: `${ref.owner}/${ref.number}`, planned: plan.length,
+    ...(refusals.length ? { refusals } : {}) };
 }
 
 // --- project sync (bidirectional) ------------------------------------------
 
-/**
- * Push one pm item's status onto its board item.
- *
- * Tolerates a missing target option (writes the item but skips the Status set).
- * Returns whether a real change was made and an optional error string so the
- * caller can continue the batch per-item.
- *
- * @param entry - The push-plan entry to execute.
- * @param meta - The board metadata (id, Status field).
- * @param ref - The board reference (for the provenance tag).
- * @param pmById - Local pm items keyed by id (for body lookup and tagging).
- * @param pmRoot - Workspace root for the `pm` tag write.
- * @param token - GitHub token for the GraphQL calls.
- * @returns Whether the item changed, plus an optional error message.
- */
+type ProjectPushEntry = ReturnType<typeof buildProjectPushPlan>["entries"][number];
+/** Apply one row, completing its guarded provenance write before starting another row. @internal */
 export async function applyPushEntry(
-  entry: ReturnType<typeof buildProjectPushPlan>["entries"][number],
-  meta: ProjectMeta,
-  ref: ProjectRef,
-  pmById: Map<string, PmItem>,
-  pmRoot: string,
-  token: string | undefined,
-  projectItems: ProjectItem[],
-): Promise<{ changed: boolean; error?: string }> {
+  entry: ProjectPushEntry, meta: ProjectMeta, ref: ProjectRef, pmById: Map<string, PmItem>,
+  pmRoot: string, token: string | undefined, projectItems: ProjectItem[], statuses?: GithubStatusRegistry,
+): Promise<ProjectWriteResult> {
+  const draft = entry.action === "add-draft" || entry.action === "recover-draft";
+  const assertAttachment = (id: string, item: PmItem, peers: readonly PmItem[]) => {
+    const content: ProjectItemContent = draft ? { typename: "DraftIssue", title: entry.title }
+      : { typename: "Issue", title: entry.title, repo: entry.issueRepo, number: entry.issueNumber };
+    assertProjectWriteBinding({ ref, cards: [{ id, content }] }, id, item, peers);
+  };
+  const validate = async (expected?: NativeProjectStatus, attachingId?: string) => {
+    const content = projectItems.find(item => item.id === entry.itemId)?.content;
+    const repo = entry.issueRepo ?? content?.repo;
+    const number = entry.issueNumber ?? content?.number;
+    const ownership = await readGithubOwnershipSnapshot(pmRoot, repo ? [repo] : []);
+    const current = ownership.items.find(item => item.id === entry.pmId);
+    if (expected) assertProjectStatusUnchanged("Tracker item", expected, current ? nativeProjectStatus(current, statuses) : undefined);
+    if (!current) throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing tracker item"]);
+    const keys = githubOwnedIdentityKeys(current, ownership);
+    if (entry.action === "add-issue") {
+      assertGithubImportOwner(current, { id: current.id!, repo: entry.issueRepo!, number: entry.issueNumber! }, ownership);
+    } else if (draft ? keys.length !== 0 : keys.length === 0 && !current.tags?.includes(projectItemTag(ref, entry.itemId!))) {
+      throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing current board tag or draft authorization"]);
+    } else if (repo && number && keys.length) assertGithubOwnershipConsistency(current, { id: current.id!, repo, number }, ownership);
+    if (attachingId) {
+      // A recovered or reused card may have acquired a tracker owner before the tag exists.
+      const tags = [...new Set(current.tags).add(projectItemTag(ref, attachingId))];
+      assertAttachment(attachingId, { ...current, tags }, ownership.items);
+    }
+  };
+  let itemId = entry.itemId;
+  let priorWrite: ProjectRefusalReceipt["priorWrite"];
+  let confirmed = false;
   try {
-    const validate = () => {
-      const corpus = readPmItems(pmRoot);
-      const current = corpus.find(item => item.id === entry.pmId);
-      if (!current) throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing tracker item"]);
-      const content = projectItems.find(item => item.id === entry.itemId)?.content;
-      const repo = entry.issueRepo ?? content?.repo;
-      const number = entry.issueNumber ?? content?.number;
-      const ownership = buildGithubOwnershipIndex(corpus, repo ? [repo] : []);
-      const keys = githubOwnedIdentityKeys(current, ownership);
-      if (entry.action === "add-issue") {
-        assertGithubImportOwner(current, { id: current.id!, repo: entry.issueRepo!, number: entry.issueNumber! }, ownership);
-      } else if (keys.length === 0 && entry.action !== "add-draft" && !current.tags?.includes(projectItemTag(ref, entry.itemId!))) {
-        throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing current board tag or draft authorization"]);
-      } else if (repo && number && keys.length) assertGithubOwnershipConsistency(current, { id: current.id!, repo, number }, ownership);
-    };
-    validate();
-    let itemId = entry.itemId;
+    await validate();
     if (entry.action === "add-draft") {
-      const pm = pmById.get(entry.pmId);
-      itemId = await gqlAddDraft(meta.id, entry.title, pm!.body || pm!.description!, token);
+      const body = projectDraftBody(ref, pmById.get(entry.pmId)!);
+      itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, entry.title, body, token));
+      priorWrite = "board_item_added";
     } else if (entry.action === "add-issue") {
-      // The private executor receives only buildProjectPushPlan entries. Its
-      // add-issue arm sets both coordinates from shared, consistent ownership.
       const contentId = await gqlResolveIssueNodeId(entry.issueRepo!, entry.issueNumber!, token);
-      if (!contentId) return { changed: false, error: `could not resolve node id for ${entry.issueRepo}#${entry.issueNumber}` };
-      validate();
-      itemId = await gqlAddIssue(meta.id, contentId, token);
+      if (!contentId) throw new CommandError(`could not resolve node id for ${entry.issueRepo}#${entry.issueNumber}`);
+      await validate();
+      // The response confirms the association, not whether GitHub created or reused the card.
+      itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, contentId, token));
+      priorWrite = "board_item_existing";
+      confirmed = true;
+    } else if (entry.action === "recover-draft") {
+      priorWrite = "board_item_existing";
     }
-
-    if (entry.targetOptionId && meta.statusField) {
-      await gqlSetStatus(meta.id, itemId!, meta.statusField.id, entry.targetOptionId, token);
-    }
-    // Ensure the pm item carries the project provenance tag so future syncs are
-    // idempotent (never strips existing tags; only adds the missing one).
-    const pm = pmById.get(entry.pmId);
-    if (pm?.id) {
-      const tag = projectItemTag(ref, itemId!);
-      const existingTags = pm.tags!;
-      if (nativeTagAdditions(existingTags, [tag]).length) {
-        const upd = pmRun([
-          "--path", pmRoot, "update", pm.id,
-          "--add-tags", tag,
-          "--message", `Linked to GitHub project ${ref.owner}/${ref.number}`,
-        ]);
-        if (!upd.ok) return { changed: true, error: `linked but tag write failed — ${upd.stderr}` };
-      }
-    }
-    return { changed: true };
-  } catch (err: unknown) {
-    return { changed: false, error: errorMessage(err) };
+  } catch (error) {
+    return projectWriteFailure(error, itemId ?? "", entry.pmId);
   }
+  const id = itemId!;
+  let statusFailure: { error: unknown } | undefined;
+  try {
+    if (entry.targetOptionId && meta.statusField) {
+      const planned = getProjectPushStatus(entry);
+      if (!planned) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
+      await guardedProjectFieldWrite(meta, projectStatusReader(meta, token), id, planned.board,
+        { id: entry.targetOptionId, name: entry.targetOptionName! }, token, () => validate(planned.native, priorWrite ? id : undefined));
+      confirmed = true;
+    }
+  } catch (error) {
+    statusFailure = { error };
+  }
+  if (priorWrite) {
+    // A Status refusal alone does not invalidate provenance. Recheck ownership
+    // under the native item lock before committing the tag, even on a refusal.
+    const tag = projectItemTag(ref, id);
+    const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
+    const owners = draft ? [] : [`${entry.issueRepo}#${entry.issueNumber}`];
+    try {
+      await withGithubItemConsistency(pmRoot, entry.pmId, owners, () => client.update(entry.pmId, {
+        addTags: [tag], message: `Linked to GitHub project ${ref.owner}/${ref.number}`,
+      }), (item, peers, phase) => {
+        if (phase === "after") assertAttachment(id, item, peers);
+      });
+      confirmed = true;
+    } catch (failure) {
+      const error = `linked but tag write failed — ${errorMessage(failure)}`;
+      if (!statusFailure) return projectWriteFailure(new Error(error), id, entry.pmId, priorWrite, confirmed);
+      const failed = projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed);
+      return { ...failed, error: `${failed.error}. ${error}` };
+    }
+  }
+  return statusFailure
+    ? projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed)
+    : projectWriteResult("confirmed");
 }
 
 // Build the pm CLI argv that applies one pull (project → pm) status transition.
@@ -6887,18 +8644,24 @@ export function buildPullEntryArgs(entry: PullPlanEntryLike, pmRoot: string, sta
 // state via `pm update` while recording `--close-reason`; everything else is a
 // plain `pm update --status`.
 /** Apply a project status only after its original ownership decision passes the native locked guard. @internal */
-export async function applyPullEntry(entry: PullPlanEntryLike, pmRoot: string, statuses?: GithubStatusRegistry): Promise<{ changed: boolean; error?: string }> {
+export async function applyPullEntry(
+  entry: PullPlanEntryLike, pmRoot: string,
+  { statuses, verifyBoard, history }: { statuses?: GithubStatusRegistry; verifyBoard: () => Promise<unknown>; history?: ProjectHistoryBaseline },
+): Promise<ProjectWriteResult> {
   try {
-    const expected = getProjectPullOwners(entry) ?? [];
+    const binding = getProjectWriteBinding(entry);
+    if (!binding) return projectWriteResult("not_attempted", { error: "Missing Projects pull authority. Build a fresh pull plan before applying." });
     const reason = `GitHub project status → ${entry.toStatus}`;
-    const closed = canonicalGithubStatus(entry.toStatus, statuses) === (statuses?.close_status ?? "closed");
-    await withGithubItemConsistency(pmRoot, entry.pmId, expected, () => PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true }).run(
-      closed ? "close" : "update", { id: entry.pmId, options: closed ? { reason } : {
-        status: canonicalGithubStatus(entry.toStatus, statuses), message: reason,
-        ...(githubStatusIsTerminal(entry.toStatus, statuses) ? { closeReason: reason } : {}),
-      } }));
-    return { changed: true };
-  } catch (error: unknown) { return { changed: false, error: errorMessage(error) }; }
+    const status = canonicalGithubStatus(entry.toStatus, statuses);
+    const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
+    const close = status === (statuses?.close_status ?? "closed");
+    await guardedProjectNativeWrite(pmRoot, entry, entry.pmId, () => close
+      ? client.close(entry.pmId, reason)
+      : client.update(entry.pmId, { status, message: reason,
+        ...(githubStatusIsTerminal(status, statuses) ? { closeReason: reason } : {}),
+      }), { statuses, planned: binding.status, history, verifyBoard });
+    return projectWriteResult("confirmed");
+  } catch (error) { return projectWriteFailure(error, entry.itemId, entry.pmId); }
 }
 
 interface PullPlanEntryLike {
@@ -6954,7 +8717,8 @@ async function runProjectSync(ctx: CommandHandlerContext) {
 
   const meta = await resolveProject(ref, token);
   const projectItems = await fetchProjectItems(meta.id, token);
-  const allPm = readPmItems(ctx.pm_root);
+  const workspace = await readGithubWorkspace(ctx.pm_root);
+  const { data: allPm, history } = await observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, data => ({ data }), scopedIds);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
     throw new CommandError(`--ids included unknown pm item id(s): ${scoped.missing.join(", ")}`, EXIT_CODE.NOT_FOUND);
@@ -6962,7 +8726,6 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pmById = new Map<string, PmItem>();
   for (const it of scoped.selected) if (it.id) pmById.set(it.id, it);
 
-  const workspace = await readGithubWorkspace(ctx.pm_root);
   const pushPlan = doPush
     ? buildProjectPushPlan(scoped.selected, ref, projectItems, meta.statusField, { addMissing, statusMap, statuses: workspace.statuses, corpus: allPm })
     : undefined;
@@ -6986,6 +8749,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
       for (const e of pushActionable) {
         const detail =
           e.action === "set-status" ? `${e.currentOptionName ?? "(none)"} → ${e.targetOptionName}`
+          : e.action === "recover-draft" ? `recover draft ${e.itemId}`
           : e.action === "add-draft" ? `add draft${e.targetOptionName ? ` @ ${e.targetOptionName}` : ""}`
           : `add issue ${e.issueRepo}#${e.issueNumber}${e.targetOptionName ? ` @ ${e.targetOptionName}` : ""}`;
         console.error(`  ${e.pmId} "${e.title}": ${detail}`);
@@ -7012,38 +8776,57 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     };
   }
 
+  const readStatus = projectStatusReader(meta, token);
+  const refusals: ProjectRefusalReceipt[] = [];
+  const writeFailures: ProjectSyncWriteFailure[] = [];
+  const recordWrite = (direction: "push" | "pull", entry: { pmId: string; title: string }, result: ProjectWriteResult) => {
+    if (result.refusal) refusals.push(result.refusal);
+    if (!result.error) return 0;
+    const { outcome, priorWrite, itemId, error: message } = result;
+    writeFailures.push({ direction, pmId: entry.pmId, outcome, confirmedEffects: result.changed, message,
+      ...(itemId ? { itemId } : {}), ...(priorWrite ? { priorWrite } : {}),
+      ...(result.refusal ? { refusalCode: result.refusal.outcome } : {}) });
+    console.error(`  ${direction} ${entry.pmId} "${entry.title}": ${message}${priorWrite ? ` (${priorWrite})` : ""}`);
+    return 1;
+  };
   let pushed = 0;
   let pushFailed = 0;
   if (applyPush && pushPlan) {
-    for (const e of pushActionable) {
-      if (prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)) {
-        continue; // pull wins for this linked item
-      }
-      const r = await applyPushEntry(e, meta, ref, pmById, ctx.pm_root, token, projectItems);
-      if (r.error && !r.changed) { console.error(`  push ${e.pmId} "${e.title}": ${r.error}`); pushFailed++; continue; }
-      if (r.error) console.error(`  push ${e.pmId}: ${r.error}`);
-      pushed++;
+    const entries = pushActionable.filter(e => !(prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)));
+    for (const entry of entries) {
+      const r = await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses);
+      if (r.changed) pushed++;
+      pushFailed += recordWrite("push", entry, r);
     }
   }
 
   let pulled = 0;
   let pullFailed = 0;
   if (applyPull && pullPlan) {
-    for (const e of pullActionable) {
-      if (prefer === "pm" && pushItemIds.has(e.itemId)) continue; // push wins
-      const r = await applyPullEntry(e, ctx.pm_root, workspace.statuses);
-      if (!r.changed) { console.error(`  pull ${e.pmId} "${e.title}": ${r.error}`); pullFailed++; continue; }
-      pulled++;
+    const entries = pullActionable.filter(e => !(prefer === "pm" && pushItemIds.has(e.itemId)));
+    for (const e of entries) {
+      const r = await applyPullEntry(e, ctx.pm_root, {
+        statuses: workspace.statuses, history,
+        verifyBoard: () => checkProjectBoardStatus(meta, readStatus, e.itemId, getProjectWriteBinding(e)!.board),
+      });
+      if (r.changed) pulled++;
+      pullFailed += recordWrite("pull", e, r);
     }
   }
 
+  const unconfirmed = writeFailures.filter(row => row.outcome === "unconfirmed");
+  const notAttempted = writeFailures.filter(row => row.outcome === "not_attempted").length;
+  const uncertain = unconfirmed.length ? ` ${unconfirmed.length} unconfirmed. Verify the board and build a fresh plan.` : "";
   console.error(
     `Sync complete on ${ref.owner}/${ref.number}: pushed ${pushed}${pushFailed ? ` (${pushFailed} failed)` : ""}, ` +
-      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.`,
+      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.${projectRefusalSummary(refusals)}${uncertain}${notAttempted ? ` ${notAttempted} not attempted.` : ""}`,
   );
-  const result = { project: `${ref.owner}/${ref.number}`, pushed, pushFailed, pulled, pullFailed, prefer };
-  if (pushFailed + pullFailed > 0 && pushed + pulled === 0) {
-    throw new CommandError(`Sync wrote nothing; ${pushFailed + pullFailed} operation(s) failed.`);
+  const result = { project: `${ref.owner}/${ref.number}`, pushed, pushFailed, pulled, pullFailed, prefer,
+    ...(refusals.length ? { refusals } : {}), ...(writeFailures.length ? { writeFailures } : {}) };
+  if (pushed + pulled === 0 && pushFailed + pullFailed > refusals.length) {
+    const failed = `${pushFailed + pullFailed} operation(s) failed.`;
+    throw projectApplyFailure(unconfirmed.length ? `Sync confirmed no writes; ${failed}${uncertain}` : `Sync wrote nothing; ${failed}`,
+      refusals, writeFailures);
   }
   return result;
 }
@@ -7078,7 +8861,7 @@ export function isMutatingGithubCommand(command: string, options: Record<string,
 // ---------------------------------------------------------------------------
 
 const IMPORT_FLAGS = [
-  { long: "--adopt-cited", description: "Opt in to normalized, anchored citation adoption (default: off). Set github_url to explicitly link an owner; default imports only report citation candidates" },
+  { long: "--adopt-cited", description: "Opt in to anchored citation adoption and eligible gated duplicate delivery links (default: off). Set github_url to explicitly link an owner" },
   { long: "--issue", value_name: "N[,N...]", description: "Fetch exactly these issue numbers, #N, or same-repo owner/repo#N references; conflicts with --state/--all/--labels/--since/--assignee/--milestone/--limit. Missing numbers fail before writes (reported by --dry-run); PRs require --include-prs" },
   { long: "--limit", value_name: "n", description: "Positive list-mode issue cap, newest-updated first; reports limit and truncated when more exist (one extra matching issue is fetched to check). Invalid with --issue" },
   { long: "--all", description: "Include closed issues (shorthand for --state all)" },
@@ -7094,13 +8877,14 @@ const IMPORT_FLAGS = [
   { long: "--comments-mode", value_name: "body|annotations|both", description: "How to persist fetched GitHub comments: `body` (default, embed in item body), `annotations` (sync to the pm item's native comments collection), or `both`. `annotations`/`both` preserve the GitHub creation time and dedupe by GitHub comment id" },
   { long: "--atomic", description: "Commit the complete import as one workspace-writer-locked, crash-resumable transaction (pm-cli >=2026.7.20); compensate applied mutations on failure and report incomplete compensation" },
   { long: "--link-deps", description: "After import, map dependency references in issue bodies (`Blocked by #N`, `Depends on owner/repo#N`, `Blocks #N`) to pm dependency edges between the linked items. Idempotent; skips self- and unresolved references; ordering cycles are reported (via the SDK ordering-cycle advisory), not rejected" },
-  { long: "--gate", description: "Fail-closed privacy gate: verify plan completeness and explicit-identity idempotency before the write, then scan the proposed tracker change for credentials, personal data, and host paths after it; any finding (or unreadable scan input) fails the import so nothing is ever pushed" },
+  { long: "--gate", description: "Fail-closed privacy gate: verify plan completeness and explicit-identity idempotency before writing, and validate workflow policy in a staged tracker when available. An atomic preview reports mutationValidation: unavailable when a matched item needs an update and has no restorable history. Scan the tracker diff before and after the import write phase for credentials, personal data, and host paths. Any finding or unreadable scan input fails the import." },
+  { long: "--expect-source", value_name: "sha256", description: "Require the source_snapshot returned by a gated preview before writing items, comments or dependencies" },
   { long: "--dry-run", description: "Preview without writing" },
   { long: "--type", value_name: "type", description: "Override pm item type (default: Issue)" },
 ];
 
 const EXPORT_FLAGS = [
-  { long: "--allow-reference-tags", description: "Deprecated compatibility flag; reference tags never establish links. Set github_url explicitly." },
+  { long: "--allow-reference-tags", description: "Deprecated compatibility flag; reference tags grant no GitHub write authority. Set github_url explicitly." },
   { long: "--form", value_name: "path", description: "Enforce a selected repository issue form before any export writes" },
   { long: "--form-ref", value_name: "revision", description: "Explicit repository revision containing the selected form" },
   { long: "--form-answers", value_name: "json", description: "JSON map of form answer IDs to strings or string arrays" },
@@ -7116,7 +8900,7 @@ const EXPORT_FLAGS = [
 ];
 
 const SYNC_FLAGS = [
-  { long: "--allow-reference-tags", description: "Deprecated compatibility flag; reference tags never establish links. Set github_url explicitly." },
+  { long: "--allow-reference-tags", description: "Deprecated compatibility flag; reference tags grant no GitHub write authority. Set github_url explicitly." },
   { long: "--repo", value_name: "owner/repo", description: "Target GitHub repo (required)" },
   { long: "--ids", value_name: "pm-1,pm-2", description: "Only sync these pm item IDs (comma-separated)" },
   { long: "--dry-run", description: "Preview the close/reopen plan without mutating GitHub" },
@@ -7177,7 +8961,7 @@ const defineExtension = <TModule extends ExtensionModule>(module: TModule): TMod
 
 export default defineExtension({
   name: "pm-github",
-  version: "2026.11.26",
+  version: "2026.12.6",
 
   activate(api: ExtensionApi) {
     // -----------------------------------------------------------------------
@@ -7269,7 +9053,7 @@ export default defineExtension({
     // SAFE BY DEFAULT: previews the create/update plan and writes NOTHING.
     // Real writes happen only with --apply (or --no-dry-run / legacy --push)
     // AND a token AND --repo <owner/repo>. With --repo, items already linked to
-    // an issue in that repo (via the `gh:repo#N` provenance tag) are UPDATEd
+    // an issue in that repo by explicit identity or a confirmed export are UPDATEd
     // (upsert) rather than duplicated. --json returns the plan object; we never
     // write our own stdout in JSON mode (pm renders the return value).
     // -----------------------------------------------------------------------
@@ -7277,7 +9061,7 @@ export default defineExtension({
       description:
         "Export pm items as GitHub issues. SAFE BY DEFAULT: prints a create/update " +
         "plan and writes NOTHING. Use --apply --repo <owner/repo> to write to " +
-        "GitHub; linked items are updated instead of duplicated.",
+        "GitHub. Confirmed creates record the issue number. Uncertain delivery blocks another create.",
       intent: "export pm items as GitHub issues",
       examples: [
         "pm github export --repo unbraind/pm-cli",
@@ -7340,7 +9124,7 @@ export default defineExtension({
           // Map remote matches back through shared unique ownership. Prefer
           // the runtime-provided documents (already the current corpus); fall
           // back to a fresh read if absent.
-          const docs = resolveSearchCorpus(qctx.documents, qctx.pm_root);
+          const docs = await resolveSearchCorpus(qctx.documents, qctx.pm_root);
           const index = indexByProvenance(docs, new Set(matchedNumbers.map(number => `${repo.toLowerCase()}#${number}`)));
           return mapSearchHits(matchedNumbers, repo, index);
         },
@@ -7353,23 +9137,16 @@ export default defineExtension({
     // the exact command to run. Triggers only when a github-linked item (one
     // carrying authoritative GitHub provenance) is closed/reopened.
     // -----------------------------------------------------------------------
-    api.hooks.afterCommand((ctx: AfterCommandHookContext) => {
+    api.hooks.afterCommand(async (ctx: AfterCommandHookContext) => {
       if (!process.env.PM_GITHUB_SYNC) return;
       if (!ctx.ok) return;
       if (ctx.command !== "close" && ctx.command !== "update") return;
       // Only nudge for items that are actually linked to GitHub.
       const id = ctx.args[0];
       if (!id || !ctx.pm_root) return;
-      const res = spawnSync(
-        "pm",
-        ["--path", ctx.pm_root, "--json", "show", id],
-        { encoding: "utf-8", maxBuffer: pmJsonMaxBuffer(), env: { ...process.env } },
-      );
-      if (res.status !== 0) return;
       let repo: string | undefined;
       try {
-        JSON.parse(res.stdout); // Compact show output is not ownership evidence.
-        const corpus = readPmItems(ctx.pm_root);
+        const corpus = await readGithubItems(ctx.pm_root);
         const item = corpus.find(item => item.id === id);
         if (!item) return;
         const owners = githubOwnedIdentityKeys(item, corpus);
@@ -7535,7 +9312,12 @@ export default defineExtension({
       arguments: [{ name: "owner/repo", required: true, description: "Expected repository boundary" }],
       flags: [{ long: "--limit", value_name: "N", description: "Maximum deliveries per batch, 1 to 100 (default 20)" }],
       async run(ctx: CommandHandlerContext) {
-        return withGithubInvocationScope(ctx.global.path, () => reconcileGithubWebhooks(ctx.pm_root, ctx.args[0] ?? "", ctx.options.limit === undefined ? 20 : Number(ctx.options.limit)));
+        try {
+          return await withGithubInvocationScope(ctx.global.path, () => reconcileGithubWebhooks(ctx.pm_root, ctx.args[0] ?? "", ctx.options.limit === undefined ? 20 : Number(ctx.options.limit)));
+        } catch (error) {
+          if (error instanceof WebhookRefusal && isGithubHttpRefusal(error.cause)) throw error.cause;
+          throw error;
+        }
       },
     });
 
@@ -7601,7 +9383,7 @@ export default defineExtension({
         "Run inside the repository holding the pm tracker, or pass --diff <file> for an explicit unified diff.",
         "A finding names the rule, item, field, and the sha256 of the matched content; allowlist that hash in .pm-github-gate-allowlist.json with a written reason after review.",
         "The gate scans only added lines — removed content cannot publish anything new.",
-        "pm github import --gate composes this gate into an import: plan completeness and provenance idempotency are verified before the write, the scan runs after it.",
+        "pm github import --gate composes this gate into an import: the preview checks completeness, provenance and workflow policy when mutation validation is available. Apply scans the resulting tracker diff.",
       ],
       async run(ctx: CommandHandlerContext) {
         const diffFile = optionString(ctx.options, "diff");
@@ -7646,14 +9428,13 @@ export default defineExtension({
         "Pass --repo <owner/repo> to verify a specific repo is reachable.",
       ],
       async run(ctx: CommandHandlerContext) {
-        const report = await runValidate(ctx);
+        const { httpRefusal, ...report } = await runValidate(ctx);
         const jsonMode = ctx.global.json === true;
         if (!jsonMode) {
           for (const line of report.messages) console.error(line);
         }
         if (!report.ok) {
-          // Surface a non-zero exit for scripts; the report still returns so
-          // --json consumers get structured detail.
+          if (httpRefusal) throw createPmCliExpectedError(report.messages.join(" "), { exitCode: EXIT_CODE.NOT_FOUND, context: httpRefusal.context });
           throw new CommandError(
             report.messages.join(" "),
             report.repo && report.repo_accessible === false ? EXIT_CODE.NOT_FOUND : EXIT_CODE.GENERIC_FAILURE,
@@ -7706,7 +9487,10 @@ export default defineExtension({
           }
           return ctx.global.json === true || ctx.options.full === true ? report : compactCloseoutReport(report);
         } catch (error) {
-          // A plain Error would make the host re-run the handler (repeating GitHub reads and remaining closes).
+          if (error instanceof Error && isGithubHttpRefusal(error.cause)) {
+            const { code, context, exitCode } = error.cause;
+            throw createPmCliExpectedError(`${error.message} (${code})`, { exitCode, context });
+          }
           throw new CommandError((error as Error).message, error instanceof CloseoutUsageError ? EXIT_CODE.USAGE : EXIT_CODE.GENERIC_FAILURE);
         }
       },
@@ -7744,7 +9528,7 @@ export default defineExtension({
       failure_hints: [
         "Set GITHUB_TOKEN/GH_TOKEN or run `gh auth login`; blockers reads live GitHub state.",
         "Pass --repo owner/repo so bare `#N`, `GH-N`, and `name#N` references resolve; imported items resolve against their own provenance repo.",
-        "Exit code 4 means at least one blocked item has a cleared or partially cleared blocker; nothing was changed — revalidate the item by hand.",
+        "Exit code 4 means at least one blocked item has a cleared or partially cleared blocker. Review the report, including any annotations added with --comment, and revalidate the item by hand.",
         "--comment never unblocks: it only appends one idempotent comment per cleared item.",
         "Use --ids <pm-1,pm-2> to scope revalidation; unknown IDs fail fast.",
       ],

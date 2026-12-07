@@ -9,7 +9,7 @@ import {
   type BulkItemMutation, type CommitItemMutationsOptions, type ItemMetadata,
 } from "@unbrained/pm-cli/sdk";
 import { readRefreshItems } from "./refresh.ts";
-import { githubOwnershipClaims } from "./import-ownership.ts";
+import { buildGithubOwnershipIndex, ownershipStateOf } from "./import-ownership.ts";
 import { serializeImportTags, githubLinkReferences, legacyGithubDescriptionIdentity } from "./import-fidelity.ts";
 
 /** Full certified metadata plus the explicitly requested body projection. */
@@ -46,17 +46,19 @@ function identity(value: string): string {
 function graph(items: readonly IdentityItem[]): { nodes: IdentityNode[]; edges: IdentityEdge[] } {
   const nodes: IdentityNode[] = [];
   const edges: IdentityEdge[] = [];
+  const index = buildGithubOwnershipIndex(items);
   for (const item of items) {
     const id = item.id!;
     const providers = [...new Set(Object.entries(item).filter(([key, value]) => /^(linear|jira|ado)_(?:.*_)?(?:id|key|url|identifier)$/i.test(key) && Boolean(value) && (typeof value !== "string" || value.trim() !== "")).map(([key]) => key.split("_")[0]!.toLowerCase()))].sort();
     const claims: IdentityEdge[] = [];
     for (const tag of item.tags) if (/^gh:[^/\s]+\/[^#\s]+#[1-9]\d*$/i.test(tag)) claims.push({ item: id, identity: identity(tag), source: "tag", strength: "mention" });
-    const ownership = githubOwnershipClaims(item);
+    const ownership = ownershipStateOf(index, item);
     for (const source of ["external_ref", "github_url"]) {
       const value = ownValue(item, source);
       if (typeof value !== "string") continue;
       const key = normalizeGithubClaim(value);
       if (key && ownership.claims.includes(key)) claims.push({ item: id, identity: `gh:${key}`, source, strength: "claim" });
+      else if (key && index.urlReferences.has(id) && source === "github_url") claims.push({ item: id, identity: `gh:${key}`, source, strength: "mention" });
       else if (source === "external_ref" && !/^gh:/i.test(value) && !parseGithubIssueUrl(value) && /^[a-z][a-z0-9_-]*:\S+$/i.test(value)) {
         claims.push({ item: id, identity: value, source, strength: "claim" });
       }
@@ -121,6 +123,9 @@ function plan(items: IdentityItem[], key: string, owner: string, detach: string)
     refuse("ambiguous_identity", "Inspect the graph and provider records. Select one independently declared owner and a duplicate carrying only a GitHub tag; conflicting source metadata requires manual provider review.");
   }
   if (typeof target.external_ref === "string" && identity(target.external_ref) === key) refuse("unsupported_repair", "The pinned SDK cannot clear core external_ref through audited item mutations. Repair that reference through its owning provider workflow; this command can detach GitHub tags only.");
+  if (!edges.some(edge => edge.item === detach && edge.identity === key && edge.source === "tag")) {
+    refuse("ambiguous_identity", "The duplicate must carry the matching GitHub tag before it can be detached.");
+  }
   const tags = target.tags!;
   const retained = tags.filter(tag => identity(tag) !== key);
   const changes: IdentityRepairPlan["changes"] = [{ field: "tags", before: tags, after: retained }];

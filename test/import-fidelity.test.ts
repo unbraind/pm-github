@@ -2,13 +2,14 @@
 import { createImportMirror, seedExistingItem } from "./helpers/import-mirror.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { get, create, update, WorkspaceTransactionInterruptedError, deleteItem, readHistorySnapshot, getHistoryPath, listAllComplete, certifyCompleteListResult, commitImportedItem, getItemPath, readSettings } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, parseImportOptions, runImport, type GhIssue, type PreparedGithubImport, type AtomicImportOptions } from "../index.ts";
-import { buildImportFidelity, fetchImportTimeline, importCloseReason, matchImportedIssue, readImportReleases, persistImportFidelity, selectImportContextIndex } from "../import-fidelity.ts";
+import { buildImportFidelity, fetchImportTimeline, importCloseReason, matchImportedIssue, readImportReleases, persistImportFidelity, selectImportContextIndex, validateImportLifetime } from "../import-fidelity.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -63,6 +64,79 @@ async function importing(pmRoot: string, issue: GhIssue, atomic: boolean, dryRun
   });
 }
 
+const lifetime = { number: 7, created_at: "2026-11-24T18:00:00Z", updated_at: "2026-11-24T20:10:57Z", closed_at: "2026-11-24T21:11:02+01:00" };
+
+test("source lifetime skew accepts the inclusive bound across a minute and UTC offset", () => {
+  assert.equal(validateImportLifetime(lifetime), Date.parse(lifetime.closed_at));
+});
+
+test("source lifetime skew reports invalid instants with a remedy", () => {
+  for (const override of [
+    { closed_at: "2026-11-24T20:11:02.001Z" }, { closed_at: "2026-11-24T17:59:59Z" },
+    { updated_at: "2026-11-24T17:59:59Z", closed_at: null }, { created_at: "2026-11-31T00:00:00Z" },
+    { closed_at: "" }, { updated_at: "arbitrary provider text" }, { created_at: 7 as unknown as string, closed_at: undefined },
+  ]) {
+    const source = { ...lifetime, ...override };
+    assert.throws(() => validateImportLifetime(source), (error: Error) => {
+      assert.match(error.message, /GitHub issue #7 has an invalid source lifetime/);
+      for (const [key, value] of Object.entries(source).filter(([key]) => key.endsWith("_at"))) {
+        const expected = value === null || value === undefined ? "absent" : (typeof value !== "string" || !value || value === "arbitrary provider text") ? "<invalid timestamp>" : value;
+        assert.ok(error.message.includes(`${key}=${expected}`), error.message);
+      }
+      assert.doesNotMatch(error.message, /arbitrary provider text/);
+      assert.match(error.message, /Check the GitHub issue and retry/);
+      return true;
+    });
+  }
+});
+
+test("source lifetime skew preserves both recorded pairs across gated preview, apply and repeat", async () => tracker(async (_directory, pmRoot) => {
+  const repo = "fixture/project";
+  const sources = ([
+    [140, "2026-11-04T00:56:49Z", "2026-11-24T20:10:57Z", "2026-11-24T20:10:59Z"],
+    [44, "2026-11-04T00:56:57Z", "2026-11-24T20:10:49Z", "2026-11-24T20:10:51Z"],
+  ] as const).map(([number, created_at, updated_at, closed_at]) => ({
+    ...recorded("pm-beads-85"), number, title: `Issue ${number}`, body: null,
+    html_url: `https://github.com/${repo}/issues/${number}`, created_at, updated_at, closed_at,
+  }));
+  const sync = async (issues: GhIssue[], dryRun: boolean) => (await captureStderr(() => runImport(repo, pmRoot,
+    parseImportOptions({ state: "all", atomic: true, gate: true, "dry-run": dryRun }),
+    { fetchIssues: async () => issues, resolveToken: () => undefined }))).result;
+  // Preview and apply see the same sampled instants on opposite sides of the bound.
+  const withinBound = randomInt(1, 5_001);
+  const mixed = sources.map((source, index) => ({
+    ...source, closed_at: new Date(Date.parse(source.updated_at) + withinBound + index * 5_000).toISOString(),
+  }));
+  for (const dryRun of [true, false]) {
+    await assert.rejects(sync(mixed, dryRun), /#44 has an invalid source lifetime/);
+    assert.deepEqual(await listItems(pmRoot), []);
+  }
+  const preview = await sync(sources, true);
+  assert.deepEqual(await listItems(pmRoot), []);
+  const applied = await sync(sources, false);
+  assert.equal("imported" in applied && applied.imported, 2);
+  assert.ok("plan" in preview && "plan" in applied);
+  assert.deepEqual(preview.plan, applied.plan);
+  assert.deepEqual(preview.plan?.map(entry => "github_created_at" in entry
+    ? [entry.issue, entry.github_created_at, entry.github_updated_at, entry.github_closed_at] : entry),
+  sources.map(source => [source.number, source.created_at, source.updated_at, source.closed_at]));
+  const items = await listItems(pmRoot);
+  assert.equal(items.length, 2);
+  for (const source of sources) {
+    const item = items.find(item => item.github_number === source.number)!;
+    for (const field of ["created_at", "updated_at", "closed_at"] as const) {
+      assert.equal(item[`github_${field}`], source[field]);
+    }
+    assert.equal(item.closed_at, source.closed_at);
+  }
+  const history = () => items.map(item => readFileSync(getHistoryPath(pmRoot, item.id), "utf8"));
+  const before = history();
+  const repeated = await sync(sources, false);
+  assert.equal("unchanged" in repeated && repeated.unchanged, true);
+  assert.deepEqual(await listItems(pmRoot), items);
+  assert.deepEqual(history(), before);
+}));
+
 for (const atomic of [false, true]) {
   for (const [fixtureIndex, name] of ["pm-beads-85", "pm-brief-135", "pm-brief-84", "pm-context-81", "pm-csv-86", "pm-csv-134", "pm-slack-standup-45"].entries()) {
     if (atomic !== (fixtureIndex % 2 === 1)) continue;
@@ -93,14 +167,13 @@ for (const atomic of [false, true]) {
       assert.equal(item.github_state, "closed");
       assert.equal(item.github_updated_at, issue.updated_at);
       const history = await readHistorySnapshot(getHistoryPath(pmRoot, local.id!), local.id!);
-      // A fresh atomic mirror writes create + fenced finalization only; the
-      // removed forced re-close was the extra entry that invented closed_at.
-      assert.ok(history.entries.length >= (atomic && !checkRetry ? 2 : 3));
       assert.equal(history.entries.at(-1)!.op, "import");
-      if (atomic && !checkRetry) {
+      if (checkRetry) {
+        assert.ok(history.entries.length >= 3, "the older mirror retains its prior history");
+      } else {
+        assert.deepEqual(history.entries.map(entry => entry.op), ["create", "import"]);
         const closedAtWrites = history.entries.flatMap(entry => entry.patch.filter(patch => patch.path === "/metadata/closed_at" && patch.value !== undefined).map(patch => patch.value));
-        assert.deepEqual([...new Set(closedAtWrites)].filter(value => value !== issue.closed_at), [], "a fresh atomic mirror never records an import-time closed_at");
-        assert.ok(closedAtWrites.includes(issue.closed_at), "a fresh atomic mirror records the source closed_at in history");
+        assert.deepEqual(closedAtWrites, [issue.closed_at], "a fresh mirror records only the source closure instant");
       }
       if (checkRetry) {
         await importing(pmRoot, issue, atomic);

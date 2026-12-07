@@ -8,6 +8,7 @@ import { normalizeItemId, getHistoryPath, PmClient } from "@unbrained/pm-cli/sdk
 import { normalizeImportValue } from "../import-fidelity.ts";
 import { deriveAtomicItemId, parseImportOptions, runImport, type GhIssue } from "../index.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
+import { appendedHistory } from "./helpers/history-assertions.ts";
 
 test("GH-1614 importer normalization preserves literal typed assignee identities", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "github-typed-identities-"));
@@ -67,7 +68,7 @@ test("GH-1614 plain create and update preserve literal assignments and repeat wi
 });
 
 
-test("GH-1614 existing owner restores literal source assignee after update then close", async (t) => {
+test("GH-1614 existing owner retains the literal source assignee throughout source closure", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "github-existing-close-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const root = join(cwd, "tracker");
@@ -96,15 +97,15 @@ test("GH-1614 existing owner restores literal source assignee after update then 
     assert.equal(current.assignee, "none");
     assert.equal(current.sprint, "null");
     const history = readFileSync(historyPath, "utf8");
-    assert.ok(history.startsWith(historyBefore), "retain the existing owner's history");
-    const events = history.slice(historyBefore.length).trim().split("\n").map(line => JSON.parse(line) as {
-      op: string; patch: { op: string; path: string; value?: unknown }[];
-    });
+    const events = appendedHistory(historyBefore, history);
     const update = events.findIndex(event => event.op === "update");
-    const close = events.findIndex(event => event.op === "close");
-    const restore = events.findIndex(event => event.op === "import");
-    assert.ok(update >= 0 && close > update && restore > close, "native update then close precede source restoration");
-    assert.ok(events[close]!.patch.some(patch => patch.op === "remove" && patch.path === "/metadata/assignee"), "native close clears the assignee");
-    assert.ok(events[restore]!.patch.some(patch => patch.path === "/metadata/assignee" && patch.value === "none"), "source finalization restores the literal assignee");
+    const finalize = events.findIndex(event => event.op === "import");
+    assert.ok(update >= 0 && finalize > update, "native update precedes source finalization");
+    assert.ok(events[update]!.patch.some(patch => patch.path === "/metadata/assignee" && patch.value === "none"));
+    assert.ok(events[finalize]!.patch.some(patch => patch.path === "/metadata/status" && patch.value === "closed"));
+    assert.ok(events.every(event => event.op !== "close") &&
+      events.slice(update + 1).every(event => event.patch.every(patch =>
+        patch.path !== "/metadata/assignee" || (patch.op !== "remove" && patch.value === "none"))),
+      "source finalization preserves literal ownership at every history revision");
   });
 });

@@ -10,6 +10,7 @@ import { decode } from "@toon-format/toon";
 import { normalizeItemId, certifyCompleteListResult, create, get, getHistoryPath, listAllComplete, mutateItem, parseTags, toImportTags, decodePmTableRows, readHistoryEntries, verifyHistoryEntries, type PmTableCellEncoding, type PmEncodedTableRows, readSettings, schemaAddStatus, schemaAddType } from "@unbrained/pm-cli/sdk";
 import { deriveAtomicItemId, decodeCompletePmItems, parseImportOptions, runImport, githubLabelsToTags, planGithubLabelMigration, type GhIssue } from "../index.ts";
 import { normalizeImportValue, readImportTypeNames, serializeImportTags } from "../import-fidelity.ts";
+import { projectItemTag } from "../projects.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { withPackedFixture } from "./helpers/packed-fixture.ts";
 import { jsonResponse, withMockGithub } from "./helpers/mock-github-server.ts";
@@ -175,7 +176,7 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
     await run(cli, ["--path", pmRoot, "package", "install", join(base, packed[0].filename), "--project"]);
     await run(cli, ["--path", pmRoot, "create", "--title", "Native", "--id", deriveAtomicItemId("fixture/project", 2, "fixture-", normalizeItemId), "--type", "issue", "--tags", "gh:fixture/project#2",
       "--author", "pm-github", "--description", "GH issue #2: https://github.com/fixture/project/issues/2"]);
-    let payload = [issue(1, labelSets.flat()), issue(2, labelSets.flat())];
+    let payload = [issue(1, labelSets.flat()), { ...issue(2, labelSets.flat()), closed_at: "2026-10-02T00:00:02Z" }];
     /** Switch source snapshots after the preceding real CLI calls have completed. */
     const selectPayload = (next: GhIssue[]) => { payload = next; };
     await withMockGithub((request, response) => jsonResponse(response, 200, request.url === "/graphql"
@@ -203,6 +204,17 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
           assert.deepEqual(item.tags.filter(tag => !tag.startsWith("gh:fixture/project#")), toImportTags(labelSets.flat().join(",")));
           assert.equal(item.tags.filter(tag => tag.startsWith("gh:fixture/project#")).length, 1);
         }
+      }
+      const invalid = { ...issue(9, []), closed_at: "2026-10-02T00:00:05.001Z" };
+      selectPayload([issue(8, []), invalid]);
+      for (const [bin, argv] of [["npm", ["exec", "--offline", "--", "pm", ...args, "--json"]], ["bun", ["--bun", cli, ...args]]] as const) {
+        const failure = await boundedCli(bin, [...argv], root, environment);
+        assert.equal(failure.code, 1, failure.stderr);
+        const diagnostic = bin === "npm" ? JSON.parse(failure.stderr.slice(failure.stderr.search(/^\{$/m))).detail : failure.stderr;
+        for (const detail of ["GitHub issue #9", invalid.created_at, invalid.updated_at, invalid.closed_at, "retry"]) {
+          assert.ok(diagnostic.includes(detail), diagnostic);
+        }
+        assert.equal(durable(pmRoot), before);
       }
       await run(cli, ["--path", pmRoot, "create", "--title", "Plain native", "--id", deriveAtomicItemId("fixture/project", 4, "fixture-", normalizeItemId), "--type", "issue", "--tags", "gh:fixture/project#4",
         "--author", "pm-github", "--description", "GH issue #4: https://github.com/fixture/project/issues/4"], root, environment);
@@ -276,6 +288,68 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
       assert.equal(problem.code, "github_import_owner_conflict");
       assert.match(problem.detail, /fixture\/project#2.*other\/project#8/);
       assert.equal(durable(pmRoot), relinked, "The actual packed CLI must preserve the relinked item and its history");
+      selectPayload([issue(1, labelSets.flat())]);
+      const mirror = deriveAtomicItemId("fixture/project", 1, "fixture-", normalizeItemId);
+      for (const atomic of [true, false]) for (const bin of ["npm", "bun"]) for (const json of [true, false]) {
+        const format = json ? ["--json"] : [];
+        const local = `fixture-reference-${atomic ? "atomic-" : ""}${bin}-${json ? "json" : "toon"}`;
+        const importArgs = atomic ? args : plainArgs;
+        /** Run this consumer's normal pm entry point in its selected format. */
+        const pm = (argv: string[]) => run(bin, bin === "npm" ? ["exec", "--offline", "--", "pm", ...argv, ...format]
+          : ["--bun", cli, ...argv, ...format], root, environment);
+        await pm(["--path", pmRoot, "create", "--title", local, "--id", local, "--type", "chore", "--tags", "gh:fixture/project#1"]);
+        const snapshot = durable(pmRoot);
+        const preview = await pm([...importArgs, "--dry-run"]);
+        const edges = [{ issue: 1, item: mirror, local_item: local, kind: "related" }];
+        const parse = (output: string) => (json ? JSON.parse(output) : decode(output)) as { local_issue_references?: object[]; transactionId?: string };
+        assert.deepEqual(parse(preview).local_issue_references, edges);
+        assert.equal(durable(pmRoot), snapshot);
+        const receipt = parse(await pm(importArgs));
+        assert.deepEqual(receipt.local_issue_references, edges);
+        const get = await pm(["--path", pmRoot, "get", mirror, "--full"]);
+        assert.match(get, new RegExp(local));
+        const deps = await pm(["--path", pmRoot, "deps", local, "--format", "context", "--kind", "related"]);
+        assert.match(deps, new RegExp(mirror));
+        const context = await pm(["--path", pmRoot, "context", "--section", "activity"]);
+        if (atomic) {
+          assert.ok(receipt.transactionId);
+          const marker = `bulk-item-transaction ${receipt.transactionId} `;
+          const events = await readHistoryEntries(getHistoryPath(pmRoot, mirror), mirror);
+          const updateEvent = events.find(event => event.op === "update" && event.message?.startsWith(marker));
+          assert.ok(updateEvent?.message);
+          assert.ok(context.includes(updateEvent.message), context);
+          assert.match(JSON.stringify(updateEvent.patch), new RegExp(local));
+          assert.match(JSON.stringify(updateEvent.patch), /"kind":"related"/);
+        } else {
+          assert.match(context, new RegExp(`Related to local items ${local}`));
+        }
+        const linked = durable(pmRoot);
+        assert.equal(parse(await pm(importArgs)).local_issue_references, undefined);
+        assert.equal(durable(pmRoot), linked);
+      }
+    });
+    const tags = ["first", "second"].map(card => projectItemTag({ owner: "fixture", number: 5 }, card));
+    await create({ title: "Two board links", type: "Task", tags: tags.join(",") }, { pmRoot, noExtensions: true });
+    const beforeProjects = durable(pmRoot);
+    await withMockGithub((_request, response, body) => {
+      const { query } = JSON.parse(body);
+      if (query.includes("projectV2(number:")) {
+        jsonResponse(response, 200, { data: { organization: { projectV2: { id: "board", title: "Packed fixture board" } } } });
+      } else {
+        assert.match(query, /items\(first:/);
+        const nodes = ["first", "second"].map(card => ({ id: card, content: { __typename: "DraftIssue", title: card } }));
+        jsonResponse(response, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } });
+      }
+    }, async server => {
+      const args = ["--path", pmRoot, "github", "project", "import", "fixture/5"];
+      const environment = { ...env, PM_GITHUB_API_BASE: server.baseUrl };
+      const npm = await boundedCli("npm", ["exec", "--offline", "--", "pm", ...args, "--json"], root, environment);
+      const bun = await boundedCli("bun", ["--bun", cli, ...args, "--output-format", "toon"], root, environment);
+      assert.equal(npm.code, 2, npm.stderr);
+      assert.equal(bun.code, 2, bun.stderr);
+      assert.match(npm.stdout + npm.stderr, /github_project_link_conflict/);
+      assert.match(bun.stdout + bun.stderr, /Multiple project cards claim the same tracker item/);
+      assert.equal(durable(pmRoot), beforeProjects);
     });
   });
 });

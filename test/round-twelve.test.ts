@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 /** Complete review regressions use real SDK trackers, native writes and HTTP transport. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -10,12 +11,13 @@ import {
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { runImport, parseImportOptions, prepareGithubImport, importGithubAtomic, deriveAtomicItemId,
-  readGithubImportPlan, listRetainedGithubImportPlans, applyPullEntry, type GhIssue, type PmItem, type GhComment } from "../index.ts";
+  readGithubImportPlan, listRetainedGithubImportPlans, applyPullEntry, importCommentSyncLockPath, type GhIssue, type PmItem } from "../index.ts";
 import { selectRefreshTargets, runRefresh } from "../refresh.ts";
 import { githubOwnershipClaims, withGithubImportOwners, withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
-import { buildProjectPullPlan, buildProjectPushPlan, indexPmByIssue } from "../projects.ts";
+import { buildProjectPullPlan, buildProjectPushPlan, indexPmByIssue, projectItemTag } from "../projects.ts";
 import { writeGithubStateAtomic } from "../durable-state.ts";
 import { captureStderr, withEnv, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
+import { appendedHistory } from "./helpers/history-assertions.ts";
 
 const repo = "o/r";
 const source: GhIssue = { number: 7, title: "Public source", body: "Public body", state: "open", labels: [], user: null,
@@ -75,24 +77,30 @@ for (const kind of ["pull", "issues"]) test(`Round12 verified legacy ID retains 
 }));
 
 for (const relink of [false, true]) test(`Round12 atomic annotations recheck ownership during comment sync (${relink})`, async () => tracker(async root => {
-  let committed = false, pending: Promise<void> | undefined;
+  let relinked = false;
   const id = deriveAtomicItemId(repo, 7, (await readSettings(root)).id_prefix, normalizeItemId);
-  const incoming = new Proxy<GhComment[]>([{ id: 1, body: "Source comment", created_at: source.updated_at, user: { login: "fixture" } }], {
-    get(target, key, receiver) {
-      if (key === "length" && committed && relink && !pending) pending = change(root, id, { github_repo: "other/project", github_number: 8, github_url: "https://github.com/other/project/issues/8" });
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined, async () => incoming, { items: [], releases: [], timeline: async () => [] }))!;
+  const lock = importCommentSyncLockPath(root, id);
+  const incoming = [{ id: 1, body: "Source comment", created_at: source.updated_at, user: { login: "fixture" } }];
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined,
+    async () => incoming, { items: [], releases: [], timeline: async () => [] }))!;
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
-    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onWrite: [], onIndex: [], onRead: [{ layer: "project", name: "await-peer-relink", run: async context => {
-      if (pending && context.path.endsWith(`${id}.toon`)) await pending;
-    } }] });
-    const action = () => importGithubAtomic(root, repo, [entry], { onTransition: context => { if (context.transition === "committed") committed = true; } });
-    if (relink) await assert.rejects(action, /current owner|ownership|committed journal/);
-    else await action();
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], beforeMutation: [], onWrite: [], onIndex: [],
+      onRead: [{ layer: "project", name: "relink-during-annotation", run: async context => {
+        if (!relink || relinked || !context.path.endsWith(`${id}.toon`) || !existsSync(lock)) return;
+        // The annotation lock is held, and the native annotation write has yet to lock the item.
+        relinked = true;
+        await change(root, id, { github_repo: "other/project", github_number: 8, github_url: "https://github.com/other/project/issues/8" });
+      } }] });
+    const action = () => importGithubAtomic(root, repo, [entry], { gate: true });
+    if (relink) {
+      const { stderr } = await captureStderr(() => assert.rejects(action, /1 planned write\(s\) failed/));
+      assert.match(stderr.join("\n"), /comment 1 sync failed.*(?:ownership|current owner)/i);
+    } else await action();
   });
-  if (pending) await pending;
+  assert.equal(relinked, relink);
+  const { item } = await get(id, { full: true }, { pmRoot: root });
+  if (relink) assert.equal(item.github_repo, "other/project");
+  else assert.deepEqual(githubOwnershipClaims(item).owners, [`${repo}#${source.number}`]);
   assert.equal((await comments(id, {}, { pmRoot: root })).comments.length, relink ? 0 : 1);
 }));
 
@@ -153,10 +161,12 @@ for (const duplicate of [true, false]) test(`Round12 scoped project pull checks 
   const other = (await create({ title: "Peer", type: "Chore" }, { pmRoot: root })).item;
   await change(root, other.id, { external_ref: duplicate ? "gh:o/r#7" : "gh:o/r#8" });
   const before = await bytes(root, first.id);
+  const project = { id: "project", title: "Board", url: "https://example.test/board", statusField: { id: "status", name: "Status", options: [{ id: "progress", name: "In Progress" }] } };
+  const nodes = [{ id: "board", fieldValueByName: { name: "In Progress", optionId: "progress" }, content: { __typename: "Issue", title: "Board source", number: 7, repository: { nameWithOwner: repo } } }];
   await withMockGithub((_request, response, body) => {
-    const query = JSON.parse(body).query as string;
-    jsonResponse(response, 200, query.includes("projectV2(number:") ? { data: { user: { projectV2: { id: "project", title: "Board", url: "https://example.test/board", statusField: { id: "status", name: "Status", options: [{ id: "progress", name: "In Progress" }] } } } } }
-      : { data: { node: { items: { pageInfo: { hasNextPage: false }, nodes: [{ id: "board", fieldValueByName: { name: "In Progress", optionId: "progress" }, content: { __typename: "Issue", title: "Board source", number: 7, repository: { nameWithOwner: repo } } }] } } } });
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
   }, async () => {
     const action = () => harness.then(h => h.runCommand({ command: "github project sync", args: ["o/1"], options: { pull: true, apply: true, ids: first.id }, pmRoot: root, global: { json: true } }));
     if (duplicate) await assert.rejects(action, { code: "github_import_owner_conflict" });
@@ -198,10 +208,124 @@ for (const conflicting of [true, false]) test(`Round12 project pull rechecks pee
   const entry = buildProjectPullPlan(items, { owner: "o", number: 1 }, [{ id: "board", statusName: "In Progress", content: { typename: "Issue", title: "Board", repo, number: 7 } }]).entries[0]!;
   await change(root, peer.id, { external_ref: conflicting ? "gh:o/r#7" : "gh:o/r#8" });
   const before = await bytes(root, local.id);
-  const result = await applyPullEntry(entry, root);
+  const result = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(result.changed, !conflicting);
   if (conflicting) { assert.match(result.error!, /claimed by/); assert.deepEqual(await bytes(root, local.id), before); }
   else assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "in_progress");
+}));
+
+for (const peerClaim of ["none", "moved", "competing"] as const) test(`Projects pull rechecks draft card ownership before closing (${peerClaim})`, async () => tracker(async root => {
+  const ref = { owner: "o", number: 1 };
+  const tag = projectItemTag(ref, "board-card");
+  const local = (await create({ title: "Original card owner", type: "Chore", tags: tag }, { pmRoot: root })).item;
+  const peer = (await create({ title: "Another item", type: "Chore" }, { pmRoot: root })).item;
+  const records = (await listAllComplete({}, { pmRoot: root })).items;
+  const entry = buildProjectPullPlan(records, ref, [{ id: "board-card", statusName: "Done", content: { typename: "DraftIssue", title: "Board" } }]).entries[0]!;
+  if (peerClaim !== "none") await change(root, peer.id, { tags: [tag] });
+  if (peerClaim === "moved") await change(root, local.id, { tags: [] });
+  const before = await bytes(root, local.id);
+  if (peerClaim === "none") {
+    const detached = await applyPullEntry(structuredClone(entry), root, { verifyBoard: async () => assert.fail("Detached plan cannot reach GitHub") });
+    assert.equal(detached.outcome, "not_attempted");
+    assert.match(detached.error!, /Missing Projects pull authority/);
+    assert.deepEqual(await bytes(root, local.id), before);
+  }
+  const outcome = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
+  assert.equal(outcome.changed, peerClaim === "none", outcome.error ?? "Unexpected project result");
+  if (peerClaim === "none") assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "closed");
+  else {
+    assert.match(outcome.error!, /project card/i);
+    assert.deepEqual(await bytes(root, local.id), before);
+  }
+}));
+
+for (const operation of ["create", "update"] as const) test(`Projects import rejects a card claimed inside the native ${operation} boundary`, async () => tracker(async root => {
+  const tag = projectItemTag({ owner: "o", number: 1 }, "card");
+  const local = operation === "update" ? (await create({ title: "Original item", type: "Chore", tags: tag }, { pmRoot: root })).item : undefined;
+  const peer = (await create({ title: "Claiming peer", type: "Chore" }, { pmRoot: root })).item;
+  const before = local ? await bytes(root, local.id) : undefined;
+  let competed = false;
+  const ext = await harness;
+  await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [
+      { layer: "project", name: "project-card-race", run: async context => {
+        if (competed || context.operation !== operation) return;
+        competed = true;
+        await change(root, peer.id, { tags: [tag] });
+      } },
+    ] });
+    const project = { id: "board", title: "Fixture board" };
+    const nodes = [{ id: "card", content: { __typename: "DraftIssue", title: "Changed name" } }];
+    await withMockGithub((_req, response, body) => {
+      const { query, variables } = JSON.parse(body);
+      jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+        : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
+    }, async () => {
+      const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
+        command: "github project import", args: ["o/1"], pmRoot: root,
+      }), /Imported 0 project item/));
+      assert.match(stderr.join("\n"), /claim the same project card/);
+    });
+  });
+  assert.equal(competed, true);
+  assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, local ? 2 : 1);
+  if (local) assert.deepEqual(await bytes(root, local.id), before);
+}));
+
+for (const shape of [
+  { name: "wrapped issue", typename: "Issue", description: "GH issue #7: https://github.com/o/r/issues/7 · native notes", kind: "issues" },
+  { name: "wrapped pull request", typename: "PullRequest", description: "GH PR #7: https://github.com/o/r/pull/7", kind: "pull" },
+  { name: "tagged draft", typename: "DraftIssue", description: "GitHub issue: https://www.github.com/O/R/issues/7/", kind: "issues" },
+  { name: "explicit issue plus matching legacy declaration", typename: "Issue", description: "GH issue #7: https://github.com/o/r/issues/7", kind: "issues", explicit: true },
+  { name: "explicit issue plus unrelated declaration", typename: "Issue", description: "GH issue #8: https://github.com/o/r/issues/8", kind: "issues", explicit: true, replace: true },
+] as const) test(`Projects import preserves applicable legacy ownership on update and repeat (${shape.name})`, async () => tracker(async root => {
+  const local = (await create({ title: "Before board import", type: "Chore", description: shape.description,
+    ...(shape.typename === "DraftIssue" ? { tags: projectItemTag({ owner: "o", number: 1 }, "card") } : {}),
+  }, { pmRoot: root })).item;
+  if ("explicit" in shape) await change(root, local.id, { github_url: source.html_url });
+  const initial = await bytes(root, local.id);
+  const ext = await harness;
+  const done = { id: "done", name: "Done" };
+  const project = { id: "board", title: "Fixture board", statusField: { id: "status", name: "Status", options: [done] } };
+  const renameOnClose = shape.typename === "DraftIssue";
+  let statusReads = 0;
+  const nodes = [{
+    id: "card", fieldValueByName: { name: done.name, optionId: done.id }, content: { __typename: shape.typename, title: "After board import", body: "New board body",
+      ...(shape.typename !== "DraftIssue" ? { number: 7, repository: { nameWithOwner: repo } } : {}),
+    },
+  }];
+  await withMockGithub((_request, response, body) => {
+    const { query, variables } = JSON.parse(body);
+    const liveProject = query.includes("nodes(ids:") && renameOnClose && ++statusReads === 2
+      ? { ...project, statusField: { ...project.statusField, options: [{ ...done, name: "Shipped" }] } } : project;
+    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, liveProject, nodes)
+      : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
+  }, async () => {
+    const run = async (options: Record<string, boolean> = {}) => (await ext.runCommand({ command: "github project import", args: ["o/1"], pmRoot: root, options })).result;
+    assert.deepEqual(await run({ "dry-run": true }), { dryRun: true, project: "o/1", wouldImport: 0, wouldUpdate: 1, planned: 1 });
+    assert.deepEqual(await bytes(root, local.id), initial);
+    if (renameOnClose) {
+      const refused = await run() as { refusals: Array<{ outcome: string; priorWrite: string }> };
+      assert.equal(refused.refusals?.[0]?.outcome, "project_status_option_changed");
+      assert.equal(refused.refusals[0]!.priorWrite, "tracker_content_updated");
+      assert.equal((await get(local.id, {}, { pmRoot: root })).item.status, "open");
+    }
+    assert.deepEqual(await run(), { imported: 0, updated: 1, skipped: 0, project: "o/1", planned: 1 });
+    const item = (await get(local.id, {}, { pmRoot: root })).item;
+    assert.equal(item.title, "After board import");
+    assert.equal(item.status, "closed");
+    if (shape.typename === "DraftIssue") assert.equal(item.body?.trim(), "New board body");
+    assert.deepEqual(githubOwnershipClaims(item).owners, ["o/r#7"]);
+    assert.deepEqual(githubOwnershipClaims(item).kinds, [shape.kind]);
+    if ("replace" in shape) assert.match(item.description!, /^GH project item o\/1/);
+    else assert.equal(item.description, shape.description);
+    const after = await bytes(root, local.id);
+    const history = appendedHistory(Buffer.from(initial[1]!, "hex").toString("utf8"), Buffer.from(after[1]!, "hex").toString("utf8"));
+    assert.deepEqual(history.map(row => row.op), ["update", "close"]);
+    assert.deepEqual(await run({ "dry-run": true }), { dryRun: true, project: "o/1", wouldImport: 0, wouldUpdate: 0, planned: 1 });
+    assert.deepEqual(await run(), { imported: 0, updated: 0, skipped: 0, project: "o/1", planned: 1 });
+    assert.deepEqual(await bytes(root, local.id), after);
+  });
 }));
 
 for (const selectedConflicts of [false, true]) test(`Round12 scoped project pull ignores conflicts confined to unselected items (selected conflicts: ${selectedConflicts})`, async () => tracker(async root => {
@@ -222,6 +346,26 @@ for (const selectedConflicts of [false, true]) test(`Round12 scoped project pull
     const plan = buildProjectPullPlan(scoped, { owner: "o", number: 1 }, board, undefined, undefined, corpus);
     assert.deepEqual(plan.entries.map(entry => entry.pmId), [selected.id]);
   }
+}));
+
+test("Projects pull refuses a derived competing claim outside the selected items", async () => tracker(async root => {
+  const ref = { owner: "o", number: 1 };
+  const card = { id: "board", statusName: "Done", content: { typename: "Issue" as const, title: "Board", repo, number: 7 } };
+  const selected = (await create({ title: "Tagged board item", type: "Chore", tags: projectItemTag(ref, card.id) }, { pmRoot: root })).item;
+  const peer = (await create({ title: "Unselected contradictory peer", type: "Chore" }, { pmRoot: root })).item;
+  await change(root, peer.id, { github_repo: repo, github_url: "https://github.com/other/project/issues/9" });
+  const initial = (await listAllComplete({}, { pmRoot: root })).items;
+  const scoped = initial.filter(item => item.id === selected.id);
+  const [entry] = buildProjectPullPlan(scoped, ref, [card], undefined, undefined, initial).entries;
+  assert.equal(entry?.pmId, selected.id, "an unrelated derived claim leaves the unowned card writable");
+  await change(root, peer.id, { github_url: "https://github.com/other/project/issues/7" });
+  const updated = (await listAllComplete({}, { pmRoot: root })).items;
+  const before = await bytes(root, selected.id);
+  assert.throws(() => buildProjectPullPlan(scoped, ref, [card], undefined, undefined, updated), { code: "github_project_link_conflict" });
+  const outcome = await applyPullEntry(entry!, root, { verifyBoard: async () => {} });
+  assert.equal(outcome.changed, false);
+  assert.match(outcome.error!, /claim the same project card/);
+  assert.deepEqual(await bytes(root, selected.id), before);
 }));
 
 // Documentation is part of the public identity contract, including these deliberate limits.

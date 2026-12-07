@@ -24,12 +24,12 @@ on:
         required: false
         default: ${{ github.repository }}
       adopt-cited:
-        description: "Opt in to conservative citation adoption; explicit github_url links take precedence"
+        description: "Opt in to conservative citation adoption and eligible duplicate delivery links. Explicit github_url links take precedence."
         type: boolean
         required: false
         default: false
       pm-github-version:
-        description: "Deprecated exact extension hold; omit to follow the workflow release (differing holds warn)"
+        description: "Deprecated exact extension hold; must support gated source_snapshot and --expect-source. Omit to follow the workflow release."
         type: string
         required: false
         default: ""
@@ -44,10 +44,10 @@ on:
         required: false
         default: "."
       post-import-script:
-        description: "Caller npm script after import. Required for generated paths on tracker changes. Otherwise a missing or empty script skips the hook"
+        description: "Caller npm post-script. Omit for automatic policy (no changelog hook on pm-changelog 2026.12.4+ unless generating artifacts). Empty disables the hook. A named script still runs."
         type: string
         required: false
-        default: "changelog:full"
+        default: "@auto"
       generated-paths:
         description: "Whitespace-separated root artifact filenames produced by the caller post-script"
         type: string
@@ -114,6 +114,7 @@ jobs:
       parked-run-urls: ${{ steps.ci_handoff.outputs.parked-run-urls }}
       ci-confirmation: ${{ steps.ci_handoff.outputs.ci-confirmation }}
       failure-rules: ${{ steps.failure_rules.outputs.rules }}
+      compatibility-hint: ${{ steps.host_compatibility.outputs.hint }}
     env:
       REPOSITORY: ${{ inputs.repository }}
       ADOPT_CITED: ${{ inputs.adopt-cited }}
@@ -197,6 +198,7 @@ jobs:
           package="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
             "https://registry.npmjs.org/pm-github/${PM_GITHUB_VERSION}")" || { echo "::error::Selected pm-github extension ${PM_GITHUB_VERSION} is unavailable; refusing tracker writes."; exit 1; }
           jq -se --arg version "${PM_GITHUB_VERSION}" 'length == 1 and .[0].name == "pm-github" and .[0].version == $version' <<< "${package}" >/dev/null 2>&1 || { echo "::error::Registry metadata does not identify the selected pm-github version; refusing tracker writes."; exit 1; }
+          printf '%s\n' "${package}" > "${RUNNER_TEMP}/pm-github-release.json"
           printf 'PM_GITHUB_VERSION=%s\n' "${PM_GITHUB_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Validate sync inputs
@@ -207,7 +209,7 @@ jobs:
           grep -zEq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$' < <(printf '%s\0' "${PM_GITHUB_VERSION}") || { echo "::error::pm-github-version must be an exact numeric version: N.N.N or N.N.N-N."; exit 1; }
           [[ "${SYNC_BRANCH}" == automation/* ]] || { echo "::error::sync-branch must start with automation/."; exit 1; }
           git check-ref-format "refs/heads/${SYNC_BRANCH}"
-          [[ -z "${POST_IMPORT_SCRIPT:-}" || "${POST_IMPORT_SCRIPT:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$ ]] || { echo "::error::post-import-script must be an npm script name, not a shell command."; exit 1; }
+          [[ -z "${POST_IMPORT_SCRIPT:-}" || "${POST_IMPORT_SCRIPT}" == @auto || "${POST_IMPORT_SCRIPT:-}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$ ]] || { echo "::error::post-import-script must be an npm script name, not a shell command."; exit 1; }
           IFS=$' \t\n' read -r -d '' -a generated_paths < <(printf '%s\0' "${GENERATED_PATHS:-}")
           if [[ -n "${generated_paths[0]:-}" && -z "${POST_IMPORT_SCRIPT:-}" ]]; then
             echo "::error::generated-paths requires a caller npm post-script."
@@ -282,48 +284,170 @@ jobs:
           (cd "${NPM_PROJECT_PATH}" && npm ci --ignore-scripts)
           printf '%s/node_modules/.bin\n' "${NPM_PROJECT_PATH}" >> "${GITHUB_PATH}"
 
+      - name: Check pm CLI host compatibility
+        id: host_compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+
+          const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, NPM_PROJECT_PATH, PM_GITHUB_VERSION, RUNNER_TEMP } = process.env;
+          const hold = Boolean(process.env.REQUESTED_PM_GITHUB_VERSION);
+          const cli = "@unbrained/pm-cli";
+          const versionPattern = /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0-9]+)?$/;
+          const isVersion = value => typeof value === "string" && versionPattern.test(value) && !/\s/.test(value);
+          const isStable = value => isVersion(value) && !value.includes("-");
+          let release;
+          try { release = JSON.parse(readFileSync(join(RUNNER_TEMP, "pm-github-release.json"), "utf8")); }
+          catch { /* Missing or unreadable selected release metadata. */ }
+          const peer = release?.peerDependencies?.[cli];
+          const minimum = typeof peer === "string" && peer.startsWith(">=") ? peer.slice(2) : undefined;
+          const maximum = release?.devDependencies?.[cli];
+          // A reviewed release may declare the first pm CLI version it is known not to work with.
+          const declared = release?.pmCliIncompatibleFrom;
+          const compare = (left, right) => {
+            const parts = right.split(".").map(BigInt);
+            return left.split(".").map((part, i) => BigInt(part) - parts[i]).find(part => part !== 0n) ?? 0n;
+          };
+          // A declaration at or below the tested ceiling contradicts the recorded range.
+          const range = isStable(minimum) && isStable(maximum) && compare(minimum, maximum) <= 0n
+            && (declared === undefined || isStable(declared) && compare(declared, maximum) > 0n)
+            ? { minimum, maximum } : null;
+
+          let installed = null;
+          try {
+            // Execute the very launcher npm ci added to PATH, without global fallback.
+            // A hard kill bounds this version-only probe: a launcher that traps or
+            // ignores SIGTERM must never hold the job until its own timeout.
+            const version = execFileSync(join(NPM_PROJECT_PATH, "node_modules/.bin/pm"), ["--version"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000, maxBuffer: 4096, killSignal: "SIGKILL" });
+            // Allow one line ending from the CLI; never print malformed output.
+            const line = version.replace(/\r?\n$/, "");
+            if (isVersion(line)) installed = line;
+          } catch { /* Missing, failing or unreadable launcher. */ }
+
+          // A supported host stays silent; every other outcome names its case in the JSON report.
+          let outcome;
+          if (!range || !installed || !isStable(installed)) outcome = "unreadable";
+          else if (compare(installed, minimum) < 0n) outcome = "below_minimum";
+          else if (declared !== undefined && compare(installed, declared) >= 0n) outcome = "declared_incompatible";
+          else if (compare(installed, maximum) > 0n) outcome = "newer_untested";
+
+          if (outcome === "newer_untested") {
+            // One warning annotation and one job-summary line; the run continues.
+            const hint = `pm CLI ${installed} is newer than the newest host this pm-github release was tested with (${maximum}); continuing. `
+              + (hold
+                ? `If the apply step fails, remove or update the pm-github-version hold that selected pm-github ${PM_GITHUB_VERSION}, or move the workflow pin to a newer pm-github release.`
+                : "If the apply step fails, move the workflow pin to a newer pm-github release.");
+            writeFileSync(join(RUNNER_TEMP, "pm-cli-host-compatibility-hint"), `${hint}\n`);
+            // Later failure reports and the alert job quote only this workflow-built text.
+            if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `hint=${hint}\n`);
+            appendFileSync(GITHUB_STEP_SUMMARY, `### pm CLI host compatibility (pm-github ${PM_GITHUB_VERSION})\n\n${hint}\n`);
+            console.log(JSON.stringify({ case: outcome, pm_github_version: PM_GITHUB_VERSION, pm_cli_version: installed, tested_host_range: range, reason: hint }));
+            console.error(`::warning::${hint}`);
+          } else if (outcome) {
+            const evidence = range
+              ? (outcome === "declared_incompatible"
+                ? `pm-github ${PM_GITHUB_VERSION} was tested with pm CLI ${minimum} through ${maximum} and declares pm CLI ${declared} or newer known-incompatible.`
+                : `pm-github ${PM_GITHUB_VERSION} was tested with pm CLI ${minimum} through ${maximum}.`)
+              : `The tested host range for pm-github ${PM_GITHUB_VERSION} could not be verified.`;
+            const host = installed === null
+              ? "The installed pm CLI version is unreadable."
+              : isStable(installed) ? `This repository installs pm CLI ${installed}.`
+                : `This repository installs pm CLI ${installed}, which is not a stable release.`;
+            // Recover the launcher before recommending release changes
+            // based on the installed CLI version.
+            const remedy = installed === null
+              ? "Restore a working caller pm CLI install, then rerun with the current pm-github release."
+              // No extension selection can support a prerelease host; only a stable CLI fixes it.
+              : !isStable(installed)
+                ? (range
+                  ? `Install a stable pm CLI release within the tested range ${minimum} through ${maximum}.`
+                  : "Install a stable pm CLI release, then retry with a release whose tested host range is readable.")
+              : (hold
+                ? `Remove or update the pm-github-version hold that selected pm-github ${PM_GITHUB_VERSION}, or move the workflow pin to a release that supports ${installed}.`
+                : `Move the workflow pin to a release that supports ${installed}.`);
+            const reason = `${evidence} ${host} ${remedy}`;
+            const report = { case: outcome, pm_github_version: PM_GITHUB_VERSION, pm_cli_version: installed, tested_host_range: range, reason };
+            if (outcome === "declared_incompatible") report.declared_incompatible_from = declared;
+            appendFileSync(GITHUB_STEP_SUMMARY, `### pm CLI host compatibility\n\n${reason}\n`);
+            console.log(JSON.stringify(report));
+            console.error(`::error::${reason}`);
+            process.exitCode = 1;
+          }
+          '
+
       # The explicit publication allowlist is the SDK-resolved tracker (except
-      # extensions, locks, checkpoints and extension setup files) and CHANGELOG.md. Nothing else may
-      # change, even if unstaged or untracked. Keep all boundaries on this list.
+      # extensions, locks, checkpoints and extension setup files), declared
+      # artifacts and, for legacy callers, CHANGELOG.md.
       - name: Resolve sync commit scope
+        id: sync_scope
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           PM_SYNC_TRACKER="$(cd "${NPM_PROJECT_PATH}" && node --input-type=module -e 'import { resolvePmRoot } from "@unbrained/pm-cli/sdk"; import { relative } from "node:path"; const p = relative(process.env.GITHUB_WORKSPACE, resolvePmRoot(process.env.GITHUB_WORKSPACE)); if (!p || p === ".." || p.startsWith("../") || /[\r\n]/.test(p)) throw new Error("Sync tracker must be inside the repository"); process.stdout.write(p);')"
           export PM_SYNC_TRACKER
           printf 'PM_SYNC_TRACKER=%s\n' "${PM_SYNC_TRACKER}" >> "${GITHUB_ENV}"
-          cat > "${RUNNER_TEMP}/pm-github-sync-scope.sh" <<'SCOPE'
+          # Load the shared probe from the reusable workflow commit.
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the changelog probe commit."; exit 1; }
+          changelog_probe="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs")"
+          probe_digest="$(printf '%s\n' "${changelog_probe}" | command -p sha256sum)"
+          [[ "${probe_digest%% *}" == "d3be84670ebbb65ab6c7521ab58b75b9373e78d651129dc4fd92d19dea82ff4b" ]] ||
+            { echo "::error::The changelog probe did not match its pinned digest."; exit 1; }
+          changelog_policy="$(node --input-type=module - <<< "${changelog_probe}")"
+          [[ "${changelog_policy}" == legacy_changelog=true || "${changelog_policy}" == legacy_changelog=false ]] ||
+            { echo "::error::Invalid changelog capability verdict."; exit 1; }
+          PM_GITHUB_SCOPE_VERIFIER="$(node --input-type=module - --print-scope-verifier <<< "${changelog_probe}")"
+          scope_body=$(command -p cat <<'SCOPE'
           report_workflow_failure() {
             local report_file="$1" error_file="$2" diff_file="${3:-/dev/null}"
             # Extract only enumerated rule names; raw receipts never leave this job.
             grep -Eoh '\b(github-token-classic|github-token-fine-grained|npm-token|aws-access-key-id|slack-token|slack-webhook|openai-legacy-key|openai-api-key|openai-project-key|openai-service-account-key|anthropic-api-key|bearer-token|private-key-block|email-address|phone-number|absolute-host-path|windows-host-path|home-username|high-entropy-assignment)\b' "${report_file}" "${error_file}" > "${RUNNER_TEMP}/pm-github-failure-rules" || true
-            local diagnostic="${RUNNER_TEMP}/pm-github-diagnostic.json"
-            local patch="${RUNNER_TEMP}/pm-github-diagnostic.patch"
-            pm github workflow-diagnostic --report "${report_file}" --error-file "${error_file}" --diff "${diff_file}" --json > "${diagnostic}"
+            local diagnostic="${RUNNER_TEMP}/pm-github-diagnostic.json" patch="${RUNNER_TEMP}/pm-github-diagnostic.patch" compatibility_hint=""
+            # Only the preflight hint grammar is allowed in a failure annotation.
+            local hint_pattern='^pm CLI (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2} is newer than the newest host this pm-github release was tested with \((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\); continuing\. If the apply step fails, (move the workflow pin to a newer pm-github release\.|remove or update the pm-github-version hold that selected pm-github (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9]+)?, or move the workflow pin to a newer pm-github release\.)$'
+            if [[ -s "${RUNNER_TEMP}/pm-cli-host-compatibility-hint" ]]; then
+              IFS= read -r compatibility_hint < "${RUNNER_TEMP}/pm-cli-host-compatibility-hint" && [[ "${compatibility_hint}" =~ ${hint_pattern} ]] || compatibility_hint=""
+            fi
+            if ! pm github workflow-diagnostic --report "${report_file}" --error-file "${error_file}" --diff "${diff_file}" --json > "${diagnostic}" 2>/dev/null ||
+              ! jq -se 'length == 1 and (.[0].reason | type == "string")' "${diagnostic}" >/dev/null 2>&1; then
+              printf '::error::%sFailure diagnostic unavailable. Review the failed step before retrying. No branch was published.\n' "${compatibility_hint:+${compatibility_hint} }"
+              return 0
+            fi
             { printf '%s\n' '--- /dev/null' '+++ b/workflow-diagnostic.txt' '@@ -0,0 +1 @@'; jq -r '"+" + (.reason | gsub("[\\r\\n]"; " "))' "${diagnostic}"; } > "${patch}"
             if pm github gate --diff "${patch}" --json > "${RUNNER_TEMP}/pm-github-diagnostic-gate.json" 2> "${RUNNER_TEMP}/pm-github-diagnostic-gate.err"; then
-              jq -r '"::error::" + (.reason | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
+              jq -r --arg hint "${compatibility_hint}" '"::error::" + (if $hint == "" then "" else $hint + " " end) + (.reason | gsub("%"; "%25") | gsub("\\r"; "%0D") | gsub("\\n"; "%0A"))' "${diagnostic}"
             else
-              echo "::error::Failure diagnostic blocked by the privacy gate; review source content before retrying. No branch was published."
+              echo "::error::${compatibility_hint:+${compatibility_hint} }Failure diagnostic blocked by the privacy gate; review source content before retrying. No branch was published."
             fi
           }
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
-          mapfile -t sync_scope < <(printf '%s\n' \
+          legacy_changelog="${legacy_changelog:-true}"
+          sync_review_byte_limit=65536
+          mapfile -t tracker_scope < <(printf '%s\n' \
             ":(top,literal)${PM_SYNC_TRACKER}" \
-            ':(top,literal)CHANGELOG.md' \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/extensions" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/locks" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/checkpoints" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/settings.json" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/history/_workspace.jsonl")
-          tracker_scope=("${sync_scope[0]}" "${sync_scope[@]:2}")
           IFS=$' \t\n' read -r -d '' -a generated_paths < <(printf '%s\0' "${GENERATED_PATHS:-}")
           generated_scope=()
           for generated_path in "${generated_paths[@]}"; do
             generated_scope+=(":(top,literal)${generated_path}")
           done
-          sync_scope+=("${generated_scope[@]}")
+          sync_scope=("${tracker_scope[0]}")
+          if [[ "${legacy_changelog}" == true ]]; then
+            sync_scope+=(':(top,literal)CHANGELOG.md')
+          fi
+          sync_scope+=("${tracker_scope[@]:1}" "${generated_scope[@]}")
           check_generated_paths_clean() {
             [[ -n "${generated_paths[0]:-}" ]] || return 0
             local changed generated_path
@@ -370,8 +494,29 @@ jobs:
               fi
             done
           }
+          caller_changelog_status() {
+            git --literal-pathspecs status --porcelain=v1 --untracked-files=all --ignored=matching -- CHANGELOG.md
+          }
+          check_pending_changelog_clean() {
+            [[ "${legacy_changelog}" == false ]] || return 0
+            local changed
+            changed="$(caller_changelog_status)" || return 1
+            if [[ -n "${changed}" || ( -d CHANGELOG.md && ! -L CHANGELOG.md ) ]]; then
+              echo "::error::Changed path outside sync commit scope: CHANGELOG.md"
+              return 1
+            fi
+          }
+          restore_caller_changelog() {
+            if git cat-file -e HEAD:CHANGELOG.md 2>/dev/null; then
+              git --literal-pathspecs restore --source=HEAD --staged --worktree -- CHANGELOG.md
+            else
+              git --literal-pathspecs rm -q --cached --ignore-unmatch -- CHANGELOG.md
+              rm -f -- CHANGELOG.md
+            fi
+          }
           check_sync_scope() {
-            check_sync_setup_clean
+            check_sync_setup_clean || return 1
+            check_pending_changelog_clean || return 1
             local entry path failed=0
             git status --porcelain=v1 -z --untracked-files=all > "${RUNNER_TEMP}/pm-github-sync-status"
             while IFS= read -r -d '' entry; do
@@ -390,7 +535,7 @@ jobs:
                   "$1" == "${PM_SYNC_TRACKER}/locks" || "$1" == "${PM_SYNC_TRACKER}/locks/"* || \
                   "$1" == "${PM_SYNC_TRACKER}/checkpoints" || "$1" == "${PM_SYNC_TRACKER}/checkpoints/"* ]]; then
               : # Runtime paths are deliberately outside the publication allowlist.
-            elif [[ "$1" == "${PM_SYNC_TRACKER}/"* || "$1" == CHANGELOG.md ]]; then
+            elif [[ "$1" == "${PM_SYNC_TRACKER}/"* || ( "$1" == CHANGELOG.md && "${legacy_changelog}" == true ) ]]; then
               return 0
             fi
             local generated_path
@@ -401,8 +546,8 @@ jobs:
             return 1
           }
           changelog_policy_hash() {
-            local index_hash worktree_hash
-            index_hash="$(git ls-files --stage -z -- "${sync_scope[@]}" | sha256sum)" || return 1
+            local index_hash worktree_hash review_hash review_file
+            index_hash="$(git ls-files --stage -z -- "${sync_scope[@]}" ':(top,literal)CHANGELOG.md' | sha256sum)" || return 1
             # Hash raw bytes in addition to index entries so clean filters cannot
             # hide changes from the policy, and new paths and deletions are visible.
             worktree_hash="$(
@@ -424,13 +569,23 @@ jobs:
                 process.stdout.write(hash.digest("hex"));
               '
             )" || return 1
-            printf '%s\n%s\n' "${index_hash%% *}" "${worktree_hash}"
+            # The caller policy must leave the prepared PR evidence unchanged too.
+            review_hash="$(
+              for review_file in pm-github-sync-pr.md pm-github-sync-review-report; do
+                if [[ -f "${RUNNER_TEMP}/${review_file}" ]]; then
+                  sha256sum < "${RUNNER_TEMP}/${review_file}" || exit 1
+                else
+                  printf '%s\n' missing
+                fi
+              done | sha256sum
+            )" || return 1
+            printf '%s\n%s\n%s\n' "${index_hash%% *}" "${worktree_hash}" "${review_hash%% *}"
           }
           verify_changelog_policy() {
             local current
             if ! current="$(changelog_policy_hash)" || \
                ! cmp -s -- "${RUNNER_TEMP}/pm-github-changelog-policy.hash" <(printf '%s\n' "${current}"); then
-              echo "::error::Cannot publish: CHANGELOG.md or tracker files changed after the caller changelog policy check, a declared generated file changed, or its snapshot is unavailable."
+              echo "::error::Cannot publish: CHANGELOG.md or tracker files changed after the caller changelog policy check, a declared generated file or the review evidence changed, or the snapshot is unavailable."
               return 1
             fi
           }
@@ -457,10 +612,56 @@ jobs:
               fi
             done
           }
+          run_caller_post_script() {
+            local script="$1" have_candidate="$2" changed
+            check_pending_changelog_clean || return 1
+            if [[ "${legacy_changelog}" == true ]]; then
+              echo "::notice::Keeping legacy changelog behavior. Install pm-changelog 2026.12.4 or newer for tracker-only changelog publication."
+            fi
+            if [[ "${script}" == @auto ]]; then
+              if [[ "${legacy_changelog}" == false && -z "${generated_paths[0]:-}" ]]; then
+                return 0
+              fi
+              script=changelog:full
+            elif [[ "${script}" == changelog:full && "${legacy_changelog}" == false ]]; then
+              echo "::notice::Explicit changelog:full is deprecated for changelog-only automation. The hook still runs and its CHANGELOG.md output is discarded. Omit the override if it only regenerates the changelog."
+            fi
+            if [[ -n "${generated_paths[0]:-}" ]]; then
+              run_generated_post_script "${script}" "${have_candidate}"
+            elif [[ -n "${script}" ]]; then
+              (cd "${NPM_PROJECT_PATH}" && npm run --if-present "${script}")
+            else
+              return 0
+            fi
+            if [[ "${legacy_changelog}" == false ]]; then
+              # The clean precondition makes this hook's output safe to discard.
+              # Reject a directory instead of treating nested files as changelog output.
+              if [[ -d CHANGELOG.md && ! -L CHANGELOG.md ]]; then
+                check_pending_changelog_clean || return 1
+              fi
+              changed="$(caller_changelog_status)"
+              if [[ -n "${changed}" ]]; then
+                restore_caller_changelog
+              fi
+            fi
+          }
+          gate_sync_review_text() {
+            local input="$1" name="$2" patch="${RUNNER_TEMP}/pm-github-sync-review.patch"
+            {
+              printf '%s\n' '--- /dev/null' "+++ b/${name}"
+              printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${input}")"
+              sed 's/^/+/' "${input}"
+            } > "${patch}"
+            if ! pm github gate --diff "${patch}" --json > "${RUNNER_TEMP}/pm-github-review-gate.json" 2> "${RUNNER_TEMP}/pm-github-review-gate.err"; then
+              report_workflow_failure "${RUNNER_TEMP}/pm-github-review-gate.json" "${RUNNER_TEMP}/pm-github-review-gate.err"
+              return 1
+            fi
+          }
           gate_sync_change() {
             check_sync_scope
             stage_sync_paths "${tracker_scope[@]}" "${generated_scope[@]}"
-            if [[ -e CHANGELOG.md ]] || git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; then
+            if [[ "${legacy_changelog}" == true ]] &&
+              { [[ -e CHANGELOG.md ]] || git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; }; then
               git --literal-pathspecs add -- CHANGELOG.md
             fi
             git diff --cached --name-only -z --no-renames -- "${sync_scope[@]}" > "${RUNNER_TEMP}/pm-github-sync-commit-paths"
@@ -475,23 +676,54 @@ jobs:
             fi
           }
           SCOPE
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          )
+          scope_contents="${changelog_policy}"$'\n'"${scope_body}"
+          printf '%s\n' "${scope_contents}" > "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          # Bind the in-memory bytes, never a second read of mutable runner state.
+          scope_digest="$(printf '%s\n' "${scope_contents}" | command -p sha256sum)"
+          PM_GITHUB_SCOPE_SHA256="${scope_digest%% *}"
+          {
+            printf 'sha256=%s\n' "${PM_GITHUB_SCOPE_SHA256}"
+            printf 'verifier<<SCOPE_VERIFIER\n%s\nSCOPE_VERIFIER\n' "${PM_GITHUB_SCOPE_VERIFIER}"
+          } >> "${GITHUB_OUTPUT}"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_generated_paths_clean
 
       # Restore only these two files inside the bounded setup windows.
       # Refuse existing edits (including ignored files) before claiming ownership.
       - name: Require clean setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
 
       - name: Install pinned pm-github extension
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           trap 'result=$?; if (( result != 0 )); then restore_workflow_setup_artifacts; restore_sync_setup; fi; exit "${result}"' EXIT
           pm package install "npm:pm-github@${PM_GITHUB_VERSION}" --project
           node -e '
@@ -515,13 +747,21 @@ jobs:
       # Runtime setup must be absent from every publication/privacy scan.
       # Save it outside the checkout only for the bounded strict-health step.
       - name: Isolate workflow setup artifacts
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p -- "${RUNNER_TEMP}/pm-github-setup"
           cp -p -- .gitattributes "${RUNNER_TEMP}/pm-github-setup/attributes"
           cp -p -- "${PM_SYNC_TRACKER}/extensions/.managed-extensions.json" "${RUNNER_TEMP}/pm-github-setup/registry"
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           restore_workflow_setup_artifacts
 
       - name: Verify gate is available
@@ -551,15 +791,30 @@ jobs:
 
       - name: Preview GitHub to pm plan
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           adopt_args=()
           if [[ "${ADOPT_CITED:-false}" == true ]]; then adopt_args+=(--adopt-cited); fi
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           if ! pm github import "${REPOSITORY}" --state all --atomic --gate --dry-run --with-comments "${adopt_args[@]}" --json > "${RUNNER_TEMP}/pm-github-import.json" 2> "${RUNNER_TEMP}/pm-github-import.err"; then
             report_workflow_failure "${RUNNER_TEMP}/pm-github-import.json" "${RUNNER_TEMP}/pm-github-import.err"
+            exit 1
+          fi
+          if jq -se 'any(.[]; .blocked? == true)' "${RUNNER_TEMP}/pm-github-import.json" >/dev/null 2>&1; then
+            report_workflow_failure "${RUNNER_TEMP}/pm-github-import.json" "${RUNNER_TEMP}/pm-github-import.err"
+            exit 1
+          fi
+          if ! jq -ser 'select(length == 1) | .[0] | .source_snapshot | strings | select(length == 64 and test("^[a-f0-9]{64}$"))' "${RUNNER_TEMP}/pm-github-import.json" > "${RUNNER_TEMP}/pm-github-source-snapshot" 2>/dev/null; then
+            echo "::error::Gated preview from pm-github ${PM_GITHUB_VERSION} did not return a valid source_snapshot. Remove the pm-github-version hold to follow a compatible workflow release, or pin an extension that supports --expect-source. No branch was published."
             exit 1
           fi
           # Keep the first plan's conflicts: a successful apply makes repeat plans unchanged.
@@ -570,14 +825,22 @@ jobs:
       # the job never reaches the commit/push below with a leak in the change.
       - name: Gated GitHub to pm import
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           adopt_args=()
           if [[ "${ADOPT_CITED:-false}" == true ]]; then adopt_args+=(--adopt-cited); fi
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-          if ! pm github import "${REPOSITORY}" --state all --atomic --gate --with-comments "${adopt_args[@]}" --json > "${RUNNER_TEMP}/pm-github-import.json" 2> "${RUNNER_TEMP}/pm-github-import.err"; then
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          IFS= read -r source_snapshot < "${RUNNER_TEMP}/pm-github-source-snapshot"
+          if ! pm github import "${REPOSITORY}" --state all --atomic --gate --with-comments "${adopt_args[@]}" --expect-source "${source_snapshot}" --json > "${RUNNER_TEMP}/pm-github-import.json" 2> "${RUNNER_TEMP}/pm-github-import.err"; then
             report_workflow_failure "${RUNNER_TEMP}/pm-github-import.json" "${RUNNER_TEMP}/pm-github-import.err"
             exit 1
           fi
@@ -589,17 +852,31 @@ jobs:
             (.[] | "- `\(.item)` · GitHub issue #\(.issue) · \(.fields | join(", "))")
           ' "${RUNNER_TEMP}/pm-github-import.json" > "${RUNNER_TEMP}/pm-github-import-curation.md"
 
+          jq -r '
+            .local_issue_references // [] | select(length > 0) |
+            "### Local items referencing imported issues\n",
+            (.[] | "- GitHub issue #\(.issue) · `\(.item)` is related to `\(.local_item)`")
+          ' "${RUNNER_TEMP}/pm-github-import.json" > "${RUNNER_TEMP}/pm-github-import-references.md"
+
       - name: Verify repeat import is a no-op
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           stage_sync_paths "${tracker_scope[@]}"
           adopt_args=()
           if [[ "${ADOPT_CITED:-false}" == true ]]; then adopt_args+=(--adopt-cited); fi
-          if ! pm github import "${REPOSITORY}" --state all --atomic --gate --with-comments "${adopt_args[@]}" --json > "${RUNNER_TEMP}/pm-github-import.json" 2> "${RUNNER_TEMP}/pm-github-import.err"; then
+          IFS= read -r source_snapshot < "${RUNNER_TEMP}/pm-github-source-snapshot"
+          if ! pm github import "${REPOSITORY}" --state all --atomic --gate --with-comments "${adopt_args[@]}" --expect-source "${source_snapshot}" --json > "${RUNNER_TEMP}/pm-github-import.json" 2> "${RUNNER_TEMP}/pm-github-import.err"; then
             report_workflow_failure "${RUNNER_TEMP}/pm-github-import.json" "${RUNNER_TEMP}/pm-github-import.err"
             exit 1
           fi
@@ -616,44 +893,137 @@ jobs:
           pm github gate --json
 
       - name: Run caller post-import script
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GENERATED_PATHS:-}" =~ [^[:space:]] ]]; then
-            source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
-            run_generated_post_script "${POST_IMPORT_SCRIPT}" true
-          elif [[ -n "${POST_IMPORT_SCRIPT}" ]]; then
-            (cd "${NPM_PROJECT_PATH}" && npm run --if-present "${POST_IMPORT_SCRIPT}")
-          fi
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
+          run_caller_post_script "${POST_IMPORT_SCRIPT:-}" true
 
       # Check every changed path immediately after the caller script. Extension
       # setup files stay outside the patch and are restored before publication.
-      - name: Gate tracker and regenerated changelog
+      - name: Gate proposed commit
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
+          if git diff --cached --quiet -- "${tracker_scope[@]}"; then
+            exit 0
+          fi
+          # Render while preparing the proposal so any overflow report enters
+          # the same privacy scan and caller policy snapshot as the items.
+          git diff --cached --name-only --no-renames -z -- "${tracker_scope[@]}" > "${RUNNER_TEMP}/pm-github-sync-review-paths"
+          if ! node --input-type=module - "${sync_review_byte_limit}" 2> "${RUNNER_TEMP}/pm-github-sync-render.err" <<'SYNC_REVIEW'
+          import { createHash } from "node:crypto";
+          import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+          import { join, resolve } from "node:path";
+
+          const { DEFAULT_BRANCH: base, PM_SYNC_TRACKER: tracker, REPOSITORY: repo, RUNNER_TEMP: tmp, SYNC_BRANCH: branch } = process.env;
+          const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+          const read = name => {
+            const bytes = readFileSync(join(tmp, name), { flag: "r" });
+            return decoder.decode(bytes);
+          };
+          const paths = read("pm-github-sync-review-paths").split("\0");
+          const urlPath = path => path.split("/").map(part => encodeURIComponent(part).replace(/[()]/g, c => c === "(" ? "%28" : "%29")).join("/");
+          const links = paths.filter(path => path.startsWith(tracker + "/") && path.slice(tracker.length + 1).includes("/") && path.endsWith(".toon"))
+            .map(path => {
+              const item = path.slice(path.lastIndexOf("/") + 1, -5).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]/g, " ");
+              const url = ref => "https://github.com/" + repo + "/blob/" + urlPath(ref) + "/" + urlPath(path);
+              return "- [" + item + "](" + url(base) + ") ([proposed](" + url(branch) + "))";
+            });
+          if (!links.length) throw new Error("Missing tracker item links.");
+          const conflicts = read("pm-github-import-conflicts.md");
+          const references = read("pm-github-import-references.md");
+          const curation = read("pm-github-import-curation.md");
+          const rows = text => text.split("\n").filter(line => line.startsWith("- ")).length;
+          const summary = "Automated pm-github issue synchronization for " + repo + ".\n\n"
+            + 'The import ran with `--gate`: the plan was verified for completeness and provenance idempotency before the write, '
+            + 'and the proposed tracker change passed the fail-closed privacy gate before anything was committed. `' + base + '` is never pushed directly.\n\n'
+            + "- Tracker items changed: " + links.length + "\n- Import conflict entries: " + rows(conflicts) + "\n"
+            + "- Local issue references: " + rows(references) + "\n- Items needing curation: " + rows(curation) + "\n\n";
+          const review = (conflicts ? "Import conflicts for review:\n\n" + conflicts + "\n" : "")
+            + (references ? references + "\n" : "") + curation;
+          const full = summary + "Tracker items changed:\n\n" + links.join("\n") + "\n" + (review ? "\n" + review : "");
+          const budget = Number(process.argv[2]); // UTF-8 bytes conservatively bound GitHub characters.
+          let body = full;
+          let report = "";
+          if (Buffer.byteLength(full) >= budget) {
+            const digest = createHash("sha256").update(full).digest("hex");
+            report = tracker + "/sync-review-" + digest + ".md";
+            if (realpathSync(tracker) !== resolve(tracker)) throw new Error("Unresolved report directory.");
+            try {
+              writeFileSync(report, full, { flag: "wx" });
+            } catch (error) {
+              if (error.code !== "EEXIST" || !lstatSync(report).isFile() || !readFileSync(report).equals(Buffer.from(full))) throw error;
+            }
+            // Reserve the entire final link at a fixed-width revision. Prefer all
+            // review sections inline when they fit, never a partial evidence list.
+            const link = "[Complete sync review report](https://github.com/" + repo + "/blob/" + "0".repeat(40) + "/" + urlPath(report) + ")";
+            const continuation = "The complete per-item lists exceed the PR body budget. " + link + "\n";
+            const compact = summary + continuation;
+            body = review && Buffer.byteLength(compact + "\n" + review) < budget ? compact + "\n" + review : compact;
+          }
+          writeFileSync(join(tmp, "pm-github-sync-pr.md"), body);
+          writeFileSync(join(tmp, "pm-github-sync-review-report"), report + "\n");
+          SYNC_REVIEW
+          then
+            echo "::error::Cannot render the sync review or reserve its report without replacing caller files. No branch was published."
+            exit 1
+          fi
+          IFS= read -r review_report < "${RUNNER_TEMP}/pm-github-sync-review-report"
+          if [[ -n "${review_report}" ]]; then
+            gate_sync_review_text "${review_report}" sync-review.md
+            gate_sync_change
+            if ! git cat-file blob ":${review_report}" 2>/dev/null | cmp -s -- "${review_report}" -; then
+              echo "::error::The sync review report could not be staged byte-for-byte. No branch was published."
+              exit 1
+            fi
+          fi
 
       # The caller check can log a diff. Run it after the privacy scan and only
       # when publication is needed, so no-op runs can clean up stale review PRs.
       - name: Check caller changelog policy
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           before="$(changelog_policy_hash)"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then
             printf '%s\n' "${before}" > "${RUNNER_TEMP}/pm-github-changelog-policy.hash"
             exit 0
           fi
           if ! (cd "${NPM_PROJECT_PATH}" && npm run --if-present changelog:check); then
-            echo "::error::Caller changelog policy failed (npm run changelog:check). Verify that the declared post-script produces the expected changelog."
+            echo "::error::Caller changelog policy failed (npm run changelog:check). Verify the caller uses a read-only policy that accepts the proposed changes."
             exit 1
           fi
           after="$(changelog_policy_hash)"
           if [[ "${before}" != "${after}" ]]; then
-            echo "::error::Caller changelog policy modified CHANGELOG.md or tracker files or a declared generated file. Make changelog:check and its npm lifecycle hooks read-only."
+            echo "::error::Caller changelog policy modified CHANGELOG.md or tracker files, a declared generated file or the review evidence. Make changelog:check and its npm lifecycle hooks read-only."
             exit 1
           fi
           printf '%s\n' "${after}" > "${RUNNER_TEMP}/pm-github-changelog-policy.hash"
@@ -661,10 +1031,18 @@ jobs:
       # No caller code runs while runtime setup is temporarily active for health.
       # Check the baseline first and restore even on failure, before any later gate.
       - name: Verify strict pm health
+        env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           check_sync_setup_clean
           trap restore_workflow_setup_artifacts EXIT
           cp -p -- "${RUNNER_TEMP}/pm-github-setup/attributes" .gitattributes
@@ -713,64 +1091,189 @@ jobs:
 
       - name: Commit gated sync changes and open review PR
         env:
+          PM_GITHUB_SCOPE_SHA256: ${{ steps.sync_scope.outputs.sha256 }}
+          PM_GITHUB_SCOPE_VERIFIER: ${{ steps.sync_scope.outputs.verifier }}
+          PR_CLEANUP_BRANCH: ${{ inputs.sync-branch }}
+          CALLING_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
           GH_TOKEN: ${{ steps.automation_token.outputs.token || github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          source "${RUNNER_TEMP}/pm-github-sync-scope.sh"
+          verifier_digest="$(printf '%s\n' "${PM_GITHUB_SCOPE_VERIFIER:-}" | command -p sha256sum)"
+          [[ "${verifier_digest%% *}" == "4c2871b8f5cce0b863bbb97fea9ad0b1c7fb9328bd2c3ad168dc3a23693e0b7e" ]] ||
+            { echo "::error title=PR_SCOPE_INTEGRITY::The scope verifier did not match its pinned digest."; exit 1; }
+          source /dev/stdin <<< "${PM_GITHUB_SCOPE_VERIFIER}"
+          verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
+          source /dev/stdin <<< "${verified_scope}"
           verify_changelog_policy
           gate_sync_change
-          # gh pr list --head matches branch names, and a fork can open a PR
-          # from a branch with the same name, so filter the results to PRs whose
-          # head repository is this repository (never trust .[0] alone).
-          own_open_pr() {
-            gh pr list -R "${REPOSITORY}" --head "${SYNC_BRANCH}" --base "${DEFAULT_BRANCH}" --state open \
-              --json number,headRepository,headRepositoryOwner,isCrossRepository \
-              | jq -r --arg repository "${REPOSITORY}" \
-                '[ .[] | select(.isCrossRepository == false and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repository) | .number ][0] // empty'
-          }
-          close_own_open_pr() {
-            local number
-            number="$(own_open_pr)"
-            if [[ -n "${number}" ]]; then
-              gh pr close "${number}" -R "${REPOSITORY}" --comment "The tracker already matches GitHub, so this sync no longer proposes a change; closing this review PR."
+          # BEGIN inline PR cleanup. Keep these copies identical across both workflows.
+          cleanup_pr_api() (
+            local result trace status retry_at
+            trace="$(mktemp)" || return 1
+            trap 'rm -f -- "$trace"' EXIT
+            if result="$(GH_DEBUG=api GH_PROMPT_DISABLED=1 timeout --signal=KILL 15s gh api "$@" 2>"$trace")"; then
+              printf '%s' "$result"
+              return 0
             fi
+            # A provider wait stops the whole cleanup, not just this PR.
+            status="$(awk -v now="$(date +%s)" '
+              /^< HTTP\// { code=$3; wait=(code == 429); headers=1; after=remaining=reset=""; next }
+              !/^< [[:alnum:]-]+:/ { headers=0 }
+              headers && tolower($2) == "retry-after:" { after=(length($3) ? $3 : "?"); if ($3 !~ /^0+$/) wait=1 }
+              headers && tolower($2) == "x-ratelimit-remaining:" { remaining=$3; if ($3 == 0) wait=1 }
+              headers && tolower($2) == "x-ratelimit-reset:" { reset=$3 }
+              /^(gh:|GraphQL:)/ {
+                msg=tolower($0)
+                if (msg ~ /resource not accessible|permission denied|insufficient permissions|not permitted|not authorized/) denied=1
+                if (msg ~ /secondary rate limit|rate[- ]limit (exceeded|reached)|too many requests/) wait=1
+              }
+              END {
+                if (denied || !wait) { print denied || (code >= 400 && code < 500 && code != 408) ? 2 : 1; exit }
+                quota_exhausted=(remaining == 0 && remaining != "")
+                deadline=(quota_exhausted ? now : now+60)
+                if (after != "") {
+                  if (after !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  deadline=now+after
+                }
+                if (quota_exhausted) {
+                  if (reset !~ /^[0-9]{1,12}$/) { print "3|unverified"; exit }
+                  quota_deadline=(reset > now ? reset : now+1)
+                  if (quota_deadline > deadline) deadline=quota_deadline
+                }
+                printf "3|%.0f\n", deadline
+              }
+            ' "$trace")"
+            IFS='|' read -r status retry_at <<< "$status"
+            if [[ "$status" == 3 && "$cleanup_branch" == pm-github/closeout ]]; then
+              printf 'CLOSEOUT_DISARM_WAIT_UNTIL=%s\n' "$retry_at" >> "$GITHUB_ENV"
+            fi
+            return "$status"
+          )
+
+          cleanup_owned_prs_inline() {
+            local cleanup_branch="$1" mode="$2" base="${3:-}" lease="${4:-}"
+            local repo="$CALLING_REPOSITORY" pages owned number id head armed receipt status failed=0
+            local refused="${CLOSEOUT_DISARM_REFUSED_PRS:-}"
+            local -a filters=(-f "head=${repo%%/*}:$cleanup_branch" -f state=open -F per_page=100)
+            if [[ -z "$repo" || -z "$cleanup_branch" || ( "$mode" == close && -z "$base" ) ]]; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup is missing the repository or expected branches.' >&2
+              return 1
+            fi
+            [[ -z "$base" ]] || filters+=(-f "base=$base")
+            pages="$(cleanup_pr_api "repos/$repo/pulls" --method GET --paginate "${filters[@]}")" || {
+              status=$?
+              if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout && -z "$base" ]]; then
+                printf 'CLOSEOUT_DISARM_LOOKUP_REFUSED=true\n' >> "$GITHUB_ENV"
+              fi
+              echo '::error title=PR_CLEANUP_LOOKUP::Inline cleanup could not read open PRs. Inspect the automation PRs before rerunning.' >&2
+              return 1
+            }
+            owned="$(jq -ces --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" '
+              if length == 0 or any(.[]; type != "array") then error("Invalid PR pages") else
+                [.[][] | select(.state == "open" and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+                  and .head.ref == $branch and ($base == "" or .base.ref == $base)) |
+                  if (.number | type == "number" and . > 0 and floor == .)
+                    and (.node_id | type == "string" and test("^[A-Za-z0-9_+/=-]+$"))
+                    and (.head.sha | type == "string" and test("^[a-f0-9]{40}$")) and has("auto_merge")
+                  then [.number, .node_id, .head.sha, (.auto_merge != null)] else error("Invalid PR identity") end]
+              end' <<< "$pages" 2>/dev/null)" || {
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup could not verify the owned PR inventory.' >&2
+              return 1
+            }
+            if [[ "$mode" == close ]] && ! jq -e --arg lease "$lease" '
+                length == 0 or (length == 1 and .[0][2] == $lease)' <<< "$owned" >/dev/null; then
+              echo '::error title=PR_CLEANUP_IDENTITY::Inline cleanup refused to close without a unique PR at the tracked head.' >&2
+              return 1
+            fi
+            while IFS=$'\t' read -r number id head armed; do
+              [[ -n "$number" && ",$refused," != *",$number,"* ]] || continue
+              if [[ "$armed" == true ]]; then
+                status=0
+                receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { id autoMergeRequest { enabledAt } } }
+                }')" || status=$?
+                if [[ "$status" != 0 ]] || ! jq -e --arg id "$id" '
+                    .data.disablePullRequestAutoMerge.pullRequest | .id == $id and has("autoMergeRequest") and .autoMergeRequest == null
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_DISARM::Inline cleanup could not verify revocation for owned PR #%s.\n' "$number" >&2
+                  [[ "$status" != 3 ]] || return 1
+                  if [[ "$status" == 2 && "$cleanup_branch" == pm-github/closeout ]]; then
+                    refused="${refused:+$refused,}$number"
+                    printf 'CLOSEOUT_DISARM_REFUSED_PRS=%s\n' "$refused" >> "$GITHUB_ENV"
+                  fi
+                  failed=1
+                  # An owned no-op PR still needs closure on a transient disarm failure.
+                  # Closure also ends auto-merge. Respect definitive refusals and provider waits.
+                  [[ "$mode" == close && "$status" != 2 ]] || continue
+                else
+                  printf '::notice::Inline cleanup disarmed owned PR #%s.\n' "$number"
+                fi
+              fi
+              if [[ "$mode" == close ]]; then
+                if ! receipt="$(cleanup_pr_api "repos/$repo/pulls/$number")" ||
+                  ! jq -e --arg repo "$repo" --arg branch "$cleanup_branch" --arg base "$base" \
+                    --arg id "$id" --arg head "$head" --argjson number "$number" '
+                    .number == $number and .node_id == $id and .state == "open" and
+                    .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $head and
+                    .base.repo.full_name == $repo and .base.ref == $base
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_HEAD_CHANGED::Inline cleanup refused closure of PR #%s because its inventoried open head could not be verified.\n' "$number" >&2
+                  printf -- '- `PR_CLEANUP_HEAD_CHANGED`: Left PR #%s open because its inventoried head could not be verified.\n' "$number" >> "$GITHUB_STEP_SUMMARY"
+                  return 1
+                fi
+                if ! receipt="$(cleanup_pr_api graphql -f "id=$id" -f query='mutation($id: ID!) {
+                    closePullRequest(input: {pullRequestId: $id}) { pullRequest { id state } }
+                  }')" || ! jq -e --arg id "$id" '
+                    .data.closePullRequest.pullRequest | .id == $id and .state == "CLOSED"
+                  ' <<< "$receipt" >/dev/null 2>&1; then
+                  printf '::error title=PR_CLEANUP_CLOSE::Inline cleanup could not verify closure of owned PR #%s.\n' "$number" >&2
+                  return 1
+                fi
+                printf '::notice::Inline cleanup closed stale owned PR #%s.\n' "$number"
+              fi
+            done < <(jq -r '.[] | @tsv' <<< "$owned")
+            return "$failed"
           }
+          # END inline PR cleanup.
+          helper_cleanup_fallback() {
+            if git diff --cached --quiet -- "${tracker_scope[@]}"; then
+              cleanup_owned_prs_inline "$PR_CLEANUP_BRANCH" close "$DEFAULT_BRANCH" "$SYNC_LEASE" || true
+            else
+              cleanup_owned_prs_inline "$PR_CLEANUP_BRANCH" disarm || true
+            fi
+            exit 1
+          }
+          [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the reusable workflow commit from job.workflow_sha."; helper_cleanup_fallback; }
+          publication_library="$(curl --fail --silent --show-error --location --retry 2 --retry-max-time 30 --max-time 10 \
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/pr-publication.sh")" ||
+            { echo "::error::Cannot load the PR publication helper at the reusable workflow commit. Rerun after GitHub recovers."; helper_cleanup_fallback; }
+          publication_digest="$(printf '%s\n' "${publication_library}" | command -p sha256sum)" || helper_cleanup_fallback
+          [[ "${publication_digest%% *}" == "3095e5f79ce213f0e126ccfe5f0a350d56b7e3222b1c23a04d8889409a05b86e" ]] ||
+            { echo "::error::The PR publication helper did not match its pinned digest."; helper_cleanup_fallback; }
+          source /dev/stdin <<< "${publication_library}"
           if git diff --cached --quiet -- "${tracker_scope[@]}"; then
             # Changelog drift alone belongs to the caller's changelog check;
             # publish regenerated output only alongside tracker changes.
             if ! git diff --cached --quiet -- CHANGELOG.md; then
-              if git cat-file -e HEAD:CHANGELOG.md 2>/dev/null; then
-                git --literal-pathspecs restore --source=HEAD --staged --worktree -- CHANGELOG.md
-              else
-                git --literal-pathspecs rm -q --cached --ignore-unmatch -- CHANGELOG.md
-                rm -f -- CHANGELOG.md
-              fi
+              restore_caller_changelog
               echo "::notice::The caller's changelog differs from a fresh regeneration; the repository's own changelog:check owns that drift. Discarding CHANGELOG.md because no tracker item changed."
             fi
             restore_sync_setup
             echo "GitHub issues already match the pm tracker; no PR is needed."
+            if [[ -s "${RUNNER_TEMP}/pm-github-import-conflicts.md" ]]; then
+              {
+                printf '\n%s\n\n' "### Import conflicts for review"
+                cat "${RUNNER_TEMP}/pm-github-import-conflicts.md"
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
             # A stale own review PR would still look actionable although this
             # run has no change to propose, so close it before returning.
-            close_own_open_pr
+            close_own_open_pr "The tracker already matches GitHub, so this sync no longer proposes a change; closing this review PR."
             exit 0
           fi
           git diff --cached --check
-          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
-          : > "${links_file}"
-          while IFS= read -r changed; do
-            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
-              item_id="${changed##*/}"
-              item_id="${item_id%.toon}"
-              # The default-branch link is the permanent one after merge; the branch link
-              # shows the proposed item while the review PR is open.
-              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
-            fi
-          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
-          if [[ ! -s "${links_file}" ]]; then
-            echo "::error::The sync changed tracker state but no item link could be generated."
-            exit 1
-          fi
           # Re-enumerate all status paths, re-stage and re-scan immediately before
           # committing. --only prevents any unrelated staged path from leaking
           # even if the scope check is bypassed. NUL paths preserve odd filenames.
@@ -785,35 +1288,30 @@ jobs:
             echo "::error::Cannot publish: committed changelog or tracker differs from the verified index, or a declared generated file differs."
             exit 1
           fi
+          revision="$(git rev-parse HEAD)"
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          IFS= read -r review_report < "${RUNNER_TEMP}/pm-github-sync-review-report"
+          if [[ -n "${review_report}" ]]; then
+            if ! git cat-file blob "${revision}:${review_report}" 2>/dev/null | cmp -s -- "${review_report}" -; then
+              echo "::error::The committed sync review report differs from the prepared evidence. No branch was published."
+              exit 1
+            fi
+            # Bind only the workflow-authored continuation line, not evidence text.
+            sed -i "/^The complete per-item lists exceed the PR body budget\./s|/blob/0000000000000000000000000000000000000000/|/blob/${revision}/|" "${body_file}"
+          fi
+          if [[ ! -s "${body_file}" || "$(wc -c < "${body_file}")" -ge "${sync_review_byte_limit}" ]]; then
+            echo "::error::The rendered sync PR body is missing or exceeds its byte budget. No branch was published."
+            exit 1
+          fi
+          gate_sync_review_text "${body_file}" sync-pr.md
           gh auth setup-git
           git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"
-          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
-          curation_file="${RUNNER_TEMP}/pm-github-import-curation.md"
-          {
-            printf '%s\n\n' "Automated pm-github issue synchronization for ${REPOSITORY}."
-            printf '%s\n\n' "The import ran with \`--gate\`: the plan was verified for completeness and provenance idempotency before the write, and the proposed tracker change passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            printf '%s\n\n' "Tracker items changed:"
-            cat "${links_file}"
-            if [[ -s "${RUNNER_TEMP}/pm-github-import-conflicts.md" ]]; then
-              printf '\n%s\n\n' "Import conflicts for review:"
-              cat "${RUNNER_TEMP}/pm-github-import-conflicts.md"
-            fi
-            if [[ -s "${curation_file}" ]]; then
-              printf '\n'
-              cat "${curation_file}"
-            fi
-          } > "${body_file}"
-          pr_number="$(own_open_pr)"
-          if [[ -z "${pr_number}" ]]; then
-            gh pr create -R "${REPOSITORY}" --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}" --title "chore(pm): sync GitHub issues (gated)" --body-file "${body_file}"
-          else
-            gh pr edit "${pr_number}" -R "${REPOSITORY}" --body-file "${body_file}"
+          pr_number="$(publish_owned_pr "chore(pm): sync GitHub issues (gated)" "${body_file}" "" "${revision}" "The sync branch was pushed. Rerun sync to retry publication.")"
+          if [[ -n "${review_report}" ]]; then
+            sed -n '/^The complete per-item lists exceed the PR body budget\./p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
+          elif grep -qx '### Needs curation' "${body_file}"; then
+            sed -n '/^### Needs curation$/,$p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
           fi
-          if [[ -s "${curation_file}" ]]; then
-            cat "${curation_file}" >> "${GITHUB_STEP_SUMMARY}"
-          fi
-          pr_number="$(own_open_pr)"
-          [[ "${pr_number}" =~ ^[0-9]+$ ]] || { echo "::error::Cannot resolve the owned automation PR number."; exit 1; }
           export SYNC_PR_NUMBER="${pr_number}"
           printf 'SYNC_PR_NUMBER=%s\n' "${pr_number}" >> "${GITHUB_ENV}"
           export SYNC_PUBLISHED=true
@@ -1055,6 +1553,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SYNC_RESULT: ${{ needs.gated-sync.result }}
           FAILURE_RULES: ${{ needs.gated-sync.outputs.failure-rules }}
+          COMPATIBILITY_HINT: ${{ needs.gated-sync.outputs.compatibility-hint }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1094,12 +1593,19 @@ jobs:
           # Step names are fixed by this reusable workflow; sanitize API metadata.
           failed_step="$(jq -r '[.[] | select(.name | test("(^| / )gated-sync$")) | .steps[] | select(.conclusion == "failure") | .name][0] // "gated-sync"' <<< "${jobs}")"
           case "${failed_step}" in
-            "Require caller default branch"|"Resolve pm-github release version"|"Validate sync inputs"|"Checkout caller default branch"|"Validate npm project directory"|"Setup Node.js"|"Prepare sync branch from default branch"|"Install dependencies"|"Resolve sync commit scope"|"Require clean setup artifacts"|"Install pinned pm-github extension"|"Configure PM merge drivers"|"Isolate workflow setup artifacts"|"Verify gate is available"|"Validate GitHub access"|"Revalidate GitHub blockers (report only)"|"Preview GitHub to pm plan"|"Gated GitHub to pm import"|"Verify repeat import is a no-op"|"Run caller post-import script"|"Gate tracker and regenerated changelog"|"Check caller changelog policy"|"Verify strict pm health"|"Create automation app token"|"Validate publication credentials"|"Commit gated sync changes and open review PR"|"Dispatch caller CI and report parked runs"|"Confirm caller CI registration and summarize handoff"|"Record safe failure rules") ;;
+            "Require caller default branch"|"Resolve pm-github release version"|"Validate sync inputs"|"Checkout caller default branch"|"Validate npm project directory"|"Setup Node.js"|"Prepare sync branch from default branch"|"Install dependencies"|"Check pm CLI host compatibility"|"Resolve sync commit scope"|"Require clean setup artifacts"|"Install pinned pm-github extension"|"Configure PM merge drivers"|"Isolate workflow setup artifacts"|"Verify gate is available"|"Validate GitHub access"|"Revalidate GitHub blockers (report only)"|"Preview GitHub to pm plan"|"Gated GitHub to pm import"|"Verify repeat import is a no-op"|"Run caller post-import script"|"Gate proposed commit"|"Check caller changelog policy"|"Verify strict pm health"|"Create automation app token"|"Validate publication credentials"|"Commit gated sync changes and open review PR"|"Dispatch caller CI and report parked runs"|"Confirm caller CI registration and summarize handoff"|"Record safe failure rules") ;;
             *) failed_step="gated-sync" ;;
           esac
           FAILURE_RULES="$(printf '%s' "${FAILURE_RULES}" | tr ',' '\n' | grep -Ex 'github-token-classic|github-token-fine-grained|npm-token|aws-access-key-id|slack-token|slack-webhook|openai-legacy-key|openai-api-key|openai-project-key|openai-service-account-key|anthropic-api-key|bearer-token|private-key-block|email-address|phone-number|absolute-host-path|windows-host-path|home-username|high-entropy-assignment' | sort -u | paste -sd, - || true)"
+          # Only the preflight's exact hint grammar may enter the alert body: both remedy variants, canonical version slots, no suffix.
+          hint=""
+          hint_pattern='^pm CLI (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2} is newer than the newest host this pm-github release was tested with \((0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\); continuing\. If the apply step fails, (move the workflow pin to a newer pm-github release\.|remove or update the pm-github-version hold that selected pm-github (0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9]+)?, or move the workflow pin to a newer pm-github release\.)$'
+          if [[ "${COMPATIBILITY_HINT:-}" != *[$'\r\n']* && "${COMPATIBILITY_HINT:-}" =~ ${hint_pattern} ]]; then
+            hint="${COMPATIBILITY_HINT}"
+          fi
           {
             printf '%s\n\n' "${marker}"
+            [[ -z "${hint}" ]] || printf '%s\n\n' "${hint}"
             printf 'Failing step: %s\n' "${failed_step}"
             printf 'Run URL: %s/%s/actions/runs/%s/attempts/%s\n' "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}"
             printf 'Rules: %s\n' "${FAILURE_RULES:-none}"

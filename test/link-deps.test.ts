@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { getHistoryPath, getItemPath, resolvePmRoot } from "@unbrained/pm-cli/sdk";
 
 import {
   buildProvenanceIndexFromMetadata,
@@ -300,14 +301,14 @@ test("de-duplicates cycle warnings emitted for multiple changed sources", async 
   assert.deepStrictEqual(result.orderingCycleWarnings, ["same-cycle-warning"]);
 });
 
-test("a pre-edge snapshot/SDK failure is reported, never thrown (import stays successful)", async () => {
+test("a recognized pre-edge snapshot failure is reported for retry", async () => {
   const result = await linkImportedDependencies(
     "acme/widgets",
     [issue(2, "Blocked by #1")],
     "/pm",
     {
       listItemMetadata: async () => {
-        throw new Error("SDK listAllItemMetadata missing");
+        throw Object.assign(new Error("SDK listAllItemMetadata missing"), { code: "EIO" });
       },
       applyDependencyLink: () => ({ ok: true, stderr: "" }),
       collectOrderingCycleWarnings: () => [],
@@ -330,7 +331,7 @@ test("an advisory (after-snapshot) failure preserves the edges already written",
       listItemMetadata: async () => {
         call++;
         if (call === 1) return snapshot(); // before → ok
-        throw new Error("workspace read error"); // after → fails
+        throw Object.assign(new Error("workspace read error"), { code: "EIO" }); // after → fails
       },
       applyDependencyLink: (edge) => {
         applied.push(edge);
@@ -409,11 +410,15 @@ test("runImport --link-deps writes a blocked_by edge between imported items (ide
       [{ id: id1, kind: "blocked_by" }],
     );
 
-    // Re-import must not duplicate the edge.
+    const pmRoot = resolvePmRoot(process.cwd(), root);
+    const files = [getItemPath(pmRoot, "Issue", id2), getHistoryPath(pmRoot, id2)];
+    const before = files.map(file => fs.readFileSync(file, "utf8"));
+    // Re-import must not duplicate the edge, stamp the item, or report a write.
     const second = (await runImport("acme/widgets", root, importOpts(), deps)) as Record<string, unknown>;
-    assert.strictEqual(second.linkedDependencies, 1);
+    assert.strictEqual(second.linkedDependencies, 0);
     const item2Again = showItem(root, id2);
     assert.strictEqual((item2Again.dependencies ?? []).length, 1);
+    assert.deepEqual(files.map(file => fs.readFileSync(file, "utf8")), before);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

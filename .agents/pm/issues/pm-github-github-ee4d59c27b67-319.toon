@@ -1,0 +1,104 @@
+id: pm-github-github-ee4d59c27b67-319
+title: Bound gated issue sync PR bodies and preserve review evidence
+description: "GH issue #319: https://github.com/unbraind/pm-github/issues/319 · author @unbraind · created 2026-11-30T18:19:09Z · updated 2026-11-30T18:19:09Z"
+type: Issue
+status: open
+priority: 2
+tags[3]: changelog-unreleased,"gh:unbraind/pm-github#319","github_author:unbraind"
+created_at: "2026-11-30T18:19:09Z"
+updated_at: "2026-12-07T05:08:06.342Z"
+author: pm-github
+comments[12]{created_at,author,text}:
+  "2026-12-07T03:57:15.272Z",codex-sol,"Confirmed on origin/main c75dc4e0. The issue sync appends every evidence list after the leased branch push and does not measure the body. Plan: render a bounded body before push; preserve all overflow evidence in a privacy-gated, revision-linked report; replay create and edit against the local adapter."
+  "2026-12-07T04:04:47.694Z",codex-sol,"The renderer emits the summary and counts first. Overflow preserves every line in a content-addressed tracker report and keeps the review sections inline when they fit together. The tracker privacy gate and caller policy cover the report, and publication validates the final commit, link and exact UTF-8 body before the leased push. The synthetic replay uses a bare remote and the existing GitHub CLI adapter."
+  "2026-12-07T04:07:27.201Z",codex-sol,"Revert proof: restoring only the origin/main sync workflow with the new tests retained produced 2 failures and exit 1. The 138-item proposal published 65,823 UTF-8 bytes through the adapter, and the original workflow accepted private review-only text. Restored the fix before the linked checks."
+  "2026-12-07T04:28:03.952Z",codex-sol,"Validation: both new regressions passed on the fixed workflow in the linked quick run. The broader linked command stopped at the 1200-second local timeout without a complete result; CI covers the remainder. The separate publication-retry run passed 124 tests. Lint, typecheck and test TypeScript build passed. No live GitHub repository was used by the sync fixtures."
+  "2026-12-07T04:33:10.325Z",codex-sol,Exact-head review identified a missing direct regression for report staging conversion and caller edits to the prepared body. Add two local adapter cases to exercise both pre-push refusal paths.
+  "2026-12-07T04:34:49.539Z",codex-sol,"Review follow-up passed both new integrity cases. Revert proof: removing the pre-commit staged-report comparison and the prepared-evidence policy hash made both subcases fail. The converted report advanced to the post-commit guard, and the changed body reached the local publication adapter. Lint, typecheck and test TypeScript build passed."
+  "2026-12-07T04:50:27.462Z",codex-sol,"Exact-head CI found three integration failures: an empty step summary on an ordinary sync, an outdated full-script parity assertion for the proposal gate and caller policy, and a commit-only fixture that included new publication-text checks. Keep the existing summary behavior and preserve the tests of shared scope and commit invariants with explicit sync-only boundaries."
+  "2026-12-07T04:52:12.115Z",codex-sol,"Validation: four focused workflow tests passed, including all three failures reproduced by CI on 8e16bc7755eaa380658459a88f4dfbbe72e5a0be. The fourth verifies the existing curation summary remains intact. Lint, typecheck and test TypeScript build also passed."
+  "2026-12-07T04:53:42.854Z",codex-sol,The last coverage shard on 8e16bc7755eaa380658459a88f4dfbbe72e5a0be also found stale generated ownership anchors after the sync workflow lines moved. The inventory check reproduced locally before regeneration. Refresh the generated document without changing ownership behavior.
+  "2026-12-07T04:54:08.236Z",codex-sol,"Validation: the regenerated ownership inventory changed only two workflow line anchors. The linked inventory suite passed all six tests and the direct inventory check passed."
+  "2026-12-07T05:05:03.724Z",codex-sol,CI on 1cbe4640c4b65b8dfbcf81de1c253d2df89e98d3 rejects the sync renderer JavaScript template literals as unresolved shell publish operands. Keep the existing release attestation boundary and use ordinary string construction in the renderer with no change to the output.
+  "2026-12-07T05:08:02.499Z",codex-sol,"Validation: all eight release-attestation tests and the direct attestation gate passed with the unchanged verifier. The six focused sync tests passed, including large-body recovery, both privacy refusals and both integrity refusals. Inventory check, lint, typecheck and test TypeScript build passed. The previous exact-head attestation job is the negative control."
+files[4]{path,scope}:
+  .github/workflows/pm-github-sync.yml,project
+  test/closeout-workflow-publication.ts,project
+  test/import-gate.test.ts,project
+  test/pr-publication-retry.test.ts,project
+tests[8]:
+  - command: PM_TEST_DEPTH=quick node --test --test-concurrency=2 test/import-gate.test.ts test/pr-publication-retry.test.ts test/import-conflict-report.test.ts test/ci-handoff-workflow.test.ts test/self-versioned-workflows.test.ts test/workflow-rule-names.test.ts
+    scope: project
+    timeout_seconds: 1200
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:05:37.232Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: npm run lint
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:05:40.369Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: npm run typecheck
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:05:43.693Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: "npm run changelog:check"
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:05:47.180Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: node --test --test-name-pattern='sync refuses changed report bytes and caller edits' test/import-gate.test.ts
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:33:49.678Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: PM_TEST_DEPTH=quick node --test --test-concurrency=2 --test-name-pattern='the executable reusable workflow pushes only|strict gated sync reports|closeout contract keeps|sync and closeout commit only' test/import-gate.test.ts test/closeout-workflow.test.ts
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:51:06.812Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: node --test test/identity-inventory.test.ts
+    scope: project
+    timeout_seconds: 120
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T04:53:45.070Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+  - command: node --test test/verify-release-publish-attestation.test.ts
+    scope: project
+    timeout_seconds: 180
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T05:05:22.999Z"
+      source_kind: local_mutation
+      source_ref: fix/gated-sync-pr-body-319
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-30T18:19:09Z"
+github_link_only: false
+github_number: 319
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-30T18:19:09Z"
+github_url: "https://github.com/unbraind/pm-github/issues/319"
+body: "The reusable gated **issue sync** workflow has its own PR renderer. Both create and edit pass an uncapped body containing every tracker link and any conflict, reference and curation sections. The workflow builds that body after the leased branch push.\n\nThe [sync publication step](https://github.com/unbraind/pm-github/blob/0c7558d/.github/workflows/pm-github-sync.yml#L976-L1002) shows the unbounded path. GitHub rejected the same publication pattern in the separate closeout workflow (#240). The sync finding is based on source inspection.\n\n- Measure the final rendered UTF-8 body before pushing. Keep counts and a continuation notice in compact bodies, with complete privacy-gated evidence reachable at the proposed revision.\n- Exercise create and edit with a large synthetic sync proposal. Verify evidence recovery, privacy refusals, the branch lease and owned-PR reuse.\n\nThis issue covers gated issue sync. The closeout workflow is tracked in #240."

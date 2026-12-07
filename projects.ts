@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { type GithubOwnershipIndex, buildGithubOwnershipIndex, warnGithubOwnershipScope, githubOwnedIdentityKeys, githubOwnershipClaims, assertGithubOwnershipConsistency, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubUrl } from "./github-url.ts";
 import { canonicalGithubStatus, githubStatusKind, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue } from "./own-record.ts";
+import { EXIT_CODE, PmCliError } from "@unbrained/pm-cli/sdk";
 // pm-github — GitHub Projects v2 support (pure logic layer).
 //
 // GitHub Projects v2 is a GraphQL-only API, structurally different from the REST
@@ -81,13 +83,18 @@ export interface ProjectItemContent {
   repo?: string;
 }
 
-export interface ProjectItem {
-  /** ProjectV2Item node id — the stable idempotency key. */
-  id: string;
+export interface BoardStatus {
+  /** Board item modification time, when available. */
+  updatedAt?: string;
   /** Selected Status option id, if any. */
   statusOptionId?: string;
   /** Selected Status option name, if any. */
   statusName?: string;
+}
+
+export interface ProjectItem extends BoardStatus {
+  /** ProjectV2Item node id — the stable idempotency key. */
+  id: string;
   content: ProjectItemContent;
 }
 
@@ -332,6 +339,17 @@ export function mapOptionNameToPmStatus(
 // Indexing helpers
 // ---------------------------------------------------------------------------
 
+/** Describe the association conflict without inferring effects of earlier mutations. */
+function projectLinkConflict(reason: string): PmCliError {
+  return new PmCliError(`${reason} Resolve the conflicting GitHub Projects links and retry.`,
+    EXIT_CODE.USAGE, { code: "github_project_link_conflict" });
+}
+
+/** Use the same repository key for matching wrapped issues in every planner. */
+function projectIssueKey(content: ProjectItemContent): string | undefined {
+  return content.repo && typeof content.number === "number" ? `${content.repo.toLowerCase()}#${content.number}` : undefined;
+}
+
 /**
  * Index pm items by the project-item id they are linked to, scoped to one board.
  *
@@ -411,13 +429,14 @@ export function indexProjectItemsByIssue(
  *
  * - `add-draft` — create a new draft issue on the board for a pm item with no
  *   existing issue link.
+ * - `recover-draft` — link a draft left untagged by an earlier push.
  * - `add-issue` — attach an already-linked GitHub issue to the board instead of
  *   duplicating it as a draft.
  * - `set-status` — change the Status single-select of an item already on the
  *   board.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
-export type PushAction = "add-draft" | "add-issue" | "set-status" | "noop";
+export type PushAction = "add-draft" | "recover-draft" | "add-issue" | "set-status" | "noop";
 
 /**
  * One pm item's resolved fate under the push plan, produced by
@@ -445,6 +464,29 @@ export interface PushPlanEntry {
   reason?: string;
 }
 
+const PROJECT_DRAFT_MARKER = /(?:^|\n\n)<!-- pm-github-project-draft:v1:([a-f0-9]{64}) -->\s*$/;
+
+/** Stable draft recovery key, scoped to a board and a tracker item's creation. */
+function projectDraftKey(ref: ProjectRef, item: PmItemLike): string {
+  return createHash("sha256").update(JSON.stringify([ref.owner.toLowerCase(), ref.number, item.id, item.created_at])).digest("hex");
+}
+
+/** Put durable provenance inside the same GitHub mutation that creates the card. */
+export function projectDraftBody(ref: ProjectRef, item: PmItemLike): string {
+  return [item.body || item.description, `<!-- pm-github-project-draft:v1:${projectDraftKey(ref, item)} -->`].filter(Boolean).join("\n\n");
+}
+
+const pushStatusObservations = new WeakMap<PushPlanEntry, {
+  board: BoardStatus;
+  native: NativeProjectStatus;
+}>();
+
+/** Read both Status values observed when planning a push. */
+export function getProjectPushStatus(entry: PushPlanEntry) {
+  return pushStatusObservations.get(entry);
+}
+
+/** Planned board changes and the tracker rows with unmapped Status values. */
 export interface PushPlan {
   entries: PushPlanEntry[];
   /** pm items whose status could not be mapped to any board option. */
@@ -476,6 +518,13 @@ export function buildProjectPushPlan(
   warnGithubOwnershipScope(ownership, pmItems.filter((item): item is PmItemLike => Boolean(item)));
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
+  const draftsByKey = new Map<string, ProjectItem | null>();
+  for (const card of projectItems) {
+    if (!card.id || card.content.typename !== "DraftIssue") continue;
+    const key = card.content.body?.match(PROJECT_DRAFT_MARKER)?.[1];
+    if (key) draftsByKey.set(key, draftsByKey.has(key) ? null : card);
+  }
+
 
   const entries: PushPlanEntry[] = [];
   const statusSkipped: PushPlan["statusSkipped"] = [];
@@ -538,7 +587,7 @@ export function buildProjectPushPlan(
         });
         continue;
       }
-      entries.push({
+      const entry: PushPlanEntry = {
         action: "set-status",
         pmId: item.id,
         title,
@@ -546,7 +595,12 @@ export function buildProjectPushPlan(
         currentOptionName: linked.statusName,
         targetOptionId: targetOption.id,
         targetOptionName: targetOption.name,
+      };
+      pushStatusObservations.set(entry, {
+        board: { statusOptionId: linked.statusOptionId, statusName: linked.statusName, updatedAt: linked.updatedAt },
+        native: nativeProjectStatus(item, opts.statuses),
       });
+      entries.push(entry);
       continue;
     }
 
@@ -560,26 +614,20 @@ export function buildProjectPushPlan(
       });
       continue;
     }
-    if (issueKey) {
-      // Attach the existing issue rather than creating a duplicate draft.
-      entries.push({
-        action: "add-issue",
-        pmId: item.id,
-        title,
-        issueRepo: issueKey.repo,
-        issueNumber: issueKey.number,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    } else {
-      entries.push({
-        action: "add-draft",
-        pmId: item.id,
-        title,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    }
+    const recovered = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
+    if (recovered === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
+    const needsStatus = recovered?.statusOptionId !== targetOption?.id;
+    const entry: PushPlanEntry = {
+      action: recovered ? "recover-draft" : issueKey ? "add-issue" : "add-draft",
+      ...(recovered ? { itemId: recovered.id } : {}),
+      pmId: item.id,
+      title,
+      ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}),
+      targetOptionId: needsStatus ? targetOption?.id : undefined,
+      targetOptionName: needsStatus ? targetOption?.name : undefined,
+    };
+    pushStatusObservations.set(entry, { board: recovered ?? {}, native: nativeProjectStatus(item, opts.statuses) });
+    entries.push(entry);
   }
 
   return { entries, statusSkipped };
@@ -590,6 +638,13 @@ function indexProjectItemMap(projectItems: ProjectItem[]): Map<string, ProjectIt
   const m = new Map<string, ProjectItem>();
   for (const pi of projectItems) m.set(pi.id, pi);
   return m;
+}
+
+/** Collect each distinct tracker claimant for a board or issue key. */
+function addProjectClaim(claims: Map<string, Set<PmItemLike>>, key: string, item: PmItemLike): void {
+  const owners = claims.get(key) ?? new Set<PmItemLike>();
+  owners.add(item);
+  claims.set(key, owners);
 }
 
 // ---------------------------------------------------------------------------
@@ -605,27 +660,107 @@ export interface PullPlanEntry {
 }
 
 /**
- * Index the selected items by the issue each one owns, checking their claims against the complete owner
- * corpus for the board's repositories. Only selected items are looked up, so a conflict between two
- * unselected items that the plan never touches cannot abort it, while a selected item that conflicts with
- * an unselected peer still refuses.
+ * Resolve one-to-one links using project tags and issue ownership together.
+ * Include unselected peers in claims, but refuse their local conflicts only
+ * when a selected item also claims the card.
  */
-function indexSelectedByIssue(selected: PmItemLike[], corpus: PmItemLike[], projectItems: ProjectItem[], ref: ProjectRef): { ownership: GithubOwnershipIndex; pmByIssue: Map<string, PmItemLike>; pmByItemId: Map<string, PmItemLike> } {
+function indexSelectedByIssue(
+  selected: PmItemLike[], corpus: PmItemLike[], projectItems: ProjectItem[], ref: ProjectRef,
+  options: { writeTargets?: Set<string> } = {},
+): {
+  ownership: GithubOwnershipIndex;
+  pmByItemId: Map<string, PmItemLike>;
+  projectByPmId: Map<string, ProjectItem>;
+} {
+  const writeTargets = options.writeTargets ?? new Set(projectItems.map(item => item.id));
+  const cards = projectItems.filter(card => card.id);
+  const nodes = indexProjectItemMap(cards);
+  if (nodes.size !== cards.length) throw projectLinkConflict("The board returned a duplicate project card.");
+  const wrapped = cards.filter(card => writeTargets.has(card.id) && projectIssueKey(card.content));
+  const issues = indexProjectItemsByIssue(wrapped);
+  if (issues.size !== wrapped.length) throw projectLinkConflict("Multiple project cards wrap the same GitHub issue.");
   const ownership = buildGithubOwnershipIndex(corpus.filter((item): item is PmItemLike => Boolean(item)), projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
-  const issues = new Set(projectItems.flatMap(item => item.content.repo && item.content.number ? [`${item.content.repo.toLowerCase()}#${item.content.number}`] : []));
-  const nodes = new Set(projectItems.map(item => item.id));
-  const candidates = selected.filter(item => ownershipStateOf(ownership, item).claims.some(key => issues.has(key)) || (item.tags ?? []).some(tag => {
-    const parsed = parseProjectItemTag(tag);
-    return parsed && parsed.owner === ref.owner.toLowerCase() && parsed.number === ref.number && nodes.has(parsed.itemId);
-  }));
-  warnGithubOwnershipScope(ownership, candidates);
-  return { ownership, pmByIssue: indexPmByIssue(candidates, ownership), pmByItemId: indexPmByProjectItem(candidates, ref) };
+  const selectedIds = new Set(selected.map(item => item.id));
+  const peers = new Map<string, PmItemLike>(ownership.byId);
+  for (const item of selected) if (item.id) peers.set(item.id, item);
+  const byIssue = new Map<string, Set<PmItemLike>>();
+  const byCard = new Map<string, Set<PmItemLike>>();
+  const boardCandidates: PmItemLike[] = [];
+  const issueCandidates: PmItemLike[] = [];
+  for (const item of peers.values()) {
+    const state = ownershipStateOf(ownership, item);
+    const links = [...indexPmByProjectItem([item], ref).keys()].filter(id => nodes.has(id));
+    if (selectedIds.has(item.id)) {
+      const claimsIssue = state.claims.some(key => issues.has(key));
+      if (claimsIssue) issueCandidates.push(item);
+      if (claimsIssue || links.length) boardCandidates.push(item);
+    }
+    for (const key of state.claims) addProjectClaim(byIssue, key, item);
+    for (const id of links) addProjectClaim(byCard, id, item);
+  }
+  warnGithubOwnershipScope(ownership, boardCandidates);
+  for (const item of issueCandidates) githubOwnedIdentityKeys(item, ownership);
+  const pmByItemId = new Map<string, PmItemLike>();
+  const projectByPmId = new Map<string, ProjectItem>();
+  for (const card of nodes.values()) {
+    const key = projectIssueKey(card.content);
+    const owners = new Set([...(byCard.get(card.id) ?? []), ...(byIssue.get(key ?? "") ?? [])]);
+    const target = [...owners].find(item => selectedIds.has(item.id));
+    if (!target) continue;
+    pmByItemId.set(card.id, target);
+    if (!writeTargets.has(card.id)) continue;
+    if (owners.size !== 1) throw projectLinkConflict("Multiple tracker items claim the same project card.");
+    if (projectByPmId.has(target.id!)) throw projectLinkConflict("Multiple project cards claim the same tracker item.");
+    projectByPmId.set(target.id!, card);
+  }
+  return { ownership, pmByItemId, projectByPmId };
 }
 
-const projectPullOwners = new WeakMap<object, readonly string[]>();
+/** The board identity and eligible cards used to authorize a local mutation. */
+export interface ProjectWriteScope {
+  ref: ProjectRef;
+  cards: ProjectItem[];
+  writeTargets?: Set<string>;
+}
 
-/** Preserve the planning snapshot's owner decision without adding content to public plan rows. */
-export function getProjectPullOwners(entry: object): readonly string[] | undefined { return projectPullOwners.get(entry); }
+/** A Status value captured from a tracker item at planning time. */
+export interface NativeProjectStatus {
+  value: string;
+  updatedAt?: string;
+}
+
+/** Record a native Status using the workspace's canonical spelling. */
+export function nativeProjectStatus(item: PmItemLike, statuses?: GithubStatusRegistry): NativeProjectStatus {
+  return {
+    value: canonicalGithubStatus(item.status ?? "open", statuses),
+    updatedAt: typeof item.updated_at === "string" ? item.updated_at : undefined,
+  };
+}
+
+interface ProjectWriteBinding {
+  scope: ProjectWriteScope;
+  board: BoardStatus;
+  owners: readonly string[];
+  status?: NativeProjectStatus;
+}
+
+const projectWriteBindings = new WeakMap<object, ProjectWriteBinding>();
+
+/** Copy the provider identities so later edits to caller-owned objects cannot change a plan's authority. */
+function projectWriteScope(ref: ProjectRef, cards: ProjectItem[], writeTargets?: Set<string>): ProjectWriteScope {
+  return { ref: { ...ref }, cards: cards.map(card => ({ ...card, content: { ...card.content } })), writeTargets };
+}
+
+/** Retain private mutation authority without adding fields to public plan receipts. */
+export function getProjectWriteBinding(entry: object): ProjectWriteBinding | undefined {
+  return projectWriteBindings.get(entry);
+}
+
+/** Resolve the planned board association again using the writer's current peer corpus. */
+export function assertProjectWriteBinding(scope: ProjectWriteScope, cardId: string | undefined, item: PmItemLike, peers: readonly PmItemLike[]): void {
+  const { projectByPmId } = indexSelectedByIssue([item], [...peers], scope.cards, scope.ref, { writeTargets: scope.writeTargets });
+  if (projectByPmId.get(item.id!)?.id !== cardId) throw projectLinkConflict("The tracker item's project card link changed after planning.");
+}
 
 /** Board-to-tracker status changes and board options that require an explicit mapping. */
 export interface PullPlan {
@@ -645,29 +780,28 @@ export function buildProjectPullPlan(
   statuses?: GithubStatusRegistry,
   corpus: PmItemLike[] = pmItems,
 ): PullPlan {
-  const { ownership, pmByIssue, pmByItemId } = indexSelectedByIssue(pmItems, corpus, projectItems, ref);
+  const mapped = new Map(projectItems.map(card => [card.id, mapOptionNameToPmStatus(card.statusName, statusMap, statuses)]));
+  const writeTargets = new Set([...mapped].filter(([, status]) => status !== undefined).map(([id]) => id));
+  const { ownership, pmByItemId } = indexSelectedByIssue(pmItems, corpus, projectItems, ref, { writeTargets });
+  const scope = projectWriteScope(ref, projectItems, writeTargets);
   const entries: PullPlanEntry[] = [];
   const statusSkipped: PullPlan["statusSkipped"] = [];
 
   for (const pi of projectItems) {
-    let pm = pmByItemId.get(pi.id);
-    if (!pm && pi.content.repo && typeof pi.content.number === "number") {
-      pm = pmByIssue.get(`${pi.content.repo.toLowerCase()}#${pi.content.number}`);
-    }
-    if (!pm || !pm.id || !pmItems.some(selected => selected.id === pm!.id)) continue; // unlinked project items are handled by import
-    if (pi.content.repo && pi.content.number && ownershipStateOf(ownership, pm).evidence) {
-      assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
-    }
-
-    const toStatus = mapOptionNameToPmStatus(pi.statusName, statusMap, statuses);
+    const pm = pmByItemId.get(pi.id);
+    if (!pm?.id) continue; // unlinked project items are handled by import
+    const toStatus = mapped.get(pi.id);
     if (!toStatus) {
       if (pi.statusName) statusSkipped.push({ itemId: pi.id, optionName: pi.statusName });
       continue;
     }
-    const fromStatus = canonicalGithubStatus(pm.status ?? "open", statuses);
-    if (fromStatus === toStatus) continue;
-    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus, toStatus };
-    projectPullOwners.set(entry, githubOwnedIdentityKeys(pm, ownership));
+    if (pi.content.repo && pi.content.number && ownershipStateOf(ownership, pm).evidence) {
+      assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
+    }
+    const status = nativeProjectStatus(pm, statuses);
+    if (status.value === toStatus) continue;
+    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
+    projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
   }
 
@@ -710,12 +844,13 @@ export function buildProjectImportPlan(
   statusMap?: Map<string, string>,
   statuses?: GithubStatusRegistry,
 ): ImportPlanEntry[] {
-  const { ownership, pmByIssue, pmByItemId } = indexSelectedByIssue(pmItems, pmItems, projectItems.filter(item => item.content.typename !== "Unknown"), ref);
+  const candidates = projectItems.filter(item => item.id && item.content.typename !== "Unknown");
+  const { ownership, pmByItemId } = indexSelectedByIssue(pmItems, pmItems, candidates, ref);
+  const scope = projectWriteScope(ref, candidates);
   const plan: ImportPlanEntry[] = [];
 
-  for (const pi of projectItems) {
+  for (const pi of candidates) {
     const c = pi.content;
-    if (c.typename === "Unknown") continue; // redacted / inaccessible content
     const title = (c.title || "").trim() || `(project item ${pi.id})`;
 
     // Prefer the board's Status; fall back to the wrapped issue's own state.
@@ -732,10 +867,7 @@ export function buildProjectImportPlan(
       }
     }
 
-    let existing = pmByItemId.get(pi.id);
-    if (!existing && c.repo && typeof c.number === "number") {
-      existing = pmByIssue.get(`${c.repo.toLowerCase()}#${c.number}`);
-    }
+    const existing = pmByItemId.get(pi.id);
 
     if (existing?.id && c.repo && c.number && ownershipStateOf(ownership, existing).evidence) {
       assertGithubOwnershipConsistency(existing, { id: existing.id, repo: c.repo, number: c.number }, ownership);
@@ -753,17 +885,24 @@ export function buildProjectImportPlan(
     }
     const tags = [...new Set([...(existing?.tags ?? []), ...provenance])];
 
-    plan.push({
+    const entry: ImportPlanEntry = {
       action: existing?.id ? "update" : "create",
       itemId: pi.id,
       title,
       status: canonicalGithubStatus(status, statuses),
       mappedStatus,
-      body: c.body,
+      body: c.typename === "DraftIssue" ? c.body?.replace(PROJECT_DRAFT_MARKER, "") : c.body,
       tags,
       pmId: existing?.id,
       content: c,
+    };
+    projectWriteBindings.set(entry, {
+      scope,
+      board: { ...pi },
+      owners: existing ? githubOwnedIdentityKeys(existing, ownership) : [],
+      status: existing ? nativeProjectStatus(existing, statuses) : undefined,
     });
+    plan.push(entry);
   }
   return plan;
 }

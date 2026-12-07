@@ -1,6 +1,6 @@
 import { normalizeGithubRepository, normalizeGithubClaim, parseGithubUrl, parseGithubIssueUrl } from "./github-url.ts";
 import { parseSourceTimestamp } from "./source-time.ts";
-import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
+import { githubStatusIsTerminal, readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue, setOwnValue } from "./own-record.ts";
 import { buildGithubOwnershipIndex, githubOwnedIdentityKeys, assertGithubImportOwner, GithubImportOwnershipError, assertGithubOwnershipConsistency, githubOwnershipClaims, withGithubImportOwners, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 /** Source lifecycle, release-window and cross-provider identity rules for issue imports. */
@@ -83,17 +83,16 @@ export class AmbiguousCitationError extends Error {
 }
 
 /** Parse strict issue/PR identities and source positions for positive ownership checks. */
-function citationReferences(text: string, repoHint: string): { key: string; index: number; ownsIssue: boolean }[] {
+function citationReferences(text: string): { key: string; index: number; ownsIssue: boolean }[] {
   const references: { key: string; index: number; ownsIssue: boolean }[] = [];
-  const tokens = text.matchAll(/(?<![\w./#-])(?:https?:\/\/[^\s<>"'`\])}]+|(?:[\w.-]+\/[\w.-]+)?#[1-9]\d*(?![\w/=&%-]|\.\w))/gi);
+  const tokens = text.matchAll(/(?<![\w./#-])(?:https?:\/\/[^\s<>"'`\])}]+|[\w.-]+\/[\w.-]+#[1-9]\d*(?![\w/=&%-]|\.\w))/gi);
   for (const token of tokens) {
     const raw = token[0];
     if (/^https?:/i.test(raw)) {
       const target = parseGithubIssueUrl(trimLocatorPunctuation(raw, "),.;:!]}"));
       if (target && !target.api) references.push({ key: target.key, index: token.index, ownsIssue: target.kind === "issues" });
     } else {
-      const [repo, number] = raw.split("#");
-      references.push({ key: `${repo || repoHint}#${number}`.toLowerCase(), index: token.index, ownsIssue: repo !== "" });
+      references.push({ key: raw.toLowerCase(), index: token.index, ownsIssue: true });
     }
   }
   return references;
@@ -134,10 +133,10 @@ function citationDisplayText(source: string): string {
 
 /** Refuse every GitHub URL except a complete issue locator for this target, including embedded URLs. */
 function hasOtherGithubUrl(text: string, repo: string, number: number): boolean {
-  const sites = [...text.matchAll(/github\.com/gi)];
-  for (const [index, site] of sites.entries()) {
-    const segment = text.slice(site.index, sites[index + 1]?.index);
-    const token = /^github\.com[^\s<>"'`[\]()*{}]*/i.exec(segment)![0];
+  for (const [token] of text.matchAll(/github\.com[^\s<>"'`[\]()*{}]*/gi)) {
+    // Additional hosts inside the same token are ambiguous even when the
+    // outer locator could parse a nested host as query or fragment data.
+    if (/github\.com/i.test(token.slice("github.com".length))) return true;
     const locator = trimLocatorPunctuation(token, "),.;:!*_~]}");
     const reference = parseGithubIssueUrl(`https://${locator}`);
     if (!reference || reference.kind !== "issues" || reference.repo !== repo || reference.number !== number) return true;
@@ -145,14 +144,8 @@ function hasOtherGithubUrl(text: string, repo: string, number: number): boolean 
   return false;
 }
 
-/** Read the immediately preceding repository without making every character a regex start position. */
-function citationRepositoryBefore(text: string, index: number, hash: boolean, lowered: string): string | undefined {
-  if (!hash) {
-    const start = lowered.lastIndexOf("github.com/", index);
-    if (start < 0) return undefined;
-    const token = /^[^\s<>"'`]+/.exec(text.slice(start))?.[0];
-    return token ? parseGithubIssueUrl(`https://${trimLocatorPunctuation(token)}`)?.repo : undefined;
-  }
+/** Read the repository immediately preceding a hash reference. */
+function citationRepositoryBeforeHash(text: string, index: number): string | undefined {
   const end = index;
   let repoStart = end;
   while (repoStart > 0 && /[\w.-]/.test(text[repoStart - 1]!)) repoStart--;
@@ -180,9 +173,15 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
         const suffix = raw.search(/[?#]/);
         return suffix < 0 ? " ".repeat(raw.length) : " ".repeat(suffix) + raw.slice(suffix);
       });
-      const loweredNonPath = nonPath.toLowerCase();
+      const hosts = nonPath.matchAll(/github\.com\/[^\s<>"'`]*/gi);
+      let nextHost = hosts.next();
+      let previousUrlRepo: string | undefined;
       for (const reference of nonPath.matchAll(/(?:issues[\s/:]*|pull[\s/:]*|#)([0-9]+)/gi)) {
-        const sourceRepo = citationRepositoryBefore(nonPath, reference.index, reference[0].startsWith("#"), loweredNonPath);
+        while (!nextHost.done && nextHost.value.index <= reference.index) {
+          previousUrlRepo = parseGithubIssueUrl(`https://${trimLocatorPunctuation(nextHost.value[0])}`)?.repo;
+          nextHost = hosts.next();
+        }
+        const sourceRepo = reference[0].startsWith("#") ? citationRepositoryBeforeHash(nonPath, reference.index) : previousUrlRepo;
         const sourceNumber = reference[1];
         if (sourceNumber === String(number) && (sourceRepo === repo || sourceRepo === undefined)) mentioned = true;
         if (sourceRepo !== repo || sourceNumber !== String(number)) unsafe = true;
@@ -194,24 +193,27 @@ function inspectCitationReferences(texts: readonly string[], repo: string, numbe
 
 /** Permit only title references, leading description closing words, or whole body issue-label lines. */
 function hasAnchoredCitationIntent(text: string, field: number, repo: string, number: number): boolean {
-  for (const reference of citationReferences(text, repo)) {
-    if (reference.key !== `${repo}#${number}` || !reference.ownsIssue) continue;
+  const key = `${repo}#${number}`;
+  let checkedThrough = -1;
+  for (const reference of citationReferences(text).filter(reference => reference.key === key && reference.ownsIssue)) {
     if (field === 0) return true;
-    const prefix = text.slice(0, reference.index);
-    if (field === 1 && /^(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)[ \t]+$/i.test(prefix)) return true;
-    if (field === 2 && /^(?:Issue|Tracks):[ \t]*<?$/i.test(prefix.slice(prefix.lastIndexOf("\n") + 1))) {
-      const line = text.slice(reference.index).split("\n")[0]!;
-      // Trim the allowed tail (`>`, then `.`/`)`, then spaces/tabs) by hand: a regex tail that can also match the
-      // query's last characters backtracks polynomially on a run of `)`.
-      let end = line.length;
-      while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
-      while (end > 0 && (line[end - 1] === "." || line[end - 1] === ")")) end--;
-      if (end > 0 && line[end - 1] === ">") end--;
-      const locator = line.slice(0, end);
-      if (/[\s<>]/.test(locator)) continue;
-      const target = parseGithubIssueUrl(locator);
-      if (target && !target.api && target.url.protocol === "https:" && target.kind === "issues") return true;
-    }
+    if (field === 1) return /^(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved)[ \t]+$/i.test(text.slice(0, reference.index));
+    // A second reference on the same line cannot be the whole labeled value.
+    if (reference.index < checkedThrough) continue;
+    const lineStart = text.lastIndexOf("\n", reference.index) + 1;
+    const lineEnd = text.indexOf("\n", reference.index);
+    checkedThrough = lineEnd < 0 ? text.length : lineEnd;
+    if (!/^(?:Issue|Tracks):[ \t]*<?$/i.test(text.slice(lineStart, reference.index))) continue;
+    const line = text.slice(reference.index, checkedThrough);
+    // Trim the allowed tail by hand to avoid backtracking on a run of closing parentheses.
+    let end = line.length;
+    while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+    while (end > 0 && (line[end - 1] === "." || line[end - 1] === ")")) end--;
+    if (end > 0 && line[end - 1] === ">") end--;
+    const locator = line.slice(0, end);
+    if (/[\s<>]/.test(locator)) continue;
+    const target = parseGithubIssueUrl(locator);
+    if (target && !target.api && target.url.protocol === "https:" && target.kind === "issues") return true;
   }
   return false;
 }
@@ -222,8 +224,8 @@ function citesIssue(item: PmItem, repo: string, number: number): "eligible" | Ci
   const assessment = inspectCitationReferences(normalized.flatMap(value => [value.source, value.text]), repo, number);
   if (!assessment.mentioned) return undefined;
   if (normalized.some(value => !value.stable)) return "normalization_limit";
-  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   if (assessment.unsafe) return "multiple_issues";
+  const intended = normalized.some((value, field) => hasAnchoredCitationIntent(value.text, field, repo, number));
   return intended ? "eligible" : "missing_intent";
 }
 
@@ -276,6 +278,29 @@ function hasStructuredOwnership(item: PmItem): boolean {
     item.github_link_only === false || Boolean(providerProvenance(item)) || githubOwnershipClaims(item).owners.length > 0;
 }
 
+/** Return canonical tag references without treating them as durable owners. */
+export function deliveryReferenceKeys(item: PmItem): string[] {
+  return (item.tags ?? []).filter(tag => /^gh:/i.test(tag)).flatMap(tag => {
+    const key = normalizeGithubClaim(tag);
+    return key ? [key] : [];
+  });
+}
+
+/** Allow a first link only on a native item without existing provider evidence. */
+export function canFirstLinkDelivery(item: PmItem, ownership: GithubOwnershipIndex): boolean {
+  return !importerCreatedItem(item, "", 0) && !hasStructuredOwnership(item) &&
+    item.github_link_only === undefined && !ownershipStateOf(ownership, item).evidence &&
+    !Object.keys(item).some(field => /^github_?url$/i.test(field));
+}
+
+/** A sole unowned reference can nominate a delivery item, but only explicit consent authorizes a first link. */
+export function deliveryReferenceAdoption(ownership: GithubOwnershipIndex, key: string, adoptCited: boolean): { item: PmItem; allowed: boolean } | undefined {
+  const references = ownership.items.filter(item => deliveryReferenceKeys(item).includes(key));
+  const [item] = references;
+  return references.length === 1 && item && deliveryReferenceKeys(item).length === 1 &&
+    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? { item, allowed: adoptCited } : undefined;
+}
+
 /** Typed refusal for contradictory authoritative identities; references never enter this decision. */
 export class GithubIdentityConflictError extends Error {
   /** Machine-readable refusal category for command callers. */
@@ -288,7 +313,7 @@ export class GithubIdentityConflictError extends Error {
   readonly remedy = "Correct the explicit GitHub provenance to name one issue. Plain gh: tags are unrestricted references and never claims.";
   /** Name both normalized identities and retain the correction instruction. */
   constructor(id: string | undefined, identities: readonly string[]) {
-    super(`GitHub identity conflict for ${id ?? "<unknown>"}: ${identities.join(" versus ")}. Correct the explicit GitHub provenance to name one issue. Plain gh: tags are unrestricted references and never claims. No item was written.`);
+    super(`GitHub identity conflict for ${id ?? "<unknown>"}: ${identities.join(" versus ")}. Correct the explicit GitHub provenance to name one issue. Plain gh: tags are unrestricted references and never claims.`);
     this.identities = identities;
   }
 }
@@ -375,6 +400,11 @@ export function indexByImportIdentity(items: readonly PmItem[], ownership = buil
   return result;
 }
 
+/** Identify items whose native lifecycle belongs to a provider other than GitHub. */
+export function hasNonGithubProviderOwner(item: PmItem): boolean {
+  return Boolean(providerProvenance(item) || (copiedProviderMarkersOwnItem(item) && item.tags?.some(tag => /^(linear|jira|ado):/i.test(tag))));
+}
+
 /** Match GitHub locators or provider back-links before creation, refusing multiple owners. */
 export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _tagged?: PmItem, adoptCited = false, snapshot?: GithubOwnershipIndex): ImportMatch {
   const issueUrl = locators(issue.html_url)[0]!;
@@ -414,7 +444,7 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
     item = citing[0];
     cited = Boolean(item);
   }
-  const provider = item && (Boolean(providerProvenance(item)) || (copiedProviderMarkersOwnItem(item) && item.tags?.some(tag => /^(linear|jira|ado):/i.test(tag))));
+  const provider = item && hasNonGithubProviderOwner(item);
   const native = item && declaredOwner(item);
   return { item, linkOnly: Boolean(item && (provider || native || item.github_link_only === true)),
     ...(incidental.length > 0 ? { citation_candidates: incidental } : {}),
@@ -508,14 +538,26 @@ export function importCloseReason(issue: GhIssue, events: readonly unknown[]): s
   return connected ? `${base}; linked PR ${connected.url}` : base;
 }
 
-/** Validate that every source date is a real calendar moment in a sane order, and return the parsed closure. */
+/** GitHub can record closure a few seconds after the issue's last update. */
+const MAX_CLOSE_AFTER_UPDATE_MS = 5_000;
+
+/** Show timestamp evidence without copying arbitrary provider text into diagnostics. */
+function diagnosticTimestamp(value: unknown): string {
+  if (value === null || value === undefined) return "absent";
+  return typeof value === "string" && /^[0-9TtZz:.+-]{1,35}$/.test(value) ? value : "<invalid timestamp>";
+}
+
+/** Check source instants without rewriting them, and return the parsed closure for release placement. */
 export function validateImportLifetime(issue: Pick<GhIssue, "number" | "created_at" | "updated_at" | "closed_at">): number | undefined {
   const created = parseSourceTimestamp(issue.created_at);
   const updated = parseSourceTimestamp(issue.updated_at);
-  const closed = issue.closed_at ? parseSourceTimestamp(issue.closed_at) : undefined;
+  const closed = issue.closed_at === null || issue.closed_at === undefined ? undefined : parseSourceTimestamp(issue.closed_at);
   if (!Number.isFinite(created) || !Number.isFinite(updated) || updated < created ||
-    (closed !== undefined && (!Number.isFinite(closed) || closed < created || closed > updated))) {
-    throw new CommandError(`GitHub issue #${issue.number} has an invalid source lifetime; nothing may be imported.`);
+    (closed !== undefined && (!Number.isFinite(closed) || closed < created || closed - updated > MAX_CLOSE_AFTER_UPDATE_MS))) {
+    throw new CommandError(`GitHub issue #${issue.number} has an invalid source lifetime (created_at=${diagnosticTimestamp(issue.created_at)}, ` +
+      `updated_at=${diagnosticTimestamp(issue.updated_at)}, closed_at=${diagnosticTimestamp(issue.closed_at)}). ` +
+      `Check the GitHub issue and retry with valid timestamps. Update and closure must be at or after creation, ` +
+      `and closure may follow update by at most ${MAX_CLOSE_AFTER_UPDATE_MS / 1000} seconds. The selected batch was refused.`);
   }
   return closed;
 }
@@ -596,11 +638,36 @@ export function normalizeImportValue(field: string, value: unknown, types = defa
   return value;
 }
 
+/** Match the SDK update path's TERMINAL_EVIDENCE_METADATA_KEYS (currently private). */
+const nativeReopenFields = {
+  closed_at: undefined,
+  completed_at: undefined,
+  close_reason: undefined,
+  resolution: undefined,
+  expected_result: undefined,
+  actual_result: undefined,
+  fixed_version: undefined,
+};
+
 /** Project the same source lifecycle in plain writes and transaction finalization. */
-export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry, curated?: PmItem, sourceAssignee?: string) {
+export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
+  current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
+  const previousDate = ownValue(current, "github_closed_at");
+  const previousClosure = parseSourceTimestamp(previousDate);
+  const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
+  const reopening = fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses);
+  // A different source closure can follow a reopen that happened between polls.
+  const retireResolution = fidelity.github_state === "open"
+    ? ownValue(current, "github_state") === "closed" || reopening
+    : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
   return {
-    ...importFidelityFields(fidelity, linkOnly, curated),
-    ...(!linkOnly && !curated && sourceAssignee ? { assignee: sourceAssignee } : {}),
+    ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
+    ...(fidelity.github_state === "closed" && !fidelity.github_closed_at && Number.isFinite(previousClosure)
+      ? { github_closed_at: previousDate } : {}),
+    ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
+    ...(!linkOnly && retireResolution ? (
+      reopening && !preserveContent ? nativeReopenFields : { resolution: undefined }
+    ) : {}),
     ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }
@@ -610,22 +677,21 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
  * High-level create/update reserve native timestamps. This import adapter appends a real
  * before/after event instead of editing past history; retrying identical metadata is a no-op.
  * Cross-provider owners retain their creation/completion dates, content and release.
- * Plain imports restore a source assignee that a native close command clears.
+ * Plain full imports retain the supplied GitHub assignee across lifecycle changes, including explicit unassignment; curated and link-only imports do not.
  */
-export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
+export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
   const { settings } = workspace;
   id = normalizeItemId(id, settings.id_prefix);
   const source = parseGithubIssueUrl(fidelity.github_url)!;
   const target = { ...ownership, id, repo: source.repo, number: fidelity.github_number };
-  await withGithubImportOwners(pmRoot, [target], () => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
+  await withGithubImportOwners(pmRoot, [target], peers => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
     message: `Preserve GitHub source lifecycle for issue #${fidelity.github_number}`,
     mutate: document => {
-      const source = parseGithubIssueUrl(fidelity.github_url)!;
-      assertGithubImportOwner({ ...document.metadata, body: document.body }, { ...ownership, id, repo: source.repo, number: fidelity.github_number });
+      assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
       const before = canonicalDocument(document);
-      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, preserveContent ? document.metadata : undefined, sourceAssignee);
+      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {
         const current = ownValue(document.metadata, field);
         if (Object.is(current, value) || (normalizeFields && JSON.stringify(normalizeImportValue(field, current, undefined, workspace.statuses)) === JSON.stringify(normalizeImportValue(field, value, undefined, workspace.statuses)))) continue;

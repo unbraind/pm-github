@@ -280,13 +280,14 @@ for (const corruption of ["missing", "unreadable", "mismatched"] as const) {
   }, false));
 }
 
-test("upstream preview and apply agree across native fields while legacy tag opt-in remains a no-op", async () => tracker(async root => {
-  const owner = await linked(root);
-  const references = await Promise.all(["First", "Second"].map(title => create({ title, type: "Chore", tags: `gh:${repo}#7` }, { pmRoot: root })));
-  const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
+test("upstream preview and apply agree across native fields while legacy tag opt-in remains a no-op", async () => {
   let seed = 42;
-  await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((request, response) => jsonResponse(response, 200, { number: request.method === "POST" ? 9 : 7 }), async server => {
-    for (let iteration = 0; iteration < 8; iteration++) {
+  for (let iteration = 0; iteration < 8; iteration++) await tracker(async root => {
+    const owner = await linked(root);
+    const references = await Promise.all(["First", "Second"].map(title => create({ title, type: "Chore", tags: `gh:${repo}#7` }, { pmRoot: root })));
+    const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
+    let nextIssue = 8;
+    await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((request, response) => jsonResponse(response, 200, { number: request.method === "POST" ? ++nextIssue : 7 }), async server => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       const allowReferenceTags = Boolean(seed & 1);
       await update(owner.id, { title: `Generated owner ${seed}`, body: `Generated context ${seed}` }, { pmRoot: root });
@@ -304,9 +305,15 @@ test("upstream preview and apply agree across native fields while legacy tag opt
         assert.equal(write.method, entry.id === owner.id ? "PATCH" : "POST");
         assert.deepEqual(JSON.parse(write.body), entry.id === owner.id ? entry.payload : { title: entry.payload.title, body: entry.payload.body, labels: entry.payload.labels });
       }
-    }
-  }));
-}, false));
+      const repeatStart = server.requests.length;
+      const repeated = (await command(false)).result.result as { plan: Array<{ action: string; number: number; payload: unknown }> };
+      assert.deepEqual(repeated.plan.map(entry => entry.number).sort((a, b) => a - b), [7, 9, 10]);
+      await command(true);
+      assert.deepEqual(server.requests.slice(repeatStart).map(write => [write.method, write.url, JSON.parse(write.body)]),
+        repeated.plan.map(entry => ["PATCH", `/repos/${repo}/issues/${entry.number}`, entry.payload]));
+    }));
+  }, false);
+});
 
 test("atomic recovery refuses altered original mutation payloads before writes", async () => tracker(async root => {
   const owner = await linked(root);

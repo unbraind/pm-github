@@ -1,5 +1,68 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Preserve closeout attribution for PRs first selected on retry ([pm-github-bq86](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bq86.toon))
+- Preserve first-pass closeout attribution evidence ([pm-github-closeout-attribution-receipt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-closeout-attribution-receipt.toon))
+- Retry transient annotation preflight reads on legacy mirrors ([pm-github-annotation-preflight-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-preflight-retry.toon))
+- Honor the exhausted GitHub quota reset during PR publication ([pm-github-publication-quota-reset](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-quota-reset.toon))
+- Keep ambiguous Projects attachments unconfirmed ([pm-github-project-attachment-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-project-attachment-retry.toon))
+- Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
+- Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
+- Bound gated issue sync PR bodies and preserve review evidence ([pm-github-github-ee4d59c27b67-319](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-319.toon))
+
+### Dependencies
+
+- Bump the dependencies group with 2 updates
+
+## 2026.12.6 - 2026-12-06
+
+### Fixed
+
+- Fix guarded Projects Status writes and receipts ([pm-github-projects-346](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-346.toon))
+- Recheck the tracked PR revision before fallback closure ([pm-github-fallback-close-head](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-fallback-close-head.toon))
+- Verify generated scope code before workflow steps load it ([pm-github-verify-workflow-scope](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-verify-workflow-scope.toon))
+- Recover gated sync and closeout PR publication after transient GitHub GraphQL failures ([pm-github-pr-publication-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-publication-retry.toon))
+- Harden the sharded Node 26 gate ([pm-github-node26-shard-gate](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-node26-shard-gate.toon))
+- Recheck live GitHub comment markers after import planning ([pm-github-annotation-marker-recheck](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-marker-recheck.toon))
+- Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
+- Projects pull-only sync overwrites native Status edits made after planning ([pm-github-github-ee4d59c27b67-320](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-320.toon))
+- Upgrade the PM SDK and preserve importer policy and revision-bound closeout ([pm-github-github-ee4d59c27b67-317](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-317.toon))
+
+### Other
+
+- Adopt the released reusable Daily Release caller ([pm-github-release-caller-rollout](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-rollout.toon))
+
+### Dependencies
+
+- Bump the codeql-action group across 1 directory with 2 updates
+
+## 2026.12.4 - 2026-12-04
+
+### Dependencies
+
+- Bump the dependencies group across 1 directory with 3 updates ([#312](https://github.com/unbraind/pm-github/pull/312))
+
+## 2026.11.30 - 2026-12-02
+
+No changes.
+
+## 2026.11.29 - 2026-11-29
+
+No changes.
+
+## 2026.11.28 - 2026-11-28
+
+No changes.
+
+## 2026.11.27 - 2026-11-27
+
+### Fixed
+
+- Preflight gated sync and closeout host compatibility ([pm-github-sync-host-compatibility](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-sync-host-compatibility.toon))
+
 ## 2026.11.26 - 2026-11-26
 
 No changes.

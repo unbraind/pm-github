@@ -109,3 +109,11 @@ across 13 authored modules (10026 lines and statements, 254 functions,
 **100/100/100/100** coverage with the same source counts. Both release gates
 passed type checking, build, docstrings, lint, duplication, privacy, production
 audit, packing, changelog and publish-attestation checks.
+
+If closing a blocker would automatically unblock an item with conflicting or foreign GitHub ownership, closeout records one refusal for that dependent. The review artifact retains the ownership-conflict code and reason with the PR that triggered automatic unblock. The blocker close can succeed while the dependent item and its history stay unchanged.
+
+A retry selects a fresh direct delivery decision for its own item. A revision hold on an implicit SDK unblock is deferred until the other direct closes have run. If that dependent has its own authorized delivery, its direct attempt determines the reported outcome.
+
+Closeout checks the raw authority and path of an evidence pagination URL before comparing endpoints. A link with controls or traversal in that portion cannot supply head evidence. Dot text in a query or fragment stays valid.
+
+An automatic-unblock refusal records what happened during that blocker’s close. Each independently selected direct delivery still checks the dependent’s current ownership under its own SDK lock. The direct result takes precedence, carrying the delivering PR’s identity if ownership changes or remains in conflict.

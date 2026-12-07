@@ -1,5 +1,8 @@
 # Pin a reviewed release SHA and its matching tag comment; Dependabot maintains both.
-# The workflow resolves its exact package version from the release tag on that SHA.
+# The workflow resolves its exact package version from package.json at that SHA.
+# Upgrade the pm CLI and both workflow pins together. Review the new release's tested host range.
+# The preflight stops a host below the tested range or declared known-incompatible; a newer-than-tested host warns once and continues.
+# A later apply failure and the sync failure alert lead with that hint and its workflow-pin remedy.
 # See README.md for the daily github-actions pm-toolchain group configuration.
 # Failure alerts are owned by github-actions[bot] and carry <!-- pm-github-sync-status -->.
 # Legacy bot alerts are recognized by the exact title and marked on the next failure.
@@ -39,11 +42,13 @@ jobs:
     uses: unbraind/pm-github/.github/workflows/pm-github-sync.yml@RELEASE_COMMIT_SHA # vRELEASE_VERSION
     with:
       automation-app-client-id: ${{ vars.PM_GITHUB_APP_CLIENT_ID }}
-      adopt-cited: false # Primary prevention: tag new items gh:owner/repo#N.
+      adopt-cited: false # Link intended owners with github_url. Opt in only for deliberate adoption.
       npm-project-dir: "." # For pm-rust, use: npm-project-dir: tests/oracle
       # Defaults shown explicitly; use "" to disable an optional action; empty CI also disables auto-merge.
-      post-import-script: "changelog:full"
-      # generated-paths: "selfhost.bundle" # Set post-import-script to the npm script that produces it.
+      # Omit post-import-script for automatic selection.
+      # With pm-changelog 2026.12.4+, the default skips changelog-only generation.
+      # post-import-script: "self-host:write" # Keep explicit scripts with side effects.
+      # generated-paths: "selfhost.bundle"
       ci-workflows: "ci.yml codeql.yml" # Whitespace-separated filenames, e.g. "ci.yml codeql.yml".
     secrets:
       automation_app_private_key: ${{ secrets.PM_GITHUB_APP_PRIVATE_KEY }}
