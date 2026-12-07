@@ -5,7 +5,7 @@ import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSyn
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, init, create, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, init, create, deleteItem, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, applyOutcomeError, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
@@ -859,4 +859,17 @@ test("a confirmed REST issue receipt survives failure to release its native leas
   });
   const retained = JSON.parse(readFileSync(binding + ".retained", "utf8")) as { number: number | null };
   assert.equal(retained.number, null);
+}));
+
+test("status sync refuses a native target deleted between the preliminary read and the item check", async () => tracker(async (root, id) => {
+  await relink(root, id, 87);
+  await withMockGithub(async (_req, res) => {
+    await deleteItem(id, { message: "Fixture deleted the stale target" }, { pmRoot: root, noExtensions: true });
+    jsonResponse(res, 200, { state: "closed" });
+  }, async server => {
+    const h = await harness;
+    await assert.rejects(() => h.runCommand({ command: "github sync", pmRoot: root, options: { repo, ids: id }, global: { json: true } }),
+      { code: "github_import_owner_conflict" });
+    assert.deepEqual(server.requests.map(request => request.method), ["GET"]);
+  });
 }));

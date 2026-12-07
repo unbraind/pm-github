@@ -17,6 +17,7 @@ const additional = new Map([
   ["import-fidelity.ts/deliveryReferenceAdoption", "Authorize a sole unowned tag nominee only when the operator explicitly opts in and no competing reference or owner exists."],
   ["index.ts/withCurrentImportBindings", "While holding the workspace lease, refuse imports whose issue is reserved by a different live native item."],
   ["index.ts/statusSyncOwnership", "Index confirmed export bindings belonging to live peers alongside native claims. Bindings protect the remote issue but do not grant Status sync authority."],
+  ["index.ts/assertNativeStatusSyncTarget", "Check only the selected item's ownership under its native lock before the second provider read. The complete binding-aware check still fences dispatch."],
   ["index.ts/assertCurrentUpstreamTarget", "A fresh complete native tracker read and its confirmed bindings recheck the selected owner before a status PATCH."],
   ["index.ts/runSync", "Hold the native item and workspace ownership fences through the fresh upstream read and status PATCH."],
   ["index.ts/dispatch", "Rebuild the selected native target with confirmed bindings immediately before REST dispatch."],

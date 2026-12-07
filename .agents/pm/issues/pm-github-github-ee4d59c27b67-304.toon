@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#304","github_author:unbraind"
 created_at: "2026-11-28T05:30:54Z"
-updated_at: "2026-12-07T12:58:18.884Z"
+updated_at: "2026-12-07T13:08:15.975Z"
 author: pm-github
-comments[43]{created_at,author,text}:
+comments[44]{created_at,author,text}:
   "2026-11-29T15:27:07.562Z",codex-agent,"Reproduced on d3ef365. Two plans for one unlinked native item each reported created=1, with two issue POSTs and no returned number. Both registered entry points share the REST apply loop. The separate Projects attachment path is already tracked by #303."
   "2026-11-29T15:33:47.635Z",codex-agent,"Design: reserve a repository/item binding before POST and replace it atomically with the returned issue number. The export planner and apply-time ownership check consult the same binding. Preserve ambiguous attempts across restarts, report the confirmed number on local persistence failure, and permit a new attempt after a definitive refusal. An export-specific record preserves existing issue-form guarantees and supports exporting a native item to multiple repositories."
   "2026-11-29T15:39:40.031Z",codex-agent,"Behavioral revert proofs in disposable source copies: replacing exclusive publication let the competing sender create while the first was in flight. Suppressing the confirmed number changed already_bound to ambiguous on the second native plan. Clearing the pending record after a dropped response produced 2 POSTs instead of 1. Restoring generic retries yielded 5 POSTs on 503 and 6 with redirects. Omitting the public creates rows failed all four packed assertions (npm/Bun, JSON/TOON). Each mutation was isolated and restored. The fixed linked regression passed."
@@ -52,17 +52,20 @@ comments[43]{created_at,author,text}:
   "2026-12-07T12:49:22.608Z",codex-sol,"Refresh review: main contains newer guarded import and publication behavior but no tracker-local REST create reservation. Read all four unresolved threads without replying or resolving. Check the three Major findings against the merged source and leave the HTTP 422 assertion Minor unchanged."
   "2026-12-07T12:55:19.521Z",codex-sol,"Merged main's guarded closure, annotation, and policy stages with the REST export reservation, binding-based first link and ownership fences. Main probe sent two POSTs from two native stale plans. Focused reversions failed for each of the three Major findings and for exclusive reservation and confirmed binding reuse. The HTTP 422 assertion Minor remains unchanged and is tracked in pm-github-nvpn."
   "2026-12-07T12:58:15.609Z",codex-sol,"Verification before delivery: PM-linked node --test --test-concurrency=3 test/export-creation.test.ts test/review-import-identity.test.ts passed 75 of 75 including packed npm/Bun JSON and TOON. 53 adjacent named export, sync and ownership cases passed. Five isolated reverts failed their intended assertions. Dangling binding paths fail closed, status checks detect live competing bindings at planning and immediately before PATCH, and cleanup cannot conceal a confirmed issue receipt."
-files[4]{path,scope}:
+  "2026-12-07T13:08:13.312Z",codex-sol,"Exact head ca2a5f1 failed the Node 26 outbound N=40 cost regression at 3240 claim parses. The earlier guard now reads only the selected native document under its item lease. The complete binding-aware check still runs after the locked provider read and before PATCH. The original upper-bound regression passes at 1680 parses, and the linked run guards deletion, live binding races and documented write boundaries."
+files[5]{path,scope}:
   export-binding.ts,project
   index.ts,project
   test/export-creation.test.ts,project
+  test/ownership-consistency.test.ts,project
   test/review-import-identity.test.ts,project
-tests[5]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+tests[6]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   npm run build && node --test --test-concurrency=1 test/export-creation.test.ts,project,900,codex-sol,"2026-11-30T19:15:35.378Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=2 test/handler-failures.test.ts test/round-seventeen.test.ts test/review-import-identity.test.ts test/identity-inventory.test.ts,project,900,codex-sol,"2026-12-03T01:21:24.742Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=1 test/durable-recovery.test.ts,project,900,codex-sol,"2026-12-03T01:50:16.063Z",local_mutation,fix/fence-repeated-rest-issue-creation
   bun test --timeout 600000 test/export-creation.test.ts,project,900,codex-sol,"2026-12-03T05:43:38.664Z",local_mutation,fix/fence-repeated-rest-issue-creation
   node --test --test-concurrency=3 test/export-creation.test.ts test/review-import-identity.test.ts,project,600,codex-sol,"2026-12-07T12:54:04.325Z",local_mutation,refresh/pr310
+  "node --test --test-concurrency=2 --test-name-pattern=\"Ownership cost outbound N=40|status sync|ownership inventory routes|native identity stays fenced\" test/ownership-consistency.test.ts test/export-creation.test.ts",project,180,codex-sol,"2026-12-07T13:07:48.370Z",local_mutation,refresh/pr310
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project

@@ -5674,6 +5674,17 @@ export async function assertCurrentUpstreamTarget(pmRoot: string, repo: string, 
   return item;
 }
 
+/** Reject a changed selected item under its lease without parsing the peer corpus a second time. */
+async function assertNativeStatusSyncTarget(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  repo: string, entry: SyncPlanEntry,
+): Promise<void> {
+  const { pmRoot, settings, types } = workspace;
+  const located = await locateItem(pmRoot, entry.id, settings.id_prefix, settings.item_format, types.type_to_folder);
+  if (!located) throw new GithubImportOwnershipError(entry.id, `${repo.toLowerCase()}#${entry.number}`, ["missing tracker item"]);
+  const { document } = await readLocatedItem(located, { schema: settings.schema });
+  assertGithubImportOwner({ ...document.metadata, body: document.body }, { id: entry.id, repo, number: entry.number });
+}
+
 /** Fence REST writes with the item-ID lease shared by ordinary pm mutations. */
 async function withNativeRestIssueTarget<T>(root: string, repo: string, entry: { id?: string; number?: number }, run: () => Promise<T>): Promise<T> {
   const id = entry.id;
@@ -5779,7 +5790,7 @@ async function runSync(ctx: CommandHandlerContext) {
     try {
       await withGithubOwnershipLock(workspace.pmRoot, () => withNativeRestIssueTarget(workspace.pmRoot, repo, entry, async () => {
         const ownerOptions = { allowReferenceTags: optionEnabled(options, "allow-reference-tags", "allowReferenceTags") };
-        await assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, ownerOptions);
+        await assertNativeStatusSyncTarget(workspace, repo, entry);
         const current = await readState();
         if (!current) return;
         const item = await assertCurrentUpstreamTarget(workspace.pmRoot, repo, entry, ownerOptions);
