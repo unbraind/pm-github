@@ -891,8 +891,10 @@ Other uniquely bound items still sync.
 Draft creation records a local reservation before the first request. A confirmed
 card ID stays in that journal until the native tag is verified. If delivery was
 uncertain, a fresh complete inventory can recover the card when its unique body
-marker matches the per-attempt proof in the local reservation. Keep the marker
-until the tracker link is saved. Preview lists a marker-only candidate as
+marker matches the per-attempt proof in the local reservation, even if the
+tracker tag is already present. Keep the marker until the tracker link is saved.
+A failure to make the reservation durable before dispatch does not send a
+mutation and removes that attempt's reservation if it can be safely cleared. Preview lists a marker-only candidate as
 blocked pending verification. A marker alone never authorizes an automatic
 link. Verify the card and explicitly confirm its tracker binding before
 continuing. If the card cannot be verified, the reservation blocks
@@ -903,9 +905,12 @@ cannot make the GitHub Status read and write atomic or coordinate different trac
 JSON and TOON include `pushReceipts` with independent `attachment`, `status`,
 and `trackerTag` outcomes, plus `cardId` when known. `pushPartial` counts rows
 with both a confirmed effect and a failure. For example, a confirmed draft and
-saved tracker tag remain visible when Status is refused. For an acknowledged
-issue attachment, Status may precede the tracker tag because the issue already
-has native provenance. If ownership changes during the Status request and
+saved tracker tag remain visible when Status is refused. An acknowledged issue
+attachment counts only after the live board confirms the returned card and
+wrapped issue. Once confirmed, Status may precede the tracker tag because the
+issue already has native provenance. An untagged card is rechecked before
+saving its tracker tag. A divergent Status not authorized by the original plan
+is skipped, not reported as unchanged. If ownership changes during the Status request and
 blocks the tag, the receipt still reports the confirmed Status and failed tag
 separately. Such a row counts as both pushed and failed. The existing
 `writeFailures` entries retain their `confirmedEffects` and distinguish

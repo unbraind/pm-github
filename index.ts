@@ -133,6 +133,7 @@ import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus
   projectItemTag,
   projectDraftBody,
   projectDraftProof,
+  findProjectDraftMarker,
 } from "./projects.ts";
 
 
@@ -8575,6 +8576,38 @@ async function readProjectDraftJournal(file: string): Promise<{ boardId: string;
     ...(record.refused === true ? { refused: true as const } : {}) };
 }
 
+/** Reserve a draft attempt before dispatch and roll back only our own unsent record. */
+async function reserveProjectDraft(file: string, boardId: string, proof: string): Promise<void> {
+  try {
+    await writeGithubStateAtomic(file, JSON.stringify({ boardId, proof }), { exclusive: true });
+  } catch (error) {
+    try {
+      // The writer can publish the record and then fail its directory flush.
+      // No request was sent. The workspace lease and proof fence this cleanup.
+      const published = await readProjectDraftJournal(file);
+      if (published?.boardId === boardId && published.proof === proof) {
+        await fs.promises.rm(file, { force: true });
+        await syncGithubStatePath(path.dirname(file), true);
+      }
+    } catch (cleanup) {
+      throw new CommandError(`Could not reserve the Projects draft before dispatch: ${errorMessage(error)}. Reservation cleanup failed: ${errorMessage(cleanup)}.`);
+    }
+    throw error;
+  }
+}
+
+/** Confirm an acknowledged card against the live board and its wrapped issue or PR. */
+async function observeProjectIssueAttachment(meta: ProjectMeta, token: string | undefined, id: string, repo: string, number: number): Promise<ProjectItem[]> {
+  const cards = await fetchProjectItems(meta.id, token, true).catch(error => {
+    throw new ProjectWriteUnconfirmed(`Could not verify the acknowledged Projects issue attachment: ${errorMessage(error)}`);
+  });
+  const matches = cards.filter(card => card.content.repo?.toLowerCase() === repo && card.content.number === number);
+  if (matches.length !== 1 || matches[0]!.id !== id) {
+    throw new ProjectWriteUnconfirmed("The live Projects board did not confirm the acknowledged card and its issue. Verify the board and build a fresh plan.");
+  }
+  return cards;
+}
+
 /** Recheck the intended card against the whole board ownership namespace, including missing-card tags. */
 function assertProjectPushBinding(ref: ProjectRef, id: string, cards: ProjectItem[], item: PmItem, peers: readonly PmItem[]): PmItem {
   const tags = new Set(item.tags);
@@ -8648,18 +8681,23 @@ async function performProjectPush(
       if (fresh.issueRepo !== entry.issueRepo || fresh.issueNumber !== entry.issueNumber) throw new CommandError(`Projects push current owner changed to ${fresh.issueRepo ? `${fresh.issueRepo}#${fresh.issueNumber}` : "curated/unowned"} after planning.`);
       if (fresh.action === "blocked") throw new CommandError(fresh.reason!);
       if (entry.itemId && entry.itemId !== fresh.itemId) throw new CommandError("Projects push is missing current board tag or issue binding for the planned card.");
-      if (intent && !intent.cardId && fresh.action !== "verify-draft") {
+      if (intent && !intent.cardId && !fresh.itemId) {
         throw new ProjectWriteUnconfirmed("An earlier draft attachment has no confirmed card ID. Verify its marker on the board before retrying.");
       }
-      if (fresh.action === "verify-draft" && !intent?.cardId) {
-        const card = cards.find(row => row.id === fresh.itemId);
-        if (!intent?.proof || intent.proof !== projectDraftProof(card)) {
+      if (!intent?.cardId && (fresh.action === "verify-draft" || intent)) {
+        const card = findProjectDraftMarker(ref, current, cards);
+        if (!intent?.proof || card?.id !== fresh.itemId || intent.proof !== projectDraftProof(card)) {
           throw new ProjectWriteUnconfirmed("Projects draft marker does not match a trusted local attempt. Verify the card and explicitly confirm its binding before retrying.");
         }
       }
       return { fresh, current, corpus };
     };
-    const first = await replan(attachmentPlan);
+    let first = await replan(attachmentPlan);
+    if (!attachmentPlan && entry.action === "set-status" && !projectTag(entry.itemId!, first.current)) {
+      // An existing issue can supply a card ID in a stale plan, but cannot
+      // authorize a new tracker tag without a complete live board observation.
+      first = await replan(true);
+    }
     const resolveIssue = first.fresh.action === "add-issue";
     const node = resolveIssue ? await gqlResolveIssueNodeId(first.fresh.issueRepo!, first.fresh.issueNumber!, token) : undefined;
     if (resolveIssue && !isProjectNodeId(node)) throw new CommandError(`could not resolve node id for ${first.fresh.issueRepo}#${first.fresh.issueNumber}`);
@@ -8667,7 +8705,7 @@ async function performProjectPush(
     itemId = fresh.itemId;
     if (fresh.action === "add-draft") {
       const proof = crypto.randomBytes(32).toString("hex");
-      await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, proof }), { exclusive: true });
+      await reserveProjectDraft(journal, meta.id, proof);
       try {
         itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, fresh.title, projectDraftBody(ref, current, proof), token));
       } catch (error) {
@@ -8689,8 +8727,9 @@ async function performProjectPush(
       }
     } else if (fresh.action === "add-issue") {
       itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, node!, token));
+      steps.cardId = itemId;
+      cards = await observeProjectIssueAttachment(meta, token, itemId, fresh.issueRepo!, fresh.issueNumber!);
       priorWrite = "board_item_existing";
-      // GitHub acknowledges association but can return an already attached issue.
       changed = true;
       steps.attachment = { outcome: "confirmed" };
     } else if (itemId) {
@@ -8705,19 +8744,17 @@ async function performProjectPush(
     const id = itemId;
     steps.cardId = id;
     const actual = cards.find(card => card.id === id);
-    boardCard = actual ?? { id, content: fresh.issueRepo
-      ? { typename: "Issue", title: fresh.title, repo: fresh.issueRepo, number: fresh.issueNumber }
-      : { typename: "DraftIssue", title: fresh.title } };
+    boardCard = actual ?? { id, content: { typename: "DraftIssue", title: fresh.title } };
     const bindingCards = actual ? cards : [...cards, boardCard];
     const expected = original?.native;
     const writeStatus = async (needsTag: boolean) => {
       // A card found only during attachment replanning never grants new Status authority.
-      if (actual && !entry.itemId) {
+      if (actual && !entry.itemId && fresh.action !== "add-issue") {
         steps.status = { outcome: "skipped" };
         return;
       }
       if (!entry.targetOptionId || !meta.statusField) {
-        steps.status = { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
+        steps.status = { outcome: fresh.targetOptionName && !fresh.targetOptionId ? "unchanged" : "skipped" };
         return;
       }
       if (!original || !expected) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
@@ -8736,9 +8773,9 @@ async function performProjectPush(
     };
 
     // An owned issue already has authoritative provenance. Retain the main
-    // path's post-Status tag write for an issue whose attachment was acknowledged.
-    const issueAcknowledged = steps.attachment.outcome === "confirmed";
-    if (issueAcknowledged) {
+    // path's post-Status tag write for an issue whose attachment was confirmed.
+    const issueConfirmed = steps.attachment.outcome === "confirmed";
+    if (issueConfirmed) {
       stage = "status";
       try {
         await writeStatus(false);
@@ -8772,7 +8809,7 @@ async function performProjectPush(
 
     stage = "status";
     if (pendingStatusFailure) throw pendingStatusFailure;
-    if (!issueAcknowledged) {
+    if (!issueConfirmed) {
       await writeStatus(true);
       if (steps.status.outcome === "updated") changed = true;
     }

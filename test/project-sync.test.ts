@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -110,6 +111,11 @@ function draft(id: string, name = "Done", optionId = "done"): BoardNode {
   return { id, fieldValueByName: { name, optionId }, content: { __typename: "DraftIssue", title: id } };
 }
 
+/** A board card whose wrapped issue can be verified after attachment. */
+function issueCard(id: string, number = 7): BoardNode {
+  return { id, content: { __typename: "Issue", number, title: "Native issue", repository: { nameWithOwner: "acme/widgets" } } };
+}
+
 /** Invoke the registered Projects command under a synthetic credential. */
 async function sync(root: string, options: Record<string, unknown> = {}) {
   const ext = await harness;
@@ -123,6 +129,21 @@ function projectSyncSummary(result: unknown) {
   const { pushReceipts: _receipts, pushPartial: _partial, ...summary } = result as Record<string, unknown>;
   return summary;
 }
+
+test("Projects tracker links retain the intended persistence, settlement and deletion selectors", () => {
+  const item = decodeToon(fs.readFileSync(new URL("../.agents/pm/issues/pm-github-github-ee4d59c27b67-303.toon", import.meta.url), "utf8")) as {
+    tests: Array<{ command: string }>;
+  };
+  const commands = item.tests.map(({ command }) => command);
+  for (const selector of [
+    "draft journal retains the acknowledged card across a tracker tag refusal",
+    "Projects draft settlement retains the acknowledgement after",
+    "project sync reports a lost local item after attachment",
+  ]) {
+    assert.ok(commands.some(command => command.endsWith(`--test-name-pattern="${selector}" test/project-sync.test.ts`)), `missing linked selector: ${selector}`);
+  }
+  assert.ok(commands.every(command => !/Projects\.fixtures\.persist|draft settlement reports a deleted tracker item|restores the planned value|unreadable history directory/.test(command)));
+});
 
 test("project sync previews both directions without mutation, including unmapped statuses", async t => {
   const root = tracker(t);
@@ -182,15 +203,17 @@ test("project sync applies draft and issue additions, status writes, and preserv
   await own(root, issueId, "https://github.com/acme/widgets/issues/7");
   const linkedId = create(root, "Linked", [projectItemTag(REF, "linked"), ...retained]);
   const calls: GraphqlCall[] = [];
-  await withMockGithub(board([draft("linked")], (_req, res, body) => {
+  const nodes = [draft("linked")];
+  await withMockGithub(board(nodes, (_req, res, body) => {
     const call = JSON.parse(body) as GraphqlCall;
     calls.push(call);
+    if (call.query.includes("addProjectV2ItemById")) nodes.push(issueCard("new-issue"));
     const data = call.query.includes("addProjectV2DraftIssue") ? { addProjectV2DraftIssue: { projectItem: { id: "new-draft" } } }
       : call.query.includes("issueOrPullRequest") ? { repository: { issueOrPullRequest: { id: "issue-node" } } }
       : call.query.includes("addProjectV2ItemById") ? { addProjectV2ItemById: { item: { id: "new-issue" } } }
       : { updateProjectV2ItemFieldValue: { projectV2Item: { id: call.variables.i } } };
     jsonResponse(res, 200, { data });
-  }, true, ["new-draft", "new-issue"]), async () => {
+  }, true, ["new-draft"]), async () => {
     const result = await sync(root, { apply: true });
     assert.deepEqual(projectSyncSummary(result.result), { project: "acme/5", pushed: 3, pushFailed: 0, pulled: 0, pullFailed: 0, prefer: "pm" });
   });
@@ -505,8 +528,10 @@ test("project push attaches an issue without a Status field and rejects a missin
   const id = create(root, "Issue", ["gh:acme/widgets#7"]);
   await own(root, id, "https://github.com/acme/widgets/issues/7");
   let omitId = true;
-  await withMockGithub(board([], (_req, res, body) => {
+  const nodes: BoardNode[] = [];
+  await withMockGithub(board(nodes, (_req, res, body) => {
     const call = JSON.parse(body) as GraphqlCall;
+    if (call.query.includes("addProjectV2ItemById") && !omitId) nodes.push(issueCard("attached"));
     const data = call.query.includes("issueOrPullRequest") ? { repository: { issueOrPullRequest: { id: "issue" } } }
       : { addProjectV2ItemById: omitId ? {} : { item: { id: "attached" } } };
     jsonResponse(res, 200, { data });
@@ -519,6 +544,48 @@ test("project push attaches an issue without a Status field and rejects a missin
   });
   assert.ok(items(root).find(i => i.id === id)?.tags?.includes(projectItemTag(REF, "attached")));
 });
+
+for (const observation of ["missing", "different issue", "different card", "duplicate issue", "partial inventory"] as const) {
+  test(`Projects attachment acknowledgement alone confirms no write (${observation})`, async t => {
+    const { root, item, run } = await journalFixture(t, "Acknowledged attachment");
+    await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    const nodes: BoardNode[] = [];
+    let acknowledged = false;
+    const provider = board(nodes, (_req, res, raw) => {
+      const { query } = JSON.parse(raw) as GraphqlCall;
+      if (query.includes("issueOrPullRequest")) {
+        jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue-node" } } } });
+        return;
+      }
+      assert.match(query, /addProjectV2ItemById/);
+      acknowledged = true;
+      if (observation === "different issue") nodes.push(issueCard("ack", 8));
+      if (observation === "different card") nodes.push(issueCard("other"));
+      if (observation === "duplicate issue") nodes.push(issueCard("ack"), issueCard("other"));
+      jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: "ack" } } } });
+    }, false);
+    await withMockGithub((req, res, raw, base) => {
+      if (acknowledged && observation === "partial inventory" && raw.includes("items(first:")) {
+        jsonResponse(res, 200, { errors: [{ message: "Incomplete board inventory" }] });
+      } else provider(req, res, raw, base);
+    }, async server => {
+      await assert.rejects(run(), error => {
+        assert.ok(error instanceof PmCliError);
+        assert.match(error.message, /confirmed no writes.*1 unconfirmed/);
+        const details = error.context.details as { pushReceipts: Array<{ cardId: string; attachment: { outcome: string }; trackerTag: { outcome: string } }>;
+          writeFailures: Array<{ outcome: string; confirmedEffects: boolean }> };
+        const [receipt] = details.pushReceipts;
+        assert.deepEqual([receipt!.cardId, receipt!.attachment.outcome, receipt!.trackerTag.outcome], ["ack", "unknown", "not_attempted"]);
+        assert.deepEqual(details.writeFailures.map(({ outcome, confirmedEffects }) => [outcome, confirmedEffects]), [["unconfirmed", false]]);
+        return true;
+      });
+      const mutations = server.requests.filter(request => request.body.includes("mutation"));
+      assert.equal(mutations.length, 1);
+      assert.match(mutations[0]!.body, /addProjectV2ItemById/);
+    });
+    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, []);
+  });
+}
 
 for (const initialStatus of [503, 429]) test(`project attachment preserves the initial HTTP ${initialStatus} outcome`, async t => {
   const root = tracker(t);
@@ -1007,6 +1074,154 @@ async function journalFixture(t: TestContext, title: string) {
   return { root, item, journal, run: () => sync(root, { apply: true, push: true, ids: item.id }) };
 }
 
+for (const observed of ["matching", "divergent", "wrong proof", "duplicate marker"] as const) {
+  test(`Projects reconciles tagged drafts after a lost response (${observed})`, async t => {
+    const { root, item, journal, run } = await journalFixture(t, "Recover a tagged draft");
+    const nodes: BoardNode[] = [];
+    await withMockGithub(board(nodes, (_req, res, raw) => {
+      const { query, variables } = JSON.parse(raw) as GraphqlCall;
+      if (query.includes("addProjectV2DraftIssue")) {
+        const card = draft("recovered", "Todo", "todo");
+        card.content!.body = variables.b;
+        nodes.push(card);
+        res.destroy();
+      } else {
+        assert.match(query, /updateProjectV2ItemFieldValue/);
+        jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "recovered" } } } });
+      }
+    }), async server => {
+      await assert.rejects(run(), /unconfirmed/);
+      const tag = projectItemTag(REF, "recovered");
+      await sdkUpdate(item.id, { addTags: [tag] }, { pmRoot: root });
+      if (observed === "divergent") nodes[0]!.fieldValueByName = { optionId: "done", name: "Done" };
+      if (observed === "wrong proof") nodes[0]!.content!.body = projectDraftBody(REF, item, "1".repeat(64));
+      if (observed === "duplicate marker") nodes.push({ ...nodes[0], id: "copy" });
+      if (observed === "wrong proof" || observed === "duplicate marker") {
+        await assert.rejects(run(), observed === "wrong proof" ? /unconfirmed/ : /failed/);
+        assert.ok(fs.existsSync(journal));
+      } else {
+        const result = (await run()).result as { pushed: number };
+        assert.equal(result.pushed, observed === "divergent" ? 1 : 0);
+        assert.equal(fs.existsSync(journal), false);
+      }
+      assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
+      assert.equal(server.requests.filter(request => request.body.includes("updateProjectV2ItemFieldValue")).length, observed === "divergent" ? 1 : 0);
+      assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, [tag]);
+    });
+  });
+}
+
+const rebindProjectsFsTest = process.versions.bun || process.platform === "win32" ? test.skip : test;
+for (const cleanupFails of [false, true]) {
+  rebindProjectsFsTest(`Projects pre-dispatch reservation flush failure is fenced (cleanup fails=${cleanupFails})`, async t => {
+    const { journal, run } = await journalFixture(t, "Unsent draft");
+    const open = fs.promises.open;
+    const remove = fs.promises.rm;
+    let fault = true;
+    fs.promises.open = async (target, flags, mode) => {
+      if (fault && target === path.dirname(journal) && fs.existsSync(journal)) {
+        fault = false;
+        throw new Error("Published reservation did not flush");
+      }
+      return open(target, flags, mode);
+    };
+    fs.promises.rm = async (target, options) => {
+      if (cleanupFails && target === journal) throw new Error("Unsent reservation could not be removed");
+      return remove(target, options);
+    };
+    syncBuiltinESMExports();
+    try {
+      await withMockGithub(board([], (_req, res) => {
+        jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
+      }, false), async server => {
+        const failure = await captureStderr(() => assert.rejects(run(), /wrote nothing/));
+        assert.match(failure.stderr.join("\n"), /Published reservation did not flush/);
+        assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+        assert.equal(fs.existsSync(journal), cleanupFails);
+        if (cleanupFails) {
+          assert.match(failure.stderr.join("\n"), /Reservation cleanup failed/);
+          await assert.rejects(run(), /unconfirmed/);
+          assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+        } else {
+          const result = (await run()).result as { pushed: number };
+          assert.equal(result.pushed, 1);
+          assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
+        }
+      });
+    } finally { Object.assign(fs.promises, { open, rm: remove }); syncBuiltinESMExports(); }
+  });
+}
+
+rebindProjectsFsTest("Projects permits a fresh push after a reservation failed before publication", async t => {
+  const { journal, run } = await journalFixture(t, "Failed before publish");
+  const link = fs.promises.link;
+  let fault = true;
+  fs.promises.link = async (source, target) => {
+    if (fault && target === journal) {
+      fault = false;
+      throw new Error("Could not publish the reservation");
+    }
+    await link(source, target);
+  };
+  syncBuiltinESMExports();
+  try {
+    await withMockGithub(board([], (_req, res) => {
+      jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
+    }, false), async server => {
+      const failure = await captureStderr(() => assert.rejects(run(), /wrote nothing/));
+      assert.match(failure.stderr.join("\n"), /Could not publish the reservation/);
+      assert.equal(fs.existsSync(journal), false);
+      assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+      assert.equal(((await run()).result as { pushed: number }).pushed, 1);
+      assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
+    });
+  } finally { Object.assign(fs.promises, { link }); syncBuiltinESMExports(); }
+});
+
+for (const live of ["removed", "reassigned"] as const) {
+  test(`Projects set-status rechecks an untagged card before writing its tracker tag (${live})`, async t => {
+    const { root, item, run } = await journalFixture(t, "Untagged issue");
+    await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    const nodes = [{ ...issueCard("linked"), fieldValueByName: { name: "Done", optionId: "done" } }];
+    let first = true;
+    const provider = board(nodes);
+    await withMockGithub((req, res, body, base) => {
+      provider(req, res, body, base);
+      if (first && body.includes("items(first:")) {
+        first = false;
+        if (live === "reassigned") nodes[0]!.content = issueCard("linked", 8).content;
+        else nodes.length = 0;
+      }
+    }, async server => {
+      await assert.rejects(run(), /wrote nothing/);
+      assert.equal(server.requests.filter(request => request.body.includes("items(first:")).length, 2);
+      assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+    });
+    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, []);
+  });
+}
+
+for (const drift of [false, true]) {
+  test(`Projects link-card does not report unscheduled divergent Status as unchanged (drift=${drift})`, async t => {
+    const { root, item, run } = await journalFixture(t, "Repair missing tracker tag");
+    await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    const nodes = [{ ...issueCard("linked"), fieldValueByName: { name: "Todo", optionId: "todo" } }];
+    let first = true;
+    const provider = board(nodes);
+    await withMockGithub((req, res, body, base) => {
+      provider(req, res, body, base);
+      if (first && body.includes("items(first:")) {
+        first = false;
+        if (drift) nodes[0]!.fieldValueByName = { name: "Done", optionId: "done" };
+      }
+    }, async server => {
+      const result = (await run()).result as { pushReceipts: Array<{ status: { outcome: string }; trackerTag: { outcome: string } }> };
+      assert.deepEqual(result.pushReceipts.map(row => [row.status.outcome, row.trackerTag.outcome]), [[drift ? "skipped" : "unchanged", "written"]]);
+      assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+    });
+  });
+}
+
 test("a confirmed Projects journal settles on a tagged no-op", async t => {
   const { root, item, journal, run } = await journalFixture(t, "Previously tagged");
   const tag = projectItemTag(REF, "settled");
@@ -1338,11 +1553,13 @@ test("Projects shares already-retained tracker tags without claiming a second na
 test("Projects attachment keeps both a lost Status response and a refused tracker tag visible", async t => {
   const { root, item, run } = await journalFixture(t, "Issue with two failed steps");
   await own(root, item.id, "https://github.com/acme/widgets/issues/7");
-  await withMockGithub(board([], async (_req, res, raw) => {
+  const nodes: BoardNode[] = [];
+  await withMockGithub(board(nodes, async (_req, res, raw) => {
     const { query } = JSON.parse(raw) as GraphqlCall;
     if (query.includes("issueOrPullRequest")) {
       jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue" } } } });
     } else if (query.includes("addProjectV2ItemById")) {
+      nodes.push(issueCard("created"));
       jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: "created" } } } });
     } else {
       assert.match(query, /updateProjectV2ItemFieldValue/);
@@ -1352,7 +1569,7 @@ test("Projects attachment keeps both a lost Status response and a refused tracke
       } });
       jsonResponse(res, 503, {});
     }
-  }, true, ["created"]), async () => {
+  }), async () => {
     const { result } = await run();
     const receipt = result as { pushPartial: number; pushReceipts: [{ status: { outcome: string }; trackerTag: { outcome: string } }]; writeFailures: [{ message: string }] };
     assert.deepEqual([receipt.pushPartial, receipt.pushReceipts[0].status.outcome, receipt.pushReceipts[0].trackerTag.outcome], [1, "unknown", "failed"]);
