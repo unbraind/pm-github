@@ -1309,7 +1309,7 @@ jobs:
           pr_number="$(publish_owned_pr "chore(pm): sync GitHub issues (gated)" "${body_file}" "" "${revision}" "The sync branch was pushed. Rerun sync to retry publication.")"
           if [[ -n "${review_report}" ]]; then
             sed -n '/^The complete per-item lists exceed the PR body budget\./p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
-          else
+          elif grep -qx '### Needs curation' "${body_file}"; then
             sed -n '/^### Needs curation$/,$p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
           fi
           export SYNC_PR_NUMBER="${pr_number}"

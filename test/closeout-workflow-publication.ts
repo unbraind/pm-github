@@ -23,13 +23,17 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
     if (!step.includes("run:")) continue;
     assert.doesNotMatch(shell(name), /\$\{\{/);
   }
-  for (const name of ["Validate npm project directory", "Install dependencies", "Check pm CLI host compatibility", "Require clean setup artifacts", "Isolate workflow setup artifacts", "Gate proposed commit", "Verify strict pm health"]) {
+  for (const name of ["Validate npm project directory", "Install dependencies", "Check pm CLI host compatibility", "Require clean setup artifacts", "Isolate workflow setup artifacts", "Verify strict pm health"]) {
     assert.equal(shell(name), shell(name, sync), name);
   }
+  // Sync prepares its overflow evidence after the shared changed-path gate.
+  const proposed = "Gate proposed commit";
+  assert.ok(shell(proposed, sync).startsWith(shell(proposed) + "\n"), proposed);
   const policy = "Check caller changelog policy";
   const noDeliveries = '[[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || ';
   assert.ok(shell(policy).includes(noDeliveries));
-  assert.equal(shell(policy).replace(noDeliveries, ""), shell(policy, sync));
+  assert.equal(shell(policy).replace(noDeliveries, ""),
+    shell(policy, sync).replace(", a declared generated file or the review evidence", " or a declared generated file"));
   // Sync adds rule receipts and installation-failure cleanup. Compare the
   // unchanged publication boundaries directly, rather than diagnostic wrappers.
   const scopes = [shell("Resolve sync commit scope"), shell("Resolve sync commit scope", sync)];
@@ -41,7 +45,15 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
     const shared = scopes.map(source => pattern.exec(source)?.[0]);
     assert.ok(shared[0], name);
     assert.ok(shared[1], name);
-    assert.equal(shared[0], shared[1], name);
+    if (name === "changelog_policy_hash") {
+      const trackerHash = shared[0].slice(0, shared[0].lastIndexOf("\n  printf"));
+      const syncHash = shared[1].slice(0, shared[1].indexOf("\n  # The caller policy must leave"));
+      assert.equal(trackerHash, syncHash.replace(" review_hash review_file", ""), name);
+      assert.match(shared[1], /pm-github-sync-pr\.md pm-github-sync-review-report/);
+    } else {
+      assert.equal(shared[0], shared[1].replace("a declared generated file or the review evidence changed, or the snapshot is unavailable",
+        "a declared generated file changed, or its snapshot is unavailable"), name);
+    }
   }
   const gates = scopes.map(source => /^gate_sync_change\(\) \{[\s\S]*?^\}/m.exec(source)![0]);
   assert.equal(gates[0]!.split(/  (?:if ! )?pm github gate/)[0], gates[1]!.split(/  (?:if ! )?pm github gate/)[0]);
@@ -144,7 +156,7 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
     git("add", "--", "CHANGELOG.md", "tracker/item.toon");
     writeFileSync(join(root, "pm-github-sync-commit-paths"), "CHANGELOG.md\0tracker/item.toon\0");
     const publication = shell(`Commit gated ${kind} changes and open review PR`, source);
-    const afterCommitChecks = kind === "closeout" ? '\nif [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]' : "\ngh auth setup-git";
+    const afterCommitChecks = kind === "closeout" ? '\nif [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]' : '\nrevision="$(git rev-parse HEAD)"';
     const end = publication.indexOf(afterCommitChecks);
     assert.ok(end > 0, kind);
     const boundary = publication.slice(publication.lastIndexOf("\nverify_changelog_policy\n") + 1, end);
