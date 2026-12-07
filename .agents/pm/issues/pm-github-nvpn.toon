@@ -1,0 +1,13 @@
+id: pm-github-nvpn
+title: Distinguish definitive HTTP 422 export refusals in the receipt test
+description: "Deferred Minor from the REST export review. The test should assert that the definitive HTTP 422 command error is not tagged github_export_ambiguous. Existing exit-code and generic message checks do not distinguish the outcomes. Reference: https://github.com/unbraind/pm-github/pull/310#discussion_r4780843321"
+type: Issue
+status: open
+priority: 3
+tags: []
+created_at: "2026-12-07T12:54:39.540Z"
+updated_at: "2026-12-07T12:54:47.368Z"
+author: codex-sol
+files[1]{path,scope}:
+  test/export-creation.test.ts,project
+body: ""

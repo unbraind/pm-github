@@ -4,13 +4,13 @@ import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import {
-  PmClient, acquireLockLease, listAllComplete, certifyCompleteListResult, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
+  PmClient, acquireLockLease, locateItem, readLocatedItem, hashDocument, EXIT_CODE, PmCliError, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks,
   setActiveExtensionRegistrations, runActiveBeforeMutationHooks, runActiveOnReadHooks,
   runActiveOnWriteHooks, runActiveOnIndexHooks, writeStderr,
 } from "@unbrained/pm-cli/sdk";
 import { normalizeGithubClaim, normalizeGithubRepository, parseGithubIssueUrl } from "./github-url.ts";
 import { importIdentityKeys, parseLegacyGithubDescription, legacyGithubLinkIdentities, explicitGithubIdentities, importerCreatedItem, GithubIdentityConflictError } from "./import-fidelity.ts";
-import { readGithubWorkspace } from "./workspace.ts";
+import { readGithubItemCorpus, readGithubWorkspace } from "./workspace.ts";
 import { syncGithubImportPlanDirectory } from "./durable-state.ts";
 import { listUnfinishedGithubImports, type PmItem } from "./index.ts";
 
@@ -56,7 +56,7 @@ export interface GithubOwnedTarget {
   preserveContent?: boolean;
   /** Minimum-SDK revision fencing is evaluated inside the native item lock. */
   expectedHash?: string;
-  initialLink?: (item: PmItem) => boolean;
+  initialLink?: (item: PmItem, peers: GithubOwnershipIndex) => boolean;
   /** Dependency endpoints must retain their unique ownership inside the source lock. */
   related?: readonly GithubOwnedTarget[];
   /** Validate non-owning relationship endpoints against the locked native corpus. */
@@ -104,7 +104,7 @@ const ownershipWork = new AsyncLocalStorage<GithubOwnershipWork>();
 // Each store carries a mutable `active` flag that is cleared when its scope ends. AsyncLocalStorage also
 // propagates the store into detached work that outlives the scope, and that work must not reuse a released
 // lease or the closed owner hooks.
-const ownershipScope = new AsyncLocalStorage<{ root: string; targets: readonly GithubOwnedTarget[]; active: boolean }>();
+const ownershipScope = new AsyncLocalStorage<{ root: string; targets: readonly GithubOwnedTarget[]; snapshot: GithubOwnershipIndex; active: boolean }>();
 
 /** Count actual claim parses and corpus reads without substituting SDK persistence. */
 export function withGithubOwnershipWork<T>(work: GithubOwnershipWork, run: () => T): T {
@@ -113,9 +113,7 @@ export function withGithubOwnershipWork<T>(work: GithubOwnershipWork, run: () =>
 
 /** Certify the complete native corpus before any owner index can authorize a write. */
 async function readGithubOwnerItems(pmRoot: string): Promise<PmItem[]> {
-  const listed = await listAllComplete({ includeBody: true }, { pmRoot, noExtensions: true });
-  certifyCompleteListResult(listed);
-  return listed.items;
+  return (await readGithubItemCorpus(pmRoot)).items;
 }
 
 /** Read one complete native metadata snapshot for a batch or a fresh write check. */
@@ -270,12 +268,13 @@ export function githubOwnedIdentityKeys(item: PmItem, peers: readonly PmItem[] |
 /** Require one matching owner, consistent claims and unique current authority before every write. */
 export function assertGithubImportOwner(item: PmItem, target: GithubOwnedTarget, peers: readonly PmItem[] | GithubOwnershipIndex = []): void {
   const expected = `${target.repo.toLowerCase()}#${target.number}`;
-  const owners = assertGithubOwnershipConsistency(item, target, peers);
+  const snapshot = ownershipIndex(peers, [target.repo]);
+  const owners = assertGithubOwnershipConsistency(item, target, snapshot);
   if (target.mirrorContent && !importerCreatedItem(item, target.repo, target.number)) {
     throw new GithubImportOwnershipError(target.id, expected, [...owners, "curated/unowned for content mirroring; importer creation provenance missing"], item);
   }
   if (owners.length === 1 && owners[0] === expected) return;
-  if (owners.length === 0 && target.initialLink?.(item)) return;
+  if (owners.length === 0 && target.initialLink?.(item, snapshot)) return;
   throw new GithubImportOwnershipError(target.id, expected, owners);
 }
 
@@ -322,7 +321,7 @@ async function allVisiblePlansHavePendingJournals(root: string): Promise<boolean
 }
 
 /** Coordinate ownership changes and preserve retained plans when the SDK write has not started. */
-export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
+export async function withGithubImportOwners<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: (peers: GithubOwnershipIndex) => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
   let tracker = pmRoot;
   let enteredWrite = false;
   let syncingPlan = false;
@@ -334,9 +333,9 @@ export async function withGithubImportOwners<T>(pmRoot: string, targets: readonl
       syncingPlan = true;
       await syncGithubImportPlanDirectory(root);
       syncingPlan = false;
-      return withGithubImportOwnersUnderLease(root, targets, () => {
+      return withGithubImportOwnersUnderLease(root, targets, peers => {
         enteredWrite = true;
-        return run();
+        return run(peers);
       }, work);
     });
   } catch (error: unknown) {
@@ -407,11 +406,11 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
 }
 
 /** Preserve ambient hooks while adding positive ownership checks inside every target item lock. */
-async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: () => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
+async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: readonly GithubOwnedTarget[], run: (peers: GithubOwnershipIndex) => Promise<T>, work?: GithubOwnershipWork): Promise<T> {
   const active = ownershipScope.getStore();
   if (active?.active && active.root === pmRoot && targets.every(target => active.targets.some(outer => outer.id === target.id &&
     outer.repo.toLowerCase() === target.repo.toLowerCase() && outer.number === target.number &&
-    (!target.mirrorContent || outer.mirrorContent) && (!target.preserveContent || outer.preserveContent) && (!target.expectedHash || target.expectedHash === outer.expectedHash) && !target.related?.length && !target.verifyPeers))) return run();
+    (!target.mirrorContent || outer.mirrorContent) && (!target.preserveContent || outer.preserveContent) && (!target.expectedHash || target.expectedHash === outer.expectedHash) && !target.related?.length && !target.verifyPeers))) return run(active.snapshot);
   const { pmRoot: root } = await readGithubWorkspace(pmRoot);
   const corpus = await readGithubOwnerItems(root);
   const observed = ownershipWork.getStore(); if (observed && observed !== work) observed.corpusReads = (observed.corpusReads ?? 0) + 1;
@@ -420,7 +419,7 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
   // Fail the whole selected batch before even creating an SDK journal.
   for (const target of targets) await readGithubImportOwner(pmRoot, target, snapshot);
   const byId = new Map(targets.map(target => [target.id, target]));
-  const scope = { root, targets, active: true };
+  const scope = { root, targets, snapshot, active: true };
   return withGithubOwnershipHooks(pmRoot, "github-import-owner", "github-owner-delegate", async context => {
     const id = (context.before ?? context.after)?.metadata.id;
     const target = id && byId.get(id);
@@ -459,7 +458,7 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
         return { allow: false, code: error.code, message: error.message, remediation: error.remedy };
       }
     }
-  }, () => ownershipScope.run(scope, async () => { try { return await run(); } finally { scope.active = false; } }));
+  }, () => ownershipScope.run(scope, async () => { try { return await run(snapshot); } finally { scope.active = false; } }));
 }
 
 /** Run plain owned writes through native SDK locks, revisions and the same ownership hook as replay. */
@@ -476,16 +475,20 @@ export async function mutateGithubOwnedItem(pmRoot: string, target: GithubOwnedT
 /** Guard a board write against the current native document and peer corpus under the item lock. */
 export async function withGithubItemConsistency<T>(
   pmRoot: string, id: string | undefined, expected: readonly string[], run: () => Promise<T>,
-  check?: (item: PmItem, peers: readonly PmItem[]) => void,
+  check?: (item: PmItem, peers: readonly PmItem[], phase: "before" | "after") => void,
+  checkBeforeWrite?: (item: PmItem | null) => Promise<void>,
 ): Promise<T> {
   return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
     if (id === undefined ? context.operation !== "create" : (context.before ?? context.after)?.metadata.id !== id) return;
     const peers = buildGithubOwnershipIndex(await context.sdk.list(), expected.map(key => key.split("#")[0]!));
-    for (const document of [context.before, context.after]) if (document) {
+    for (const phase of ["before", "after"] as const) {
+      const document = context[phase];
+      if (!document) continue;
       const item = { ...document.metadata, body: document.body };
       const keys = assertGithubOwnershipConsistency(item, undefined, peers);
       if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new GithubImportOwnershipError(item.id, expected.join(" versus ") || "original unowned project item", keys);
-      check?.(item, peers.items);
+      check?.(item, peers.items, phase);
     }
+    await checkBeforeWrite?.(context.before && { ...context.before.metadata, body: context.before.body });
   }, run));
 }

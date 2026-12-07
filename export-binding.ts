@@ -1,7 +1,7 @@
 /** Durable, repository-scoped issue identities for outbound REST export. */
 import { createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
@@ -19,7 +19,7 @@ export function validExportRepository(repo: unknown): repo is string {
 /** A null issue number reserves the item until delivery is reconciled. */
 export type ExportBinding = { repo: string; id: string; number: number | null };
 /** Per-item evidence shared by programmatic, JSON and TOON export receipts. */
-export type CreateReceipt = { id: string; outcome: "created" | "already_bound" | "ambiguous" | "binding_failed"; number?: number; url?: string };
+export type CreateReceipt = { id: string; outcome: "created" | "already_bound" | "ambiguous" | "binding_failed"; number?: number; url?: string; cleanupError?: string };
 
 /** Hash both identifiers so even legacy native IDs cannot affect the path. */
 export function exportBindingFile(root: string, repo: string, id: string): string {
@@ -29,10 +29,13 @@ export function exportBindingFile(root: string, repo: string, id: string): strin
 
 /** Read an atomic record. A missing or malformed number must never authorize a second POST. */
 export function readExportBinding(root: string, repo: string, id: string): ExportBinding | undefined {
+  const file = exportBindingFile(root, repo, id);
+  const directory = dirname(file);
   let bytes: string;
-  try { bytes = readFileSync(exportBindingFile(root, repo, id), "utf8"); }
+  try { bytes = readFileSync(file, "utf8"); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(file, { throwIfNoEntry: false }) === undefined &&
+        (lstatSync(directory, { throwIfNoEntry: false }) === undefined || statSync(directory, { throwIfNoEntry: false }) !== undefined)) return undefined;
     throw new Error("Could not read the GitHub export binding for " + id + ".");
   }
   const value = JSON.parse(bytes) as ExportBinding | null;

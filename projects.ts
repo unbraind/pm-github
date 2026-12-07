@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type GithubOwnershipIndex, buildGithubOwnershipIndex, warnGithubOwnershipScope, githubOwnedIdentityKeys, githubOwnershipClaims, assertGithubOwnershipConsistency, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubUrl } from "./github-url.ts";
 import { canonicalGithubStatus, githubStatusKind, type GithubStatusRegistry } from "./workspace.ts";
@@ -82,13 +83,18 @@ export interface ProjectItemContent {
   repo?: string;
 }
 
-export interface ProjectItem {
-  /** ProjectV2Item node id — the stable idempotency key. */
-  id: string;
+export interface BoardStatus {
+  /** Board item modification time, when available. */
+  updatedAt?: string;
   /** Selected Status option id, if any. */
   statusOptionId?: string;
   /** Selected Status option name, if any. */
   statusName?: string;
+}
+
+export interface ProjectItem extends BoardStatus {
+  /** ProjectV2Item node id — the stable idempotency key. */
+  id: string;
   content: ProjectItemContent;
 }
 
@@ -423,13 +429,14 @@ export function indexProjectItemsByIssue(
  *
  * - `add-draft` — create a new draft issue on the board for a pm item with no
  *   existing issue link.
+ * - `recover-draft` — link a draft left untagged by an earlier push.
  * - `add-issue` — attach an already-linked GitHub issue to the board instead of
  *   duplicating it as a draft.
  * - `set-status` — change the Status single-select of an item already on the
  *   board.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
-export type PushAction = "add-draft" | "add-issue" | "set-status" | "noop";
+export type PushAction = "add-draft" | "recover-draft" | "add-issue" | "set-status" | "noop";
 
 /**
  * One pm item's resolved fate under the push plan, produced by
@@ -457,6 +464,29 @@ export interface PushPlanEntry {
   reason?: string;
 }
 
+const PROJECT_DRAFT_MARKER = /(?:^|\n\n)<!-- pm-github-project-draft:v1:([a-f0-9]{64}) -->\s*$/;
+
+/** Stable draft recovery key, scoped to a board and a tracker item's creation. */
+function projectDraftKey(ref: ProjectRef, item: PmItemLike): string {
+  return createHash("sha256").update(JSON.stringify([ref.owner.toLowerCase(), ref.number, item.id, item.created_at])).digest("hex");
+}
+
+/** Put durable provenance inside the same GitHub mutation that creates the card. */
+export function projectDraftBody(ref: ProjectRef, item: PmItemLike): string {
+  return [item.body || item.description, `<!-- pm-github-project-draft:v1:${projectDraftKey(ref, item)} -->`].filter(Boolean).join("\n\n");
+}
+
+const pushStatusObservations = new WeakMap<PushPlanEntry, {
+  board: BoardStatus;
+  native: NativeProjectStatus;
+}>();
+
+/** Read both Status values observed when planning a push. */
+export function getProjectPushStatus(entry: PushPlanEntry) {
+  return pushStatusObservations.get(entry);
+}
+
+/** Planned board changes and the tracker rows with unmapped Status values. */
 export interface PushPlan {
   entries: PushPlanEntry[];
   /** pm items whose status could not be mapped to any board option. */
@@ -488,6 +518,13 @@ export function buildProjectPushPlan(
   warnGithubOwnershipScope(ownership, pmItems.filter((item): item is PmItemLike => Boolean(item)));
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
+  const draftsByKey = new Map<string, ProjectItem | null>();
+  for (const card of projectItems) {
+    if (!card.id || card.content.typename !== "DraftIssue") continue;
+    const key = card.content.body?.match(PROJECT_DRAFT_MARKER)?.[1];
+    if (key) draftsByKey.set(key, draftsByKey.has(key) ? null : card);
+  }
+
 
   const entries: PushPlanEntry[] = [];
   const statusSkipped: PushPlan["statusSkipped"] = [];
@@ -550,7 +587,7 @@ export function buildProjectPushPlan(
         });
         continue;
       }
-      entries.push({
+      const entry: PushPlanEntry = {
         action: "set-status",
         pmId: item.id,
         title,
@@ -558,7 +595,12 @@ export function buildProjectPushPlan(
         currentOptionName: linked.statusName,
         targetOptionId: targetOption.id,
         targetOptionName: targetOption.name,
+      };
+      pushStatusObservations.set(entry, {
+        board: { statusOptionId: linked.statusOptionId, statusName: linked.statusName, updatedAt: linked.updatedAt },
+        native: nativeProjectStatus(item, opts.statuses),
       });
+      entries.push(entry);
       continue;
     }
 
@@ -572,26 +614,20 @@ export function buildProjectPushPlan(
       });
       continue;
     }
-    if (issueKey) {
-      // Attach the existing issue rather than creating a duplicate draft.
-      entries.push({
-        action: "add-issue",
-        pmId: item.id,
-        title,
-        issueRepo: issueKey.repo,
-        issueNumber: issueKey.number,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    } else {
-      entries.push({
-        action: "add-draft",
-        pmId: item.id,
-        title,
-        targetOptionId: targetOption?.id,
-        targetOptionName: targetOption?.name,
-      });
-    }
+    const recovered = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
+    if (recovered === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
+    const needsStatus = recovered?.statusOptionId !== targetOption?.id;
+    const entry: PushPlanEntry = {
+      action: recovered ? "recover-draft" : issueKey ? "add-issue" : "add-draft",
+      ...(recovered ? { itemId: recovered.id } : {}),
+      pmId: item.id,
+      title,
+      ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}),
+      targetOptionId: needsStatus ? targetOption?.id : undefined,
+      targetOptionName: needsStatus ? targetOption?.name : undefined,
+    };
+    pushStatusObservations.set(entry, { board: recovered ?? {}, native: nativeProjectStatus(item, opts.statuses) });
+    entries.push(entry);
   }
 
   return { entries, statusSkipped };
@@ -687,7 +723,28 @@ export interface ProjectWriteScope {
   writeTargets?: Set<string>;
 }
 
-const projectWriteBindings = new WeakMap<object, { scope: ProjectWriteScope; owners: readonly string[] }>();
+/** A Status value captured from a tracker item at planning time. */
+export interface NativeProjectStatus {
+  value: string;
+  updatedAt?: string;
+}
+
+/** Record a native Status using the workspace's canonical spelling. */
+export function nativeProjectStatus(item: PmItemLike, statuses?: GithubStatusRegistry): NativeProjectStatus {
+  return {
+    value: canonicalGithubStatus(item.status ?? "open", statuses),
+    updatedAt: typeof item.updated_at === "string" ? item.updated_at : undefined,
+  };
+}
+
+interface ProjectWriteBinding {
+  scope: ProjectWriteScope;
+  board: BoardStatus;
+  owners: readonly string[];
+  status?: NativeProjectStatus;
+}
+
+const projectWriteBindings = new WeakMap<object, ProjectWriteBinding>();
 
 /** Copy the provider identities so later edits to caller-owned objects cannot change a plan's authority. */
 function projectWriteScope(ref: ProjectRef, cards: ProjectItem[], writeTargets?: Set<string>): ProjectWriteScope {
@@ -695,7 +752,7 @@ function projectWriteScope(ref: ProjectRef, cards: ProjectItem[], writeTargets?:
 }
 
 /** Retain private mutation authority without adding fields to public plan receipts. */
-export function getProjectWriteBinding(entry: object): { scope: ProjectWriteScope; owners: readonly string[] } | undefined {
+export function getProjectWriteBinding(entry: object): ProjectWriteBinding | undefined {
   return projectWriteBindings.get(entry);
 }
 
@@ -741,10 +798,10 @@ export function buildProjectPullPlan(
     if (pi.content.repo && pi.content.number && ownershipStateOf(ownership, pm).evidence) {
       assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
     }
-    const fromStatus = canonicalGithubStatus(pm.status ?? "open", statuses);
-    if (fromStatus === toStatus) continue;
-    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus, toStatus };
-    projectWriteBindings.set(entry, { scope, owners: githubOwnedIdentityKeys(pm, ownership) });
+    const status = nativeProjectStatus(pm, statuses);
+    if (status.value === toStatus) continue;
+    const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
+    projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
   }
 
@@ -834,12 +891,17 @@ export function buildProjectImportPlan(
       title,
       status: canonicalGithubStatus(status, statuses),
       mappedStatus,
-      body: c.body,
+      body: c.typename === "DraftIssue" ? c.body?.replace(PROJECT_DRAFT_MARKER, "") : c.body,
       tags,
       pmId: existing?.id,
       content: c,
     };
-    projectWriteBindings.set(entry, { scope, owners: existing ? githubOwnedIdentityKeys(existing, ownership) : [] });
+    projectWriteBindings.set(entry, {
+      scope,
+      board: { ...pi },
+      owners: existing ? githubOwnedIdentityKeys(existing, ownership) : [],
+      status: existing ? nativeProjectStatus(existing, statuses) : undefined,
+    });
     plan.push(entry);
   }
   return plan;

@@ -1,6 +1,6 @@
 {
   "name": "pm-github",
-  "version": "2026.11.30",
+  "version": "2026.12.6",
   "description": "GitHub Issues importer extension for pm-cli",
   "repository": {
     "type": "git",
@@ -33,13 +33,16 @@
     "pack:dry-run": "npm pack --dry-run",
     "verify:release-publish-attestation": "node scripts/verify-release-publish-attestation.ts",
     "changelog:full": "node scripts/generate-changelog.ts --include-empty",
-    "changelog:check": "npm run changelog:full -- --check --include-empty",
-    "release:check": "npm run typecheck && npm run build && npm run docstring && npm run lint && npm run duplication && npm run privacy && npm run coverage && npm run audit:prod && npm run pack:dry-run && npm run changelog:check && npm run verify:release-publish-attestation",
+    "changelog:check": "npm run changelog:full -- --check",
+    "release:check": "npm run release:check:before-coverage && npm run coverage:check && npm run release:check:after-coverage",
+    "release:check:before-coverage": "npm run typecheck && npm run build && npm run docstring && npm run lint && npm run duplication && npm run privacy",
+    "release:check:after-coverage": "npm run audit:prod && npm run pack:dry-run && npm run changelog:check && npm run verify:release-publish-attestation",
     "prepublishOnly": "npm run release:check",
     "release:notes": "pm-changelog --dependency-updates --pm-root .agents/pm --pm-arg=--output-limit --pm-arg=unbounded --pm-arg=--output-budget --pm-arg=unbounded --stdout --since-previous-tag --until-release-tag --release-version-from-package --date-from-version --item-url-base https://github.com/unbraind/pm-github/blob/main/.agents/pm --respect-item-release --pm-bin ./node_modules/.bin/pm --include-empty",
     "prepare": "node scripts/prepare-merge-driver.ts",
     "merge:install": "pm merge install",
-    "coverage": "npm run build && npm run build:test && node scripts/coverage-gate.ts",
+    "coverage": "npm run build && npm run coverage:check",
+    "coverage:check": "npm run build:test && node scripts/coverage-gate.ts",
     "privacy": "node scripts/privacy-gate.ts",
     "lint": "eslint .",
     "duplication": "node scripts/duplication-gate.ts",
@@ -50,16 +53,16 @@
     "@unbrained/pm-cli": ">=2026.10.23"
   },
   "devDependencies": {
-    "@babel/eslint-parser": "8.0.7",
+    "@babel/eslint-parser": "8.1.2",
     "@babel/plugin-syntax-typescript": "8.0.3",
     "@toon-format/toon": "4.4.0",
-    "@types/node": "26.6.6",
-    "@unbrained/pm-cli": "2026.11.22",
+    "@types/node": "26.6.11",
+    "@unbrained/pm-cli": "2026.12.5",
     "c8": "12.0.0",
-    "eslint": "10.14.0",
+    "eslint": "10.16.0",
     "jscpd": "5.4.3",
-    "pm-changelog": "2026.11.20",
-    "pm-ops": "2026.11.22",
+    "pm-changelog": "2026.12.4",
+    "pm-ops": "2026.12.5",
     "typescript": "7.0.2"
   },
   "keywords": [
@@ -139,6 +142,9 @@
     "zod": "4.6.7"
   },
   "overrides": {
-    "minimatch": "^11.0.1"
+    "minimatch": "^11.0.10",
+    "test-exclude": {
+      "glob": "14.0.6"
+    }
   }
 }

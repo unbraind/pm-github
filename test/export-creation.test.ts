@@ -5,7 +5,7 @@ import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSyn
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { acquireLockLease, init, create, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, init, create, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, applyOutcomeError, buildExportPlan, decodeCompletePmItems, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
@@ -779,3 +779,84 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
     });
   });
 });
+
+test("exact export binding lookup refuses dangling records and dangling directories", async () => tracker(async (root, id) => {
+  const file = exportBindingFile(root, repo, id);
+  const directory = join(root, "github-exports");
+  assert.equal(readExportBinding(root, repo, id), undefined);
+  mkdirSync(directory);
+  assert.equal(readExportBinding(root, repo, id), undefined);
+  symlinkSync(join(root, "missing-record"), file);
+  assert.throws(() => readExportBinding(root, repo, id), /Could not read the GitHub export binding/);
+  rmSync(file);
+  renameSync(directory, join(root, "saved"));
+  symlinkSync(join(root, "missing-directory"), directory, "dir");
+  assert.throws(() => readExportBinding(root, repo, id), /Could not read the GitHub export binding/);
+  assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export bindings/);
+  rmSync(directory);
+  symlinkSync(join(root, "saved"), directory, "dir");
+  assert.equal(readExportBinding(root, repo, id), undefined);
+}));
+
+for (const timing of ["planning", "locked read"] as const) {
+  test(`status sync refuses a competing confirmed live export binding at ${timing}`, async () => tracker(async (root, id) => {
+    const peer = (await create({ title: "Native linked item", type: "Task", status: "open" }, { pmRoot: root })).item;
+    await mutateItem({ pmRoot: root, id: peer.id, settings: await readSettings(root), author: "fixture", op: "update", mutate: doc => {
+      doc.metadata.github_url = `https://github.com/${repo}/issues/91`;
+      return { changedFields: ["github_url"] };
+    } });
+    const addBinding = () => {
+      mkdirSync(join(root, "github-exports"), { recursive: true });
+      writeFileSync(exportBindingFile(root, repo, id), JSON.stringify({ repo, id, number: 91 }));
+    };
+    const h = await harness;
+    const run = () => h.runCommand({ command: "github sync", args: [], pmRoot: root,
+      options: { repo, ids: peer.id }, global: { json: true } });
+    let reads = 0;
+    if (timing === "planning") addBinding();
+    await withMockGithub((_req, res) => {
+      if (++reads === 2 && timing === "locked read") addBinding();
+      jsonResponse(res, 200, { number: 91, state: "closed" });
+    }, async server => {
+      await assert.rejects(run(), /claimed by/);
+      assert.equal(server.requests.filter(request => request.method === "PATCH").length, 0);
+      assert.equal(reads, timing === "planning" ? 0 : 2);
+    });
+    rmSync(exportBindingFile(root, repo, id));
+    await withMockGithub((_req, res) => jsonResponse(res, 200, { number: 91, state: "closed" }), async server => {
+      const completed = await run();
+      assert.equal((completed.result as { synced: number }).synced, 1);
+      assert.equal(server.requests.filter(request => request.method === "PATCH").length, 1);
+    });
+  }));
+}
+
+test("a confirmed REST issue receipt survives failure to release its native lease", async () => tracker(async (root, id) => {
+  const item = (await get(id, {}, { pmRoot: root })).item;
+  const settings = await readSettings(root);
+  const binding = exportBindingFile(root, repo, id);
+  const plan = buildExportPlan([item], repo, undefined, undefined, { pmRoot: root });
+  await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+    setActiveExtensionServices({ overrides: [{ layer: "project", name: "fixture-rest-lease-release", service: "lock_acquire",
+      run: async ({ payload }) => {
+        const { id: lockId, owner } = payload as { id?: string; owner?: string };
+        if (lockId !== id || owner === "fixture") return { handled: false };
+        const lease = await acquireLockLease(root, id, settings.locks.ttl_seconds, "fixture", false, false, settings.locks.wait_ms);
+        return { handled: true, result: { ...lease, release: async () => {
+          await lease.release();
+          throw new Error("Fixture cannot release the REST lease");
+        } } };
+      },
+    }] });
+    const first = await applyExportPlan(plan, repo, "fixture", async () => {
+      renameSync(binding, binding + ".retained");
+      mkdirSync(binding);
+      return { number: 17 };
+    });
+    assert.equal(first.creates?.[0]?.outcome, "binding_failed");
+    assert.equal(first.creates[0].number, 17);
+    assert.match(first.creates[0].cleanupError!, /lease cleanup failed.*cannot release/);
+  });
+  const retained = JSON.parse(readFileSync(binding + ".retained", "utf8")) as { number: number | null };
+  assert.equal(retained.number, null);
+}));

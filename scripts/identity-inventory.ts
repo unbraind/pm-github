@@ -12,9 +12,23 @@ const additional = new Map([
   ["import-fidelity.ts/parseLegacyGithubDescription", "Shared native declaration parser: ownership and diagnostics use the same URL boundaries and matching positive safe issue numbers."],
   ["import-fidelity.ts/legacyGithubDescriptionIdentity", "Legacy native declaration identity: anchored at description start, first complete issue/PR URL, with trailing punctuation removed. No link-only marker or whole-description match is required."],
   ["import-fidelity.ts/githubLinkReferences", "Reference extraction only: supported link fields expose prose and API URL mentions, never owner claims or an import target."],
+  ["import-fidelity.ts/deliveryReferenceKeys", "Normalize whole tag atoms without making them ownership claims."],
+  ["import-fidelity.ts/canFirstLinkDelivery", "Allow first-link nomination only for a native item without existing provider ownership or a GitHub URL field."],
+  ["import-fidelity.ts/deliveryReferenceAdoption", "Authorize a sole unowned tag nominee only when the operator explicitly opts in and no competing reference or owner exists."],
+  ["index.ts/withCurrentImportBindings", "While holding the workspace lease, refuse imports whose issue is reserved by a different live native item."],
+  ["index.ts/statusSyncOwnership", "Index confirmed export bindings belonging to live peers alongside native claims. Bindings protect the remote issue but do not grant Status sync authority."],
+  ["index.ts/assertCurrentUpstreamTarget", "A fresh complete native tracker read and its confirmed bindings recheck the selected owner before a status PATCH."],
+  ["index.ts/runSync", "Hold the native item and workspace ownership fences through the fresh upstream read and status PATCH."],
+  ["index.ts/dispatch", "Rebuild the selected native target with confirmed bindings immediately before REST dispatch."],
+  ["index.ts/applyTrackedExportEntry", "Use confirmed bindings and both ownership fences through POST or PATCH. Keep the acknowledged receipt if a later cleanup fails."],
+  ["index.ts/githubImportDuplicatePreflight", "Require explicit adoption and the SDK duplicate scorer before proposing a delivery link. Report unresolved collisions before writes."],
   ["projects.ts/indexSelectedByIssue", "Build one complete ownership index, then validate only selected tracker items matched by current board issue keys or project-item IDs. Off-board conflicts warn; a peer claiming a board candidate still refuses."],
   ["projects.ts/assertProjectWriteBinding", "Resolve the original board scope against the current tracker item and peers. Refuse a changed, missing or competing association at the mutation boundary."],
-  ["index.ts/runProjectImport", "Preserve a verified legacy description that names the planned issue or PR owner. Projects tags retain board provenance, and create, update and close recheck the current association under the native lock."],
+  ["index.ts/guardedProjectNativeWrite", "Projects import and pull guard the native Status of the persisted item and recheck the planned association against the current peer corpus inside the SDK write lock."],
+  ["index.ts/assertAttachment", "Resolve the proposed or written board tag against the same current peer corpus. A recovered or returned card is not free to change once another tracker item owns it."],
+  ["index.ts/applyPushEntry", "Save board-node provenance under the same native ownership lock as import and pull. A Status refusal does not authorize a tag write after the original ownership or card association is lost."],
+  ["index.ts/planProjectImportUpdate", "Preserve a verified legacy description that names the planned issue or PR owner while calculating whether an existing tracker item needs a write."],
+  ["index.ts/runProjectImport", "Projects tags retain board provenance, and create, update and close recheck the current association under the native lock."],
   ["import-ownership.ts/bareGithubUrlKey", "A plain canonical URL is contextual beside a verified importer mirror of the same kind and issue. Corroborated provenance and standalone explicit owners retain their guards."],
   ["import-references.ts/referenceKeys", "Read whole GitHub reference tags and explicit URLs to discover related items. These locators authorize no ownership change."],
   ["import-references.ts/guardLocalIssueReferences", "Classify the locked mirror with the same source matcher as preview before applying pending citation mutations."],
@@ -67,7 +81,7 @@ function collect(root: string, helpers: ReadonlySet<string>): Group[] {
 
 /** Render every root anchor and non-root audit anchor from the current files; ledger prose is not used as a source location. */
 export function renderIdentityInventory(root: string, ledger = readFileSync(join(root, document), "utf8")): string {
-  const explanations = new Map<string, string>(), helpers = new Set<string>(["ownershipStateOf", "githubLinkReferences", "indexSelectedByIssue", "legacyGithubDescriptionIdentity", "parseLegacyGithubDescription", "warnGithubOwnershipScope"]);
+  const explanations = new Map<string, string>(), helpers = new Set<string>(["ownershipStateOf", "deliveryReferenceKeys", "canFirstLinkDelivery", "deliveryReferenceAdoption", "githubLinkReferences", "indexSelectedByIssue", "legacyGithubDescriptionIdentity", "parseLegacyGithubDescription", "warnGithubOwnershipScope"]);
   for (const row of ledger.matchAll(/^\| `([^`]+)` \/ `([^`]+)` \| (.*?) \| (.*?) \|$/gm)) {
     explanations.set(`${row[1]}/${row[2]}`, row[4]!);
     for (const call of row[3]!.matchAll(/\b([A-Za-z_$][\w$]*)\(\)/g)) helpers.add(call[1]!);
@@ -91,7 +105,10 @@ export function renderIdentityInventory(root: string, ledger = readFileSync(join
     if (!/\.(?:ts|ya?ml)$/.test(file) || file === "identity-inventory.ts") continue;
     readFileSync(join(root, folder, file), "utf8").split("\n").forEach((line, index) => {
       if (!/gh:|github_url|github_repo|github_number|external_ref/.test(line)) return;
-      const treatment = file === "dependabot-merge.ts" ? "Explicit GitHub CLI transport parameter; targets come from repository/PR arguments."
+      const fallbackDiagnostic = (file === "pm-github-closeout.yml" || file === "pm-github-sync.yml") &&
+        line.trim() === "/^(gh:|GraphQL:)/ {";
+      const treatment = fallbackDiagnostic ? "Inline PR cleanup classifies GitHub CLI diagnostic prefixes only. No target is selected here."
+        : file === "dependabot-merge.ts" ? "Explicit GitHub CLI transport parameter; targets come from repository/PR arguments."
         : file === "prove-gate-public-forms.ts" ? "Privacy-gate documentation reference; no target lookup."
         : file === "pm-github-sync.yml" ? "Importer option documentation or typed diagnostic rendering; no independent target lookup."
         : undefined;

@@ -301,14 +301,14 @@ test("de-duplicates cycle warnings emitted for multiple changed sources", async 
   assert.deepStrictEqual(result.orderingCycleWarnings, ["same-cycle-warning"]);
 });
 
-test("a pre-edge snapshot/SDK failure is reported, never thrown (import stays successful)", async () => {
+test("a recognized pre-edge snapshot failure is reported for retry", async () => {
   const result = await linkImportedDependencies(
     "acme/widgets",
     [issue(2, "Blocked by #1")],
     "/pm",
     {
       listItemMetadata: async () => {
-        throw new Error("SDK listAllItemMetadata missing");
+        throw Object.assign(new Error("SDK listAllItemMetadata missing"), { code: "EIO" });
       },
       applyDependencyLink: () => ({ ok: true, stderr: "" }),
       collectOrderingCycleWarnings: () => [],
@@ -331,7 +331,7 @@ test("an advisory (after-snapshot) failure preserves the edges already written",
       listItemMetadata: async () => {
         call++;
         if (call === 1) return snapshot(); // before → ok
-        throw new Error("workspace read error"); // after → fails
+        throw Object.assign(new Error("workspace read error"), { code: "EIO" }); // after → fails
       },
       applyDependencyLink: (edge) => {
         applied.push(edge);

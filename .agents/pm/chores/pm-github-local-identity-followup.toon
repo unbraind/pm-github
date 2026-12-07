@@ -1,0 +1,11 @@
+id: pm-github-local-identity-followup
+title: Reconcile local-only Git identity findings in the shared pm-github object store
+description: The full-object privacy gate found seven unapproved identity headers across four pre-existing commit objects. None is reachable from origin/main or published tags. Preserve evidence and coordinate any maintenance of the shared local object store. Do not change published history or the allowlist to clear this local finding.
+type: Chore
+status: open
+priority: 2
+tags[2]: git-history,privacy
+created_at: "2026-12-05T07:06:49.327Z"
+updated_at: "2026-12-05T07:06:49.327Z"
+author: codex-sol
+body: ""

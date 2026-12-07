@@ -1,6 +1,6 @@
 import { normalizeGithubRepository, normalizeGithubClaim, parseGithubUrl, parseGithubIssueUrl } from "./github-url.ts";
 import { parseSourceTimestamp } from "./source-time.ts";
-import { readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
+import { githubStatusIsTerminal, readGithubWorkspace, type GithubStatusRegistry } from "./workspace.ts";
 import { ownValue, setOwnValue } from "./own-record.ts";
 import { buildGithubOwnershipIndex, githubOwnedIdentityKeys, assertGithubImportOwner, GithubImportOwnershipError, assertGithubOwnershipConsistency, githubOwnershipClaims, withGithubImportOwners, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 /** Source lifecycle, release-window and cross-provider identity rules for issue imports. */
@@ -276,6 +276,29 @@ function hasStructuredOwnership(item: PmItem): boolean {
       /^(?:external_ref|source_owner)$/.test(key) || /^(?:linear|jira|ado)_(?:.*_)?(?:id|key|url|identifier)$/i.test(key))) ||
     // Existence only: an unrelated item with contradictory aliases must warn elsewhere, never abort citation matching.
     item.github_link_only === false || Boolean(providerProvenance(item)) || githubOwnershipClaims(item).owners.length > 0;
+}
+
+/** Return canonical tag references without treating them as durable owners. */
+export function deliveryReferenceKeys(item: PmItem): string[] {
+  return (item.tags ?? []).filter(tag => /^gh:/i.test(tag)).flatMap(tag => {
+    const key = normalizeGithubClaim(tag);
+    return key ? [key] : [];
+  });
+}
+
+/** Allow a first link only on a native item without existing provider evidence. */
+export function canFirstLinkDelivery(item: PmItem, ownership: GithubOwnershipIndex): boolean {
+  return !importerCreatedItem(item, "", 0) && !hasStructuredOwnership(item) &&
+    item.github_link_only === undefined && !ownershipStateOf(ownership, item).evidence &&
+    !Object.keys(item).some(field => /^github_?url$/i.test(field));
+}
+
+/** A sole unowned reference can nominate a delivery item, but only explicit consent authorizes a first link. */
+export function deliveryReferenceAdoption(ownership: GithubOwnershipIndex, key: string, adoptCited: boolean): { item: PmItem; allowed: boolean } | undefined {
+  const references = ownership.items.filter(item => deliveryReferenceKeys(item).includes(key));
+  const [item] = references;
+  return references.length === 1 && item && deliveryReferenceKeys(item).length === 1 &&
+    !ownership.claimants.has(key) && canFirstLinkDelivery(item, ownership) ? { item, allowed: adoptCited } : undefined;
 }
 
 /** Typed refusal for contradictory authoritative identities; references never enter this decision. */
@@ -610,11 +633,36 @@ export function normalizeImportValue(field: string, value: unknown, types = defa
   return value;
 }
 
+/** Match the SDK update path's TERMINAL_EVIDENCE_METADATA_KEYS (currently private). */
+const nativeReopenFields = {
+  closed_at: undefined,
+  completed_at: undefined,
+  close_reason: undefined,
+  resolution: undefined,
+  expected_result: undefined,
+  actual_result: undefined,
+  fixed_version: undefined,
+};
+
 /** Project the same source lifecycle in plain writes and transaction finalization. */
-export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry, curated?: PmItem, sourceAssignee?: string) {
+export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
+  current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
+  const previousDate = ownValue(current, "github_closed_at");
+  const previousClosure = parseSourceTimestamp(previousDate);
+  const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
+  const reopening = fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses);
+  // A different source closure can follow a reopen that happened between polls.
+  const retireResolution = fidelity.github_state === "open"
+    ? ownValue(current, "github_state") === "closed" || reopening
+    : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
   return {
-    ...importFidelityFields(fidelity, linkOnly, curated),
-    ...(!linkOnly && !curated && sourceAssignee ? { assignee: sourceAssignee } : {}),
+    ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
+    ...(fidelity.github_state === "closed" && !fidelity.github_closed_at && Number.isFinite(previousClosure)
+      ? { github_closed_at: previousDate } : {}),
+    ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
+    ...(!linkOnly && retireResolution ? (
+      reopening && !preserveContent ? nativeReopenFields : { resolution: undefined }
+    ) : {}),
     ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }
@@ -624,22 +672,21 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
  * High-level create/update reserve native timestamps. This import adapter appends a real
  * before/after event instead of editing past history; retrying identical metadata is a no-op.
  * Cross-provider owners retain their creation/completion dates, content and release.
- * Plain imports restore a source assignee that a native close command clears.
+ * Plain full imports retain the supplied GitHub assignee across lifecycle changes, including explicit unassignment; curated and link-only imports do not.
  */
-export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
+export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
   const { settings } = workspace;
   id = normalizeItemId(id, settings.id_prefix);
   const source = parseGithubIssueUrl(fidelity.github_url)!;
   const target = { ...ownership, id, repo: source.repo, number: fidelity.github_number };
-  await withGithubImportOwners(pmRoot, [target], () => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
+  await withGithubImportOwners(pmRoot, [target], peers => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
     message: `Preserve GitHub source lifecycle for issue #${fidelity.github_number}`,
     mutate: document => {
-      const source = parseGithubIssueUrl(fidelity.github_url)!;
-      assertGithubImportOwner({ ...document.metadata, body: document.body }, { ...ownership, id, repo: source.repo, number: fidelity.github_number });
+      assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
       const before = canonicalDocument(document);
-      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, preserveContent ? document.metadata : undefined, sourceAssignee);
+      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {
         const current = ownValue(document.metadata, field);
         if (Object.is(current, value) || (normalizeFields && JSON.stringify(normalizeImportValue(field, current, undefined, workspace.statuses)) === JSON.stringify(normalizeImportValue(field, value, undefined, workspace.statuses)))) continue;
