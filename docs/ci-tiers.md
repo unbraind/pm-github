@@ -222,3 +222,49 @@ The documentation tier retains privacy auditing, package dry-run and publish-att
 PRRT_kwDOTbN4pM63txS5 and PRRT_kwDOTbN4pM63txS6 are valid. Restrict cheap tracker formats to inert records and test nested TypeScript/shell programs. The failed test (26) log shows stale release heading versus generated Unreleased. Merge current main without rewriting history, regenerate via changelog:full; changelog:check passed. Targeted workflow tests, typecheck, lint, privacy and YAML passed.
 
 The cheap tier excludes only inert tracker record formats; executable tracker changes keep product gates. `test/ci-routing.test.ts` executes each detector with inert and executable tracker paths. Product deadlines, full-depth cases and coverage thresholds are unchanged.
+
+## Node 26 shard timings and retries
+
+The scope job resolves one stable Node 26 patch from the Node.js release index.
+If the lookup fails, it emits a warning and uses its pinned fallback patch.
+All three coverage shards and the required `test (26)` job use that exact patch.
+Successful prerequisites retain their outputs when GitHub retries an individual
+job, so `test (26)` reuses the shard runtime. The coverage artifacts are kept for
+[GitHub's 30-day retry window](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+If a receipt is missing, expired, or unavailable, the release job asks you to
+rerun all jobs before installing dependencies or running the release audit.
+
+The shard planner reads the same test globs as the coverage gate. It sorts
+files longest first by recorded milliseconds and assigns each to the shard
+with the lowest assigned total. Filename and shard number break ties. Files
+added since the last measurement get the upper median of measured files in
+the current inventory, or one second when there are no measurements.
+
+The initial table sums attributed spec-reporter case durations per file from
+[CI run 47118888262](https://github.com/unbraind/pm-github/actions/runs/47118888262)
+(head `8c94e3563f`). Those samples omit worker startup and are estimates of
+file runtime. Current shard runs emit `NODE26_TEST_FILE` lines with the test
+runner's measured file durations. To refresh the table, use all three successful
+shard logs from the same CI run and attempt. The
+[per-job logs endpoint](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run)
+returns plain text.
+
+```bash
+set -euo pipefail
+run_id=RUN_ID
+attempt=ATTEMPT_NUMBER
+repo=unbraind/pm-github
+job_ids=$(gh api --paginate "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs" \
+  --jq '.jobs[] | select((.name | startswith("Node 26 coverage shard ")) and .conclusion == "success") | .id')
+mapfile -t jobs <<< "$job_ids"
+[[ "${#jobs[@]}" == 3 ]]
+table=$(mktemp)
+trap 'rm -f -- "$table"' EXIT
+(
+  for job in "${jobs[@]}"; do
+    gh api "repos/$repo/actions/jobs/$job/logs" || exit 1
+    printf '\n'
+  done
+) | node .github/scripts/refresh-node26-durations.ts > "$table"
+cat "$table" > .github/scripts/node26-test-durations.json
+```

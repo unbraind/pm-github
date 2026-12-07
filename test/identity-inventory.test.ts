@@ -73,3 +73,9 @@ test("inventory refuses incomplete templates and unclassified source or auxiliar
   writeFileSync(join(scratch, "scripts/new-owner.ts"), "const field = 'github_url';\n");
   assert.throws(() => renderIdentityInventory(scratch, current), /Classify new auxiliary identity use in scripts\/new-owner.ts/);
 }));
+
+test("inline diagnostic classification does not exempt other closeout workflow identity uses", () => inventoryCopy((scratch, current) => {
+  const closeout = join(scratch, ".github/workflows/pm-github-closeout.yml");
+  writeFileSync(closeout, readFileSync(closeout, "utf8") + "# Fixture unreviewed github_url lookup.\n");
+  assert.throws(() => renderIdentityInventory(scratch, current), /Classify new auxiliary identity use in \.github\/workflows\/pm-github-closeout\.yml/);
+}));

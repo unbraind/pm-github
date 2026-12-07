@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 // Handler-level failure-surface tests for the github commands.
 //
 // Where `http-boundary.test.ts` exercises the raw HTTP stack, this file drives
@@ -747,17 +748,19 @@ test("runSync reports planned:0 when no pm items link to the repo", async () => 
   const ext = await harnessPromise;
   const root = freshTracker();
   try {
-    pmSetup(root, ["create", "task", "Unrelated"]);
+    createLinkedItem(root, "Delivery reference without ownership", "gh:a/b#5", "open");
     await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-      const { result } = await ext.runCommand({
+      const { result: { result }, stderr } = await captureStderr(() => ext.runCommand({
         command: "github sync",
         options: { repo: "a/b" },
         pmRoot: root,
         global: { json: true },
-      });
+      }));
       const r = result as Record<string, unknown>;
       assert.strictEqual(r.planned, 0);
       assert.strictEqual(r.synced, 0);
+      assert.match(stderr.join("\n"), /Set github_url explicitly or use pm github import a\/b --gate --adopt-cited/);
+      assert.match(stderr.join("\n"), /Reference tags grant no GitHub write authority/);
     });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -902,35 +905,15 @@ test("github project import --apply creates pm items for unlinked board items", 
   const root = freshTracker();
   try {
     await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-      let call = 0;
-      await withMockGithub((_req, res) => {
-        call++;
-        if (call === 1) {
-          graphqlOk(res, {
-            user: {
-              projectV2: {
-                id: "PVT_proj",
-                title: "Board",
-                url: "u",
-                statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }, { id: "o_done", name: "Done" }] },
-              },
-            },
-            organization: null,
-          });
-        } else {
-          graphqlOk(res, {
-            node: {
-              items: {
-                pageInfo: { hasNextPage: false },
-                nodes: [{
-                  id: "PVTI_1",
-                  fieldValueByName: { name: "Todo", optionId: "o_todo" },
-                  content: { __typename: "DraftIssue", title: "Draft A", body: "a body" },
-                }],
-              },
-            },
-          });
-        }
+      const project = { id: "PVT_proj", title: "Board", url: "u", statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }, { id: "o_done", name: "Done" }] } };
+      const nodes = [{
+        id: "PVTI_1", fieldValueByName: { name: "Todo", optionId: "o_todo" },
+        content: { __typename: "DraftIssue", title: "Draft A", body: "a body" },
+      }];
+      await withMockGithub((_req, res, body) => {
+        const { query, variables } = JSON.parse(body);
+        if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, nodes));
+        else graphqlOk(res, query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } });
       }, async () => {
         const { result } = await ext.runCommand({
           command: "github project import",
@@ -959,35 +942,14 @@ test("github project import --apply routes a closed upstream issue through pm cl
   const root = freshTracker();
   try {
     await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-      let call = 0;
-      await withMockGithub((_req, res) => {
-        call++;
-        if (call === 1) {
-          graphqlOk(res, {
-            user: {
-              projectV2: {
-                id: "PVT_proj",
-                title: "Board",
-                url: "u",
-                statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }] },
-              },
-            },
-            organization: null,
-          });
-        } else {
-          graphqlOk(res, {
-            node: {
-              items: {
-                pageInfo: { hasNextPage: false },
-                nodes: [{
-                  id: "PVTI_closed",
-                  // No board Status selected — the status comes from the wrapped issue.
-                  content: { __typename: "Issue", title: "Shipped Feature", state: "closed", stateReason: "completed", repository: { nameWithOwner: "a/b" }, number: 42 },
-                }],
-              },
-            },
-          });
-        }
+      const project = { id: "PVT_proj", title: "Board", url: "u", statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }] } };
+      const nodes = [{
+        id: "PVTI_closed", content: { __typename: "Issue", title: "Shipped Feature", state: "closed", stateReason: "completed", repository: { nameWithOwner: "a/b" }, number: 42 },
+      }];
+      await withMockGithub((_req, res, body) => {
+        const { query, variables } = JSON.parse(body);
+        if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, nodes));
+        else graphqlOk(res, query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } });
       }, async () => {
         const { result } = await ext.runCommand({
           command: "github project import",
@@ -1021,35 +983,15 @@ test("github project import --apply routes a closed board-status mapping through
     const tag = projectItemTag({ owner: "u", number: 5 }, "PVTI_done");
     pmSetup(root, ["create", "task", "Old Title", "--status", "open", "--tags", tag]);
     await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-      let call = 0;
-      await withMockGithub((_req, res) => {
-        call++;
-        if (call === 1) {
-          graphqlOk(res, {
-            user: {
-              projectV2: {
-                id: "PVT_proj",
-                title: "Board",
-                url: "u",
-                statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }, { id: "o_done", name: "Done" }] },
-              },
-            },
-            organization: null,
-          });
-        } else {
-          graphqlOk(res, {
-            node: {
-              items: {
-                pageInfo: { hasNextPage: false },
-                nodes: [{
-                  id: "PVTI_done",
-                  fieldValueByName: { name: "Done", optionId: "o_done" },
-                  content: { __typename: "DraftIssue", title: "Old Title", body: "b" },
-                }],
-              },
-            },
-          });
-        }
+      const project = { id: "PVT_proj", title: "Board", url: "u", statusField: { id: "F", name: "Status", options: [{ id: "o_todo", name: "Todo" }, { id: "o_done", name: "Done" }] } };
+      const nodes = [{
+        id: "PVTI_done", fieldValueByName: { name: "Done", optionId: "o_done" },
+        content: { __typename: "DraftIssue", title: "Old Title", body: "b" },
+      }];
+      await withMockGithub((_req, res, body) => {
+        const { query, variables } = JSON.parse(body);
+        if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, nodes));
+        else graphqlOk(res, query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } });
       }, async () => {
         const { result } = await ext.runCommand({
           command: "github project import",

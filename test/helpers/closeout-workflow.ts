@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import type { ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import { runWithReproducibleProcessEnvironment, create, get, update } from "@unbrained/pm-cli/sdk";
+import { loadScopeFixtureOutputs, workflowChangelogProbe } from "./workflow-changelog-probe.ts";
 import { jsonResponse, startMockGithub } from "./mock-github-server.ts";
 
 export const repoRoot = resolve(import.meta.dirname, "../..");
@@ -24,6 +26,14 @@ let archive: string;
 export function shell(name: string, source = workflow): string {
   const step = source.split("      - name: ").find(part => part.startsWith(name + "\n"));
   assert.ok(step, name);
+  if (/^        run: [&*]/m.test(step)) {
+    const parsed = parse(source) as { jobs: Record<string, { steps?: Array<{ name?: string; run?: string; env?: { PR_DISARM_PHASE?: string } }> }> };
+    const anchoredStep = Object.values(parsed.jobs).flatMap(job => job.steps ?? []).find(candidate => candidate.name === name);
+    assert.ok(anchoredStep?.run, name);
+    const phase = anchoredStep.env?.PR_DISARM_PHASE;
+    assert.ok(phase === "early" || phase === "final", name);
+    return `PR_DISARM_PHASE=${phase}\n${anchoredStep.run}`;
+  }
   const block = /        run: \|\n([\s\S]*)/.exec(step);
   if (block) return block[1]!.split("\n").filter(line => line.startsWith("          ")).map(line => line.slice(10)).join("\n");
   const single = /        run: (.+)/.exec(step);
@@ -34,7 +44,7 @@ export function shell(name: string, source = workflow): string {
 /** Await a real shell while the HTTP evidence fixture continues serving requests. */
 export function bash(script: string, cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; out: string; stdout: string }> {
   return new Promise((resolveResult, reject) => {
-    const child = spawn("bash", ["-c", "set -euo pipefail\n" + script], { cwd, env });
+    const child = spawn("bash", ["-c", "set -euo pipefail\n" + loadScopeFixtureOutputs + script], { cwd, env });
     let out = "";
     let stdout = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; stdout += chunk; });
@@ -208,10 +218,12 @@ case "$1 $2" in
   "api repos/acme/widgets/rules/branches/"*) printf '[[]]' ;;
   "api repos/acme/widgets/pulls/"*) curl --fail-with-body --silent --show-error -- "$PM_GITHUB_API_BASE/$2" ;;
   "auth setup-git") ;;
-  "pr list")
+  "api repos/acme/widgets/pulls")
     if [[ -f "$PR_STATE" ]]; then
-      printf '[{"number":7,"headRepository":{"name":"widgets"},"headRepositoryOwner":{"login":"acme"},"isCrossRepository":false,"autoMergeRequest":%s}]' "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
-    else printf '[{"number":99,"isCrossRepository":true}]'; fi ;;
+      head="$(git ls-remote --exit-code origin "refs/heads/$SYNC_BRANCH")"
+      head="\${head%%$'\\t'*}"
+      printf '[{"number":7,"state":"open","head":{"repo":{"full_name":"acme/widgets"},"ref":"%s","sha":"%s"},"base":{"repo":{"full_name":"acme/widgets"},"ref":"%s"},"auto_merge":%s}]' "$SYNC_BRANCH" "$head" "\${API_BRANCH:-trunk}" "$(if [[ -f "$AUTO_STATE" ]]; then printf '{}'; else printf null; fi)"
+    else printf '[{"number":99,"head":{"repo":{"full_name":"fork/widgets"}}}]'; fi ;;
   "pr create"|"pr edit")
     if [[ "$1 $2" == 'pr create' && -f "$PR_STATE" ]]; then exit 97; fi
     if [[ -n "\${PR_REFUSAL:-}" ]]; then
@@ -230,10 +242,11 @@ case "$1 $2" in
     fi
     cp -- "$2" "$PR_BODY"
     touch "$PR_STATE"
-    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi ;;
+    if [[ -f "$AUTO_STATE" ]]; then touch "$ARMED_EDIT"; fi
+    printf 'https://github.com/acme/widgets/pull/7\\n' ;;
   "pr merge")
     if [[ "$*" == *--disable-auto* ]]; then
-      [[ "\${DISABLE_DENIED:-false}" != true ]] || exit 1
+      [[ "\${DISABLE_DENIED:-false}" != true ]] || { echo "HTTP 403: Forbidden" >&2; exit 1; }
       [[ -f "$AUTO_STATE" ]] || exit 1
       rm -f "$AUTO_STATE"
     else
@@ -247,7 +260,7 @@ case "$1 $2" in
   *) exit 96 ;;
 esac
 `, { mode: 0o755 });
-  Object.assign(env, { PATH: tools + ":" + project + "/node_modules/.bin:" + process.env.PATH,
+  Object.assign(env, workflowChangelogProbe(tools, project + "/node_modules/.bin:" + process.env.PATH), {
     REAL_PM: cli, REAL_NPM: command(root, "bash", ["-c", "command -v npm"]), ARCHIVE: archive,
     PM_PATH: pmRoot, GH_TOKEN: "synthetic-token", GITHUB_TOKEN: "synthetic-token", REPOSITORY: "acme/widgets",
     CALLING_REPOSITORY: "acme/widgets", GITHUB_REPOSITORY: "acme/widgets", RUN_REF: "refs/heads/trunk",
@@ -300,6 +313,7 @@ trap cleanup_landing EXIT
 set -a
 if [[ -f "$GITHUB_ENV" ]]; then source "$GITHUB_ENV"; fi
 set +a
+${loadScopeFixtureOutputs}
 ${shell(name, source)}
 )`).join("\n"), root, env);
   try { await fn({ root, base, pmRoot, id, env, run, git }); }

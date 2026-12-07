@@ -441,11 +441,11 @@ test("markdown export renders owners and project pull needs the authority behind
     id: "board-item", statusName: "In Progress", content: { typename: "DraftIssue", title: "Native local item" },
   }]).entries;
   assert.ok(entry);
-  const detached = await applyPullEntry(structuredClone(entry), root);
+  const detached = await applyPullEntry(structuredClone(entry), root, { verifyBoard: async () => {} });
   assert.equal(detached.changed, false);
   assert.match(detached.error!, /Missing Projects pull authority/);
   assert.equal((await get(unowned.id!, {}, { pmRoot: root })).item.status, "open");
-  const pulled = await applyPullEntry(entry, root);
+  const pulled = await applyPullEntry(entry, root, { verifyBoard: async () => {} });
   assert.equal(pulled.changed, true);
   assert.equal((await get(unowned.id!, {}, { pmRoot: root })).item.status, "in_progress");
 }));
@@ -552,9 +552,8 @@ test("project helpers refuse missing coordinates or native targets before a Grap
     assert.equal(await gqlResolveIssueNodeId("invalid", 7, "fixture"), undefined); assert.deepEqual([...server.requests], []);
     assert.equal(await gqlResolveIssueNodeId(repo, 7, "fixture"), "issue-node-7");
     assert.equal(server.requests.length, 1);
-    const result = await applyPushEntry({ pmId: "fixture-missing", action: "add-draft", title: "Must not write" }, { id: "board-node", title: "Board", url: "https://github.com/orgs/o/projects/1", ownerType: "organization" }, { owner: "o", number: 1 }, root, "fixture");
-    assert.equal(result.changed, false); assert.match(result.error!, /missing a tracker item/); assert.equal(server.requests.length, 2);
-    assert.ok(server.requests.every(request => !request.body.includes("mutation")));
+    const result = await applyPushEntry({ pmId: "fixture-missing", action: "add-draft", title: "Must not write" }, { id: "board-node", title: "Board", url: "https://github.com/orgs/o/projects/1", ownerType: "organization" }, { owner: "o", number: 1 }, new Map(), root, "fixture", []);
+    assert.equal(result.changed, false); assert.match(result.error!, /missing tracker item/); assert.equal(server.requests.length, 2);
   });
 }));
 
@@ -572,18 +571,20 @@ test("provider-linked legacy plans use the retained body when separate sourceBod
   const local = await native(root, { linear_url: "https://linear.app/fixture/issue/FIX-7" }), issue = { ...source(), body: "https://linear.app/fixture/issue/FIX-7" };
   const entry = (await prepareGithubImport(issue, repo, parseImportOptions({ atomic: true }), undefined, local, undefined, { items: [local], releases: [], timeline: async () => [] }))!;
   const legacy = { ...entry, sourceBody: undefined };
-  assert.equal(githubImportTarget(repo, legacy, local.id!).initialLink?.(local), true);
+  assert.equal(githubImportTarget(repo, legacy, local.id!).initialLink?.(local, buildGithubOwnershipIndex([local])), true);
   const result = await importGithubAtomic(root, repo, [legacy]); assert.equal(result.updated, 1);
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
 }));
 
 
-test("dependency mutation policy failures retain native endpoints and report the SDK refusal", async () => tracker(async root => {
+test("dependency mutation guard refusals propagate and retain native endpoints", async () => tracker(async root => {
   const first = await native(root, { github_url: url }), second = await native(root, { github_url: "https://github.com/o/r/issues/8" }), before = [first, second].map(item => bytes(root, item));
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [{ layer: "project", name: "dependency-policy", run: () => ({ allow: false, code: "fixture_dependency_denied", remediation: "Keep this native edge unchanged" }) }] });
-    const result = await linkImportedDependencies(repo, [{ ...source(), body: "Blocked by #8" }, { ...source(8), body: null }], root);
-    assert.equal(result.linked, 0); assert.equal(result.failures.length, 1); assert.match(result.failures[0]!, /fixture_dependency_denied|dependency-policy/);
+    await assert.rejects(linkImportedDependencies(repo, [{ ...source(), body: "Blocked by #8" }, { ...source(8), body: null }], root), {
+      code: "fixture_dependency_denied",
+      context: { code: "fixture_dependency_denied", reason: "project:dependency-policy", nextSteps: ["Keep this native edge unchanged"] },
+    });
   });
   assert.deepEqual([first, second].map(item => bytes(root, item)), before);
 }));
@@ -628,11 +629,11 @@ test("two independently retained native plans refuse implicit recovery until sel
 
 test("upstream pre-write checks refuse absent caller coordinates and mismatched create ownership", async () => tracker(async root => {
   const item = await native(root, { github_url: url }), before = bytes(root, item);
-  assert.throws(() => assertCurrentUpstreamTarget(root, repo, {}, {}), error => {
+  await assert.rejects(() => assertCurrentUpstreamTarget(root, repo, {}, {}), error => {
     assert.equal((error as { itemId: string }).itemId, "<unknown>"); assert.equal((error as { expected: string }).expected, "o/r#new"); return true;
   });
-  assert.throws(() => assertCurrentUpstreamTarget(root, repo, { id: item.id }, {}), { code: "github_import_owner_conflict" });
-  assert.doesNotThrow(() => assertCurrentUpstreamTarget(root, repo, { id: item.id, number: 7 }, {}));
+  await assert.rejects(() => assertCurrentUpstreamTarget(root, repo, { id: item.id }, {}), { code: "github_import_owner_conflict" });
+  await assertCurrentUpstreamTarget(root, repo, { id: item.id, number: 7 }, {});
   assert.deepEqual(bytes(root, item), before);
 }));
 

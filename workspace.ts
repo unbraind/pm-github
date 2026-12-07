@@ -1,6 +1,6 @@
 /** Resolve tracker identity and schema through the same public SDK boundary as host commands. */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getActiveExtensionRegistrations, isTerminalStatus, normalizeStatusInput, readSettings, resolveItemTypeRegistry, resolvePmRoot, resolveRuntimeStatusRegistry, SETTINGS_DEFAULTS, type RuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
+import { certifyCompleteListResult, PmClient, getActiveExtensionRegistrations, runWithActiveExtensions, setActiveExtensionHooks, setActiveExtensionRegistrations, isTerminalStatus, normalizeStatusInput, readSettings, resolveItemTypeRegistry, resolvePmRoot, resolveRuntimeStatusRegistry, SETTINGS_DEFAULTS, type RuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
 
 /** Built-in contracts preserve pure planner compatibility when no workspace is supplied. */
 const defaultStatuses = resolveRuntimeStatusRegistry(SETTINGS_DEFAULTS.schema);
@@ -11,6 +11,24 @@ export async function readGithubWorkspace(pmPath: string) {
   const settings = await readSettings(pmRoot);
   return { pmRoot, settings, types: resolveItemTypeRegistry(settings, getActiveExtensionRegistrations()),
     statuses: resolveRuntimeStatusRegistry(settings.schema) };
+}
+
+/** Open an isolated SDK scope with the caller's registered tracker schema. */
+export function withGithubTrackerSchema<T>(pmRoot: string, run: () => Promise<T>): Promise<T> {
+  const registrations = getActiveExtensionRegistrations();
+  return runWithActiveExtensions({ path: pmRoot, noExtensions: true }, () => {
+    setActiveExtensionRegistrations(registrations);
+    return run();
+  });
+}
+
+/** Certify a complete observational read with the caller's schema and no extension hooks. */
+export function readGithubItemCorpus(pmRoot: string, includeBody = true) {
+  return withGithubTrackerSchema(pmRoot, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [] });
+    const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
+    return certifyCompleteListResult(await client.listAllComplete({ includeBody }));
+  });
 }
 
 /** Typed tracker selector of the current host invocation; blank or absent means an implicit selection. */

@@ -1,4 +1,4 @@
-/** Exercise the actual workflow change detector against adversarial Git paths. */
+/** Exercise the required CI jobs, including the scope detector and shard receipt guard. */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,9 +9,19 @@ import { parse } from "yaml";
 import { nodeToolingExecutable } from "../scripts/main-invocation.ts";
 import { workflowCorpus } from "./support/corpus.ts";
 
-type Workflow = { jobs: { test: { steps: { id?: string; name?: string; if?: string; run?: string }[] } } };
+type Step = {
+  id?: string; name?: string; uses?: string; if?: string; run?: string;
+  "continue-on-error"?: boolean;
+  env?: Record<string, string>;
+  with?: Record<string, string | number>;
+};
+type Job = {
+  name?: string; needs?: string | string[]; if?: string; outputs?: Record<string, string>;
+  strategy?: { matrix: { shard: number[] } }; steps: Step[];
+};
+type Workflow = { jobs: Record<"scope" | "test" | "coverage" | "release", Job> };
 const workflow = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as Workflow;
-const detector = workflow.jobs.test.steps.find(step => step.id === "changes")!.run!;
+const detector = workflow.jobs.scope.steps.find(step => step.id === "changes")!.run!;
 
 test("PR detector keeps docs cheap and source deletions, renames and unusual names gated", () => {
   const root = mkdtempSync(join(tmpdir(), "pm-ci-changes-"));
@@ -105,11 +115,112 @@ test("workflow corpora preserve the default set and quick prefix with original c
 
 
 test("docs and tracker changes retain privacy without running product tests", () => {
-  const steps = workflow.jobs.test.steps;
-  const privacy = steps.find(step => step.run === "npm run privacy");
-  assert.ok(privacy);
-  assert.equal(privacy.if, "steps.changes.outputs.code != 'true'");
-  for (const name of ["Engines floor build and tests", "Quick npm release gate", "Bun install and bunx smoke"]) {
-    assert.match(steps.find(step => step.name === name)!.if!, /code == 'true'/);
+  const { test: floor, coverage, release } = workflow.jobs;
+  for (const job of [floor, release]) {
+    const privacy = job.steps.find(step => step.run === "npm run privacy");
+    assert.equal(privacy?.if, "needs.scope.outputs.code != 'true'");
   }
+  assert.equal(floor.name, "test (22)");
+  assert.equal(release.name, "test (26)");
+  assert.equal(release.if, "${{ !cancelled() }}");
+  assert.deepEqual(release.needs, ["scope", "coverage"]);
+  assert.equal(coverage.if, "needs.scope.outputs.code == 'true'");
+  assert.deepEqual(coverage.strategy?.matrix.shard, [1, 2, 3]);
+  assert.match(floor.steps.find(step => step.name === "Engines floor build and tests")!.if!, /code == 'true'/);
+  for (const name of ["Download V8 receipts", "Require all shard receipts", "Quick npm release gate", "Bun install and bunx smoke"]) {
+    assert.match(release.steps.find(step => step.name === name)!.if!, /code == 'true'/);
+  }
+
+  const requireCollection = release.steps.find(step => step.name === "Require successful test collection for code changes")!.run!;
+  for (const [scope, code, collection, expected] of [
+    ["success", "true", "success", 0], ["success", "true", "failure", 1],
+    ["success", "true", "skipped", 1], ["success", "false", "skipped", 0],
+    ["failure", "", "skipped", 1], ["success", "", "skipped", 1],
+  ] as const) {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", requireCollection], {
+      env: { ...process.env, SCOPE_RESULT: scope, CODE_CHANGED: code, COVERAGE_RESULT: collection },
+    });
+    assert.equal(result.status, expected, JSON.stringify({ scope, code, collection }));
+  }
+});
+
+test("every Node 26 setup uses the exact scope output", () => {
+  const { scope } = workflow.jobs;
+  assert.equal(scope.outputs?.node26, "${{ steps.node26.outputs.version }}");
+  const selectors = Object.fromEntries(Object.entries(workflow.jobs).map(([id, job]) => [
+    id, job.steps.filter(step => step.uses?.startsWith("actions/setup-node@")).map(step => step.with?.["node-version"]),
+  ]));
+  assert.deepEqual(selectors, {
+    scope: [], test: ["22"], coverage: ["${{ needs.scope.outputs.node26 }}"], release: ["${{ needs.scope.outputs.node26 }}"],
+  });
+
+  const resolver = scope.steps.find(step => step.id === "node26")!.run!;
+  const root = mkdtempSync(join(tmpdir(), "pm-ci-node-version-"));
+  try {
+    const output = join(root, "output");
+    const run = (versions: string[], curlStatus = 0) => spawnSync("bash", ["-eo", "pipefail", "-c",
+      'curl() { printf "%s" "$RELEASE_INDEX"; return "$CURL_STATUS"; }\n' + resolver], {
+      env: { ...process.env, GITHUB_OUTPUT: output, CURL_STATUS: String(curlStatus), RELEASE_INDEX: JSON.stringify(versions.map(version => ({ version }))) },
+      encoding: "utf8",
+    });
+    const exact = run(["v27.0.0", "v26.14.0-rc.1", "v26.13.2", "v26.13.1"]);
+    assert.equal(exact.status, 0, exact.stderr);
+    assert.equal(readFileSync(output, "utf8"), "version=26.13.2\n");
+    for (const [versions, status] of [[["v26.14.0-rc.1", "v24.20.0"], 0], [[], 28]] as const) {
+      writeFileSync(output, "");
+      const fallback = run([...versions], status);
+      assert.equal(fallback.status, 0, fallback.stderr);
+      assert.match(fallback.stdout, /Using pinned Node 26\./);
+      assert.match(readFileSync(output, "utf8"), /^version=26\.[0-9]+\.[0-9]+\n$/);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("shard receipts cover the 30-day retry window", () => {
+  const upload = workflow.jobs.coverage.steps.find(step => step.name === "Upload V8 receipts");
+  assert.ok(Number(upload?.with?.["retention-days"]) >= 30);
+});
+
+test("the release job fails before checkout when shard receipts are unavailable", () => {
+  const { steps } = workflow.jobs.release;
+  const download = steps.find(step => step.name === "Download V8 receipts")!;
+  const requireReceipts = steps.find(step => step.name === "Require all shard receipts")!;
+  assert.ok(requireReceipts?.run);
+  assert.equal(download["continue-on-error"], true);
+  assert.equal(download.id, "receipts");
+  assert.equal(requireReceipts.env?.DOWNLOAD_OUTCOME, "${{ steps.receipts.outcome }}");
+  assert.equal(steps.indexOf(requireReceipts), steps.indexOf(download) + 1);
+  assert.ok(steps.indexOf(requireReceipts) < steps.findIndex(step => step.name === "Checkout"));
+
+  const root = mkdtempSync(join(tmpdir(), "pm-ci-shard-retry-"));
+  try {
+    const run = (outcome: string) => spawnSync("bash", ["-eo", "pipefail", "-c", requireReceipts.run!], {
+      env: { ...process.env, RUNNER_TEMP: root, DOWNLOAD_OUTCOME: outcome }, encoding: "utf8",
+    });
+    const receipts = [1, 2, 3].map(shard => {
+      const dir = join(root, "node26-coverage", `node26-coverage-${shard}`);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "coverage.tar.gz");
+      writeFileSync(file, "fixture");
+      return file;
+    });
+    for (const file of receipts) {
+      rmSync(file);
+      const missing = run("success");
+      assert.equal(missing.status, 1);
+      assert.match(missing.stdout, /missing, expired.*rerun all jobs/i);
+      writeFileSync(file, "fixture");
+    }
+    const expired = run("failure");
+    assert.equal(expired.status, 1);
+    assert.match(expired.stdout, /expired.*rerun all jobs/i);
+    assert.equal(run("success").status, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("CI runs the duration-packed file list and records per-file timings", () => {
+  const collect = workflow.jobs.coverage.steps.find(step => step.name === "Build once and collect coverage")!.run!;
+  assert.match(collect, /node \.github\/scripts\/node26-shards\.ts "\$SHARD" "\$SHARD_TOTAL"/);
+  assert.match(collect, /--test-reporter=\.\/\.github\/scripts\/node26-timing-reporter\.ts/);
+  assert.doesNotMatch(collect, /--test-shard/);
 });
