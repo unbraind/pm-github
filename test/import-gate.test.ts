@@ -1378,12 +1378,9 @@ test("the gated import runs after validate/plan and before health, commit, and p
 });
 
 test("the caller default branch drives checkout, reset, PR bases and permanent item links", () => {
-  assert.match(
-    workflow,
-    /https:\/\/github\.com\/%s\/blob\/%s\/%s/,
-    "the link template accepts the resolved default branch",
-  );
-  assert.match(workflow, /"\$\{PM_SYNC_TRACKER\}\/"\*\/\*\.toon/);
+  const review = workflowShell(["Gate proposed commit"]);
+  assert.match(review, /DEFAULT_BRANCH: base/);
+  assert.match(review, /\burl\(base\)/, "permanent item links use the resolved default branch");
   assert.match(workflowShell(["Commit gated sync changes and open review PR"]), /publish_owned_pr/);
   const publisher = fs.readFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), "utf8");
   assert.match(publisher, /filters\+=\(-f "base=\$pr_inventory_base"\)/);
@@ -1418,9 +1415,8 @@ function workflowShell(names: readonly string[]): string {
     const block = /        run: \|\n([\s\S]*)/.exec(step);
     if (block) {
       const body = block[1]!.split("\n").filter(line => line.startsWith("          ")).map(line => line.slice(10)).join("\n");
-      // Bound the policy step's no-change exit and the health cleanup trap
-      // to their own shells, as Actions does.
-      return ["Check caller changelog policy", "Verify strict pm health"].includes(name) ? `(\n${body}\n)` : body;
+      // Bound no-change exits and the health cleanup trap to their own shells.
+      return ["Gate proposed commit", "Check caller changelog policy", "Verify strict pm health"].includes(name) ? `(\n${body}\n)` : body;
     }
     const single = /        run: (.+)/.exec(step);
     assert.ok(single, `${name} needs executable shell`);
@@ -1571,6 +1567,144 @@ esac
 const WORKFLOW_IMPORT_SEQUENCE = ["Resolve sync commit scope", "Validate GitHub access", "Revalidate GitHub blockers (report only)", "Preview GitHub to pm plan", "Gated GitHub to pm import",
   "Verify repeat import is a no-op", "Run caller post-import script", "Gate proposed commit", "Check caller changelog policy",
   "Verify strict pm health", "Validate publication credentials", "Commit gated sync changes and open review PR", "Dispatch caller CI and report parked runs"] as const;
+
+/** Generate staged tracker items and the exact evidence rows emitted by preview and apply. */
+function syntheticSyncReview(root: string, env: NodeJS.ProcessEnv, count: number) {
+  const conflicts: string[] = [];
+  const links: string[] = [], references: string[] = [], curation: string[] = [];
+  const itemDirectory = ".agents/pm/issues";
+  fs.mkdirSync(path.join(root, itemDirectory), { recursive: true });
+  for (let n = 1; n <= count; n++) {
+    const title = `公開レビュー 🧪 ${n}`;
+    const id = `fixture-${String(n).padStart(4, "0")}`;
+    const file = `${itemDirectory}/${id}.toon`;
+    fs.writeFileSync(path.join(root, file), `id: ${id}\ntitle: ${title}\n`);
+    const uri = `${itemDirectory}/${encodeURIComponent(id)}.toon`;
+    const repo = "https://github.com/acme/widgets/blob";
+    links.push(`- [${id}](${repo}/main/${uri}) ([proposed](${repo}/${SYNC_BRANCH}/${uri}))`);
+    conflicts.push(`- Issue #${n}: title differs (curated title preserved); state differs (provider state preserved)`);
+    references.push(`- GitHub issue #${n} · \`${id}\` is related to \`fixture-link-${n}\``);
+    curation.push(`- \`${id}\` · GitHub issue #${n} · deadline, acceptance_criteria, estimated_minutes, assignee`);
+  }
+  conflicts.push("- ambiguous_legacy_github_identity: 1 item(s) with ambiguous number-only provenance preserved; set github_repo or github_url explicitly.");
+  fs.writeFileSync(path.join(env.RUNNER_TEMP!, "pm-github-import-conflicts.md"), conflicts.join("\n") + "\n");
+  fs.writeFileSync(path.join(env.RUNNER_TEMP!, "pm-github-import-references.md"), "### Local items referencing imported issues\n\n" + references.join("\n") + "\n");
+  fs.writeFileSync(path.join(env.RUNNER_TEMP!, "pm-github-import-curation.md"), "### Needs curation\n\n" + curation.join("\n") + "\n");
+  return { links, review: [...conflicts, ...references, ...curation] };
+}
+
+const syncPublication = ["Gate proposed commit", "Check caller changelog policy", "Commit gated sync changes and open review PR"] as const;
+const syncReportLink = /\[Complete sync review report\]\(https:\/\/github\.com\/acme\/widgets\/blob\/([a-f0-9]{40})\/(\.agents\/pm\/sync-review-[a-f0-9]{64}\.md)\)/;
+
+test("generated sync reviews stay within the UTF-8 budget and preserve every review row on create and edit", async () => {
+  const { root, base, bare, git } = initSyncRepo();
+  try {
+    const env = await prepareWorkflowFixture(root, base);
+    const baseline = git(["rev-parse", "HEAD"]).stdout.trim();
+    let lease = "";
+    const results: string[] = [];
+    for (const [count, tier] of [[4, "inline"], [137, "inline"], [138, "review"], [240, "review"], [245, "report"], [360, "report"]] as const) {
+      assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+      // For each size replay from the same default branch and use the exact
+      // prior bot head as the lease, including a failed stale-lease attempt.
+      const { links, review } = syntheticSyncReview(root, env, count);
+      if (count === 138) fs.rmSync(env.REVIEW_RECEIPT!); // The next large proposal must create a PR.
+      if (count === 240) {
+        const stale = await executeWorkflow(workflowShell(syncPublication), root, { ...env, SYNC_LEASE: "" });
+        assert.notEqual(stale.code, 0);
+        assert.match(stale.stderr, /stale info/);
+        assert.equal(git(["ls-remote", "origin", `refs/heads/${SYNC_BRANCH}`]).stdout.split("\t")[0], lease);
+        assert.equal(fs.readFileSync(env.REVIEW_ACTIONS!, "utf8"), results.join("\n") + "\n");
+        assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+        syntheticSyncReview(root, env, count);
+      }
+      const result = await executeWorkflow(workflowShell(syncPublication), root, { ...env, SYNC_LEASE: lease });
+      assert.equal(result.code, 0, result.stdout + result.stderr);
+      lease = git(["ls-remote", "origin", `refs/heads/${SYNC_BRANCH}`]).stdout.split("\t")[0]!;
+      assert.equal(lease, git(["rev-parse", "HEAD"]).stdout.trim());
+      const body = fs.readFileSync(env.REVIEW_RECEIPT!, "utf8");
+      assert.ok(Buffer.byteLength(body) < 65536, `${count} items produced ${Buffer.byteLength(body)} UTF-8 bytes`);
+      assert.match(body, /Automated pm-github issue synchronization/);
+      if (tier !== "inline") assert.ok(body.includes(`- Tracker items changed: ${count}\n- Import conflict entries: ${count + 1}\n- Local issue references: ${count}\n- Items needing curation: ${count}`));
+      const link = syncReportLink.exec(body);
+      assert.equal(Boolean(link), tier !== "inline");
+      let evidence = body;
+      if (link) {
+        assert.equal(link[1], lease, "report link must resolve at this exact published commit");
+        const blob = spawnSync("git", ["--git-dir", bare, "show", `${lease}:${link[2]}`], { encoding: "utf8" });
+        assert.equal(blob.status, 0, blob.stderr);
+        evidence = blob.stdout;
+        assert.ok(Buffer.byteLength(evidence) >= 65536);
+        assert.ok(link[2]!.includes(createHash("sha256").update(evidence).digest("hex")));
+        assert.match(body, /complete per-item lists exceed the PR body budget/);
+        assert.doesNotMatch(body, /\(\[proposed\]\(/, "overflow moves tracker links out as one list");
+      }
+      // Compare whole lines, including the final refusal, relationship and
+      // curation row. Looking only for headings would accept dropped evidence.
+      assert.doesNotMatch(evidence, /公開レビュー/, "conflict evidence must not quote the synthetic issue titles");
+      const lines = evidence.split("\n");
+      assert.deepEqual(lines.filter(line => line.includes("([proposed](")), links);
+      assert.deepEqual(lines.filter(line => review.includes(line)), review);
+      assert.deepEqual(body.split("\n").filter(line => review.includes(line)), tier === "report" ? [] : review);
+      if (count === 138) assert.ok(evidence.length < 65536, "this overflow must specifically exercise UTF-8 byte sizing");
+      results.push(results.length && count !== 138 ? "edit" : "create");
+      assert.equal(fs.readFileSync(env.REVIEW_ACTIONS!, "utf8"), results.join("\n") + "\n");
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("secret present only in sync review text stops both inline and overflow publication", async () => {
+  const { root, base, bare, git } = initSyncRepo();
+  try {
+    const env = await prepareWorkflowFixture(root, base);
+    const baseline = git(["rev-parse", "HEAD"]).stdout.trim();
+    for (const count of [1, 360]) {
+      assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+      syntheticSyncReview(root, env, count);
+      fs.appendFileSync(path.join(base, "pm-github-import-curation.md"), `- Refused synthetic evidence ${GH_TOKEN}\n`);
+      const result = await executeWorkflow(workflowShell(syncPublication), root, env);
+      assert.notEqual(result.code, 0);
+      assert.match(result.stdout, /github-token-classic/);
+      assert.doesNotMatch(result.stdout + result.stderr, new RegExp(GH_TOKEN));
+      assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
+      assert.equal(fs.existsSync(env.REVIEW_RECEIPT!), false);
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test("sync refuses changed report bytes and caller edits to the prepared review", async t => {
+  const { root, base, bare, git } = initSyncRepo();
+  try {
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { "changelog:check": "node review-check.cjs" } }));
+    fs.writeFileSync(path.join(root, "review-check.cjs"), [
+      'const { appendFileSync } = require("node:fs");',
+      'const { join } = require("node:path");',
+      'if (process.env.EDIT_SYNC_REVIEW === "true") appendFileSync(join(process.env.RUNNER_TEMP, "pm-github-sync-pr.md"), "Caller edited the prepared body.\\n");',
+    ].join("\n") + "\n");
+    fs.appendFileSync(path.join(root, ".gitattributes"), "\n**/sync-review-*.md filter=sync-review-fixture\n");
+    assert.equal(git(["add", "--", ".gitattributes", "package.json", "review-check.cjs"]).status, 0);
+    assert.equal(git(["commit", "-qm", "Caller review integrity fixture"]).status, 0);
+    const env = await prepareWorkflowFixture(root, base);
+    const baseline = git(["rev-parse", "HEAD"]).stdout.trim();
+    for (const [name, count, edit, reason] of [
+      ["Git clean filter changes the report before staging", 138, "false", /review report could not be staged byte-for-byte/],
+      ["caller changelog check changes only the rendered PR body", 4, "true", /Caller changelog policy modified.*review evidence/],
+    ] as const) {
+      await t.test(name, async () => {
+        assert.equal(git(["reset", "--hard", baseline]).status, 0);
+        assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+        assert.equal(git(["config", "filter.sync-review-fixture.clean", "sed '1s/Automated/Converted/'"]).status, 0);
+        syntheticSyncReview(root, env, count);
+        const result = await executeWorkflow(workflowShell(syncPublication), root, { ...env, EDIT_SYNC_REVIEW: edit });
+        assert.notEqual(result.code, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, reason);
+        assert.equal(git(["rev-parse", "HEAD"]).stdout.trim(), baseline, "must refuse before committing the proposal");
+        assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
+        assert.equal(fs.existsSync(env.REVIEW_RECEIPT!), false);
+      });
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
 
 // Core unit tests above run in both tiers; exhaustive shell scenarios keep
 // their original registrations and assertions, with a deterministic quick prefix.

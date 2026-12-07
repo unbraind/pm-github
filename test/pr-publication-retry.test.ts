@@ -239,15 +239,18 @@ async function replay(t: TestContext, kind: keyof typeof sourceFor, scenario: st
   writeFileSync(join(directory, "pm-github-sync-scope.sh"), `
 tracker_scope=(tracker)
 sync_scope=(tracker)
+sync_review_byte_limit=65536
 verify_changelog_policy() { :; }
 gate_sync_change() { :; }
 gate_closeout_text() { :; }
+gate_sync_review_text() { :; }
 restore_sync_setup() { :; }
 check_sync_scope() { :; }
 `);
   writeFileSync(join(directory, "pm-github-sync-commit-paths"), item + "\0");
   writeFileSync(join(directory, "pm-github-closeout-title"), "Fixture closeout title\n");
-  writeFileSync(join(directory, "pm-github-sync-pr.md"), "Fixture closeout body\n");
+  writeFileSync(join(directory, "pm-github-sync-pr.md"), `Fixture ${kind} body\n`);
+  writeFileSync(join(directory, "pm-github-sync-review-report"), "\n");
   const downloadedFixture = join(directory, "served-publication-helper");
   writeFileSync(downloadedFixture, readFileSync(helper));
   Object.assign(env, { REPLAY_REAL_GIT: command(root, "sh", ["-c", "command -v git"], env),
