@@ -1672,6 +1672,40 @@ test("secret present only in sync review text stops both inline and overflow pub
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
+test("sync refuses changed report bytes and caller edits to the prepared review", async t => {
+  const { root, base, bare, git } = initSyncRepo();
+  try {
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { "changelog:check": "node review-check.cjs" } }));
+    fs.writeFileSync(path.join(root, "review-check.cjs"), [
+      'const { appendFileSync } = require("node:fs");',
+      'const { join } = require("node:path");',
+      'if (process.env.EDIT_SYNC_REVIEW === "true") appendFileSync(join(process.env.RUNNER_TEMP, "pm-github-sync-pr.md"), "Caller edited the prepared body.\\n");',
+    ].join("\n") + "\n");
+    fs.appendFileSync(path.join(root, ".gitattributes"), "\n**/sync-review-*.md filter=sync-review-fixture\n");
+    assert.equal(git(["add", "--", ".gitattributes", "package.json", "review-check.cjs"]).status, 0);
+    assert.equal(git(["commit", "-qm", "Caller review integrity fixture"]).status, 0);
+    const env = await prepareWorkflowFixture(root, base);
+    const baseline = git(["rev-parse", "HEAD"]).stdout.trim();
+    for (const [name, count, edit, reason] of [
+      ["Git clean filter changes the report before staging", 138, "false", /review report could not be staged byte-for-byte/],
+      ["caller changelog check changes only the rendered PR body", 4, "true", /Caller changelog policy modified.*review evidence/],
+    ] as const) {
+      await t.test(name, async () => {
+        assert.equal(git(["reset", "--hard", baseline]).status, 0);
+        assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+        assert.equal(git(["config", "filter.sync-review-fixture.clean", "sed '1s/Automated/Converted/'"]).status, 0);
+        syntheticSyncReview(root, env, count);
+        const result = await executeWorkflow(workflowShell(syncPublication), root, { ...env, EDIT_SYNC_REVIEW: edit });
+        assert.notEqual(result.code, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, reason);
+        assert.equal(git(["rev-parse", "HEAD"]).stdout.trim(), baseline, "must refuse before committing the proposal");
+        assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
+        assert.equal(fs.existsSync(env.REVIEW_RECEIPT!), false);
+      });
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 // Core unit tests above run in both tiers; exhaustive shell scenarios keep
 // their original registrations and assertions, with a deterministic quick prefix.
 const importWorkflowCorpus = workflowCorpus(test, "import-workflow");
