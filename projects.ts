@@ -486,6 +486,24 @@ export function projectDraftProof(item: ProjectItem | undefined): string | undef
   return item?.content.typename === "DraftIssue" ? item.content.body?.match(PROJECT_DRAFT_MARKER)?.[2] : undefined;
 }
 
+/** Index draft markers once, preserving ambiguity rather than selecting a duplicate. */
+function indexProjectDraftMarkers(cards: ProjectItem[]): Map<string, ProjectItem | null> {
+  const drafts = new Map<string, ProjectItem | null>();
+  for (const card of cards) {
+    if (!card.id || card.content.typename !== "DraftIssue") continue;
+    const key = card.content.body?.match(PROJECT_DRAFT_MARKER)?.[1];
+    if (key) drafts.set(key, drafts.has(key) ? null : card);
+  }
+  return drafts;
+}
+
+/** Find the single marked draft for the tracker item, even if it is already tagged. */
+export function findProjectDraftMarker(ref: ProjectRef, item: PmItemLike, cards: ProjectItem[]): ProjectItem | undefined {
+  const candidate = indexProjectDraftMarkers(cards).get(projectDraftKey(ref, item));
+  if (candidate === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
+  return candidate;
+}
+
 const pushStatusObservations = new WeakMap<PushPlanEntry, {
   board: BoardStatus;
   native: NativeProjectStatus;
@@ -533,13 +551,7 @@ export function buildProjectPushPlan(
   const linkedItems: PmItemLike[] = [];
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
-  const draftsByKey = new Map<string, ProjectItem | null>();
-  for (const card of projectItems) {
-    if (!card.id || card.content.typename !== "DraftIssue") continue;
-    const key = card.content.body?.match(PROJECT_DRAFT_MARKER)?.[1];
-    if (key) draftsByKey.set(key, draftsByKey.has(key) ? null : card);
-  }
-
+  const draftsByKey = indexProjectDraftMarkers(projectItems);
 
   const entries: PushPlanEntry[] = [];
   const statusSkipped: PushPlan["statusSkipped"] = [];

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Reconcile and confirm guarded Projects pushes ([pm-github-projects-push-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-push-followups.toon))
 - Harden REST export binding durability and import precedence ([pm-github-rest-binding-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-rest-binding-followups.toon))
 - Preserve closeout attribution for PRs first selected on retry ([pm-github-bq86](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bq86.toon))
 - Preserve first-pass closeout attribution evidence ([pm-github-closeout-attribution-receipt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-closeout-attribution-receipt.toon))

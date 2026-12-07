@@ -553,7 +553,11 @@ test("project helpers refuse missing coordinates or native targets before a Grap
     assert.equal(await gqlResolveIssueNodeId(repo, 7, "fixture"), "issue-node-7");
     assert.equal(server.requests.length, 1);
     const result = await applyPushEntry({ pmId: "fixture-missing", action: "add-draft", title: "Must not write" }, { id: "board-node", title: "Board", url: "https://github.com/orgs/o/projects/1", ownerType: "organization" }, { owner: "o", number: 1 }, new Map(), root, "fixture", []);
-    assert.equal(result.changed, false); assert.match(result.error!, /missing tracker item/); assert.equal(server.requests.length, 2);
+    assert.equal(result.changed, false); assert.match(result.error!, /missing tracker item/);
+    assert.deepEqual(server.requests.slice(1).map(request => {
+      const { query } = JSON.parse(request.body) as { query: string };
+      return { read: /^\s*query\b/.test(query) && query.includes("items(first:"), mutation: /\bmutation\b/.test(query) };
+    }), [{ read: true, mutation: false }]);
   });
 }));
 
