@@ -800,7 +800,7 @@ and reports `cleanupError`.
 
 A pending record survives process restarts. Preview shows `reconcile` and holds the POST. Check the destination repository. If GitHub created the issue, set `github_url` on the original pm item to the verified issue URL **before importing**, then preview the export again. Importing while the issue number is still unknown can create a second pm item. If you have independently established that GitHub rejected the request, stop concurrent exports and remove only the pending JSON record matching that repository and item before retrying. Normal definitive client refusals release their reservation automatically.
 
-With a confirmed issue number, importing the repository links the GitHub issue to its exported pm item automatically. Import verifies the binding again at write time. Repeating the import with the same source leaves the item and its history unchanged.
+With a confirmed issue number, importing the repository links the GitHub issue to its exported pm item automatically if the item has no native GitHub owner or already owns that same issue. A confirmed binding takes precedence over citation adoption. Export can bind the same item to issues in multiple repositories, but a second import cannot replace its first native GitHub owner. Import verifies the binding again at write time. Repeating the import with the same source leaves the item and its history unchanged.
 
 ## Status sync (pm → GitHub state)
 

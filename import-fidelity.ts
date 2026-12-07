@@ -406,7 +406,7 @@ export function hasNonGithubProviderOwner(item: PmItem): boolean {
 }
 
 /** Match GitHub locators or provider back-links before creation, refusing multiple owners. */
-export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _tagged?: PmItem, adoptCited = false, snapshot?: GithubOwnershipIndex): ImportMatch {
+export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _tagged?: PmItem, adoptCited = false, snapshot?: GithubOwnershipIndex, confirmedBinding?: PmItem): ImportMatch {
   const issueUrl = locators(issue.html_url)[0]!;
   const bodyUrls = new Set(locators(issue.body ?? ""));
   const repo = parseGithubIssueUrl(issue.html_url)!.repo;
@@ -424,6 +424,14 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
   });
   if (candidates.length > 1) throw new GithubImportOwnershipError(candidates[0]!.id!, issueKey, candidates.map(candidate => `${issueKey} claimed by ${candidate.id}`));
   let item = candidates[0];
+  // Established ownership must agree with the confirmed binding. Citations
+  // are only a fallback when neither source can supply a target.
+  if (!issue.pull_request && confirmedBinding?.id) {
+    if (!item) return { item: confirmedBinding, linkOnly: hasNonGithubProviderOwner(confirmedBinding), via: "export-binding" };
+    if (item.id !== confirmedBinding.id) {
+      throw new GithubImportOwnershipError(item.id!, issueKey, [`${issueKey} claimed by ${confirmedBinding.id}`]);
+    }
+  }
   let cited = false;
   const incidental: CitationCandidate[] = [];
   if (!item && !issue.pull_request) {

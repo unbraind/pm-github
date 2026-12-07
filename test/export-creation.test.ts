@@ -1,7 +1,7 @@
 /** Exercise native REST export with real trackers and a synthetic repository. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -243,6 +243,44 @@ test("the documented pending recovery links the verified URL before import", asy
   assert.equal(corpus.items[0]!.github_url, issue.html_url);
 }));
 
+for (const atomic of [false, true]) test(`confirmed export binding wins over citation adoption (atomic=${atomic})`, async () => tracker(async (root, id) => {
+  const issue = remoteIssue(81);
+  const citing = (await create({ type: "Task", title: "Unrelated citing work", body: `Issue: ${issue.html_url}` }, { pmRoot: root })).item;
+  const before = await itemBytes(root, citing.id);
+  const importing = (dryRun: boolean) => runImport(repo, root, parseImportOptions({ atomic, "adopt-cited": true, "dry-run": dryRun }),
+    { resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueTimeline: async () => [] });
+
+  const unbound = await importing(true);
+  assert.ok("wouldAdopt" in unbound);
+  assert.equal(unbound.wouldAdopt, 1, "the citation would otherwise adopt");
+  await createExportIssue(root, repo, id, async () => ({ number: issue.number }));
+  const preview = await importing(true);
+  assert.ok("wouldAdopt" in preview);
+  assert.equal(preview.wouldAdopt, 0);
+  assert.equal(preview.wouldImport, 0);
+  const result = await importing(false);
+  assert.ok("updated" in result);
+  assert.equal(result.updated, 1);
+  assert.equal((await get(id, {}, { pmRoot: root })).item.github_url, issue.html_url);
+  assert.deepEqual(await itemBytes(root, citing.id), before);
+}));
+
+test("the documented binding link never replaces an existing native GitHub owner", async () => tracker(async (root, id) => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  assert.match(readme, /automatically if the item has no native GitHub owner or already owns that same issue/);
+  assert.match(readme, /a second import cannot replace its first native GitHub owner/);
+  const issue = remoteIssue(81);
+  const foreign = { ...issue, html_url: "https://github.com/other/repo/issues/81" };
+  const importing = (target: string, remote: GhIssue) => runImport(target, root, parseImportOptions({ atomic: true }),
+    { resolveToken: () => undefined, fetchIssues: async () => [remote], fetchIssueTimeline: async () => [] });
+  await createExportIssue(root, repo, id, async () => ({ number: issue.number }));
+  await createExportIssue(root, "other/repo", id, async () => ({ number: foreign.number }));
+  await importing(repo, issue);
+  const before = await itemBytes(root, id);
+  await assert.rejects(() => importing("other/repo", foreign), { code: "github_import_owner_conflict" });
+  assert.deepEqual(await itemBytes(root, id), before);
+}));
+
 test("duplicate bindings refuse the selected issue and allow an unrelated issue", async () => tracker(async (root, id) => {
   const second = await create({ title: "Second item", type: "Task" }, { pmRoot: root, noExtensions: true });
   await createExportIssue(root, repo, id, async () => ({ number: 91 }));
@@ -296,12 +334,22 @@ test("a definitive export refusal follows the documented generic failure path", 
   await withMockGithub((_req, res) => jsonResponse(res, 422, {}), async server => {
     const h = await harness;
     await assert.rejects(() => h.runExporter({ exporter: "github", pmRoot: root, global: { json: true }, options: { repo, ids: id, apply: true } }),
-      (error: Error & { exitCode?: number }) => {
+      (error: Error & { exitCode?: number; code?: string; context?: { code?: string; details?: { creates?: unknown[] } } }) => {
         assert.equal(error.exitCode, EXIT_CODE.GENERIC_FAILURE);
         assert.match(error.message, /no issue writes were confirmed/);
+        assert.doesNotMatch(error.message, /github_export_ambiguous/);
+        assert.notEqual(error.code, "github_export_ambiguous");
+        assert.notEqual(error.context?.code, "github_export_ambiguous");
+        assert.deepEqual(error.context?.details?.creates ?? [], []);
         return true;
       });
     assert.deepEqual(server.requests.map(req => req.method), ["POST"]);
+    assert.equal(readExportBinding(root, repo, id), undefined);
+    const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
+    const receipt = await applyExportPlan(plan, repo, undefined, async () => new Response("{}", { status: 422 }));
+    assert.deepEqual([receipt.created, receipt.updated, receipt.failed], [0, 0, 1]);
+    assert.deepEqual(receipt.creates, []);
+    assert.match(receipt.failures[0]!.error, /HTTP 422/);
   });
 }));
 
@@ -330,6 +378,9 @@ test("the ownership inventory routes status PATCH and tracked export separately"
   assert.doesNotMatch(guard + sync, /POST|export/);
   const exportRow = ledger.split("\n").find(line => line.startsWith("| `index.ts` / `applyTrackedExportEntry` |"))!;
   assert.match(exportRow, /confirmed bindings.*POST or PATCH/);
+  const importRow = ledger.split("\n").find(line => line.startsWith("| `index.ts` / `withCurrentImportBindings` |"))!;
+  assert.match(importRow, /confirmed export binding/);
+  assert.match(importRow, /Pending reservations \(number: null\).*cannot select or claim an import target/);
 });
 
 test("two prebuilt native plans fence one POST and bind its returned issue across retries", async () => tracker(async (root, id) => {
@@ -611,6 +662,32 @@ test("exclusive reservation is visible before the first transport completes", as
 
 // Node can rebind the filesystem's named ESM imports at the exact publication boundary.
 const builtinRebindTest = process.versions.bun ? test.skip : test;
+builtinRebindTest("reserving an export flushes a pre-existing directory and its parent before POST",
+  { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
+    const directory = join(root, "github-exports");
+    mkdirSync(directory);
+    const open = fs.promises.open;
+    const flushed: string[] = [];
+    fs.promises.open = async (target, flags, mode) => {
+      const handle = await open(target, flags, mode);
+      if (target === directory || target === root) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); flushed.push(target); };
+      }
+      return handle;
+    };
+    syncBuiltinESMExports();
+    try {
+      let beforePost: string[] | undefined;
+      const receipt = await createExportIssue(root, repo, id, async () => {
+        beforePost = [...flushed];
+        return { number: 12 };
+      });
+      assert.deepEqual(beforePost, [directory, root]);
+      assert.equal(receipt.outcome, "created");
+    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+  }));
+
 builtinRebindTest("editing a create plan during reservation cannot dispatch a PATCH", async () => tracker(async (root, id) => {
   const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
   const file = exportBindingFile(root, repo, id);
@@ -741,17 +818,27 @@ test("packed npm and Bun consumers report confirmed and ambiguous delivery in JS
   await withPackedFixture(mkdtempSync(join(tmpdir(), "pm-export-package-")), async ({ root, env }) => {
     const pmRoot = join(root, ".agents/pm");
     const environment = { ...env, PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" };
-    if (!existsSync(join(pkg, "dist/index.js"))) {
-      const build = await boundedCli("npm", ["run", "build"], pkg, environment);
-      assert.equal(build.code, 0, build.stderr || build.stdout);
+    // Build into a private publish directory so parallel suites cannot replace
+    // the tested artifact and a stale main cannot silently satisfy pack.
+    const publication = join(root, "publication");
+    for (const dir of ["dist", "docs", "scripts"]) mkdirSync(join(publication, dir), { recursive: true });
+    for (const file of ["package.json", "manifest.json", "README.md", "CHANGELOG.md", "LICENSE",
+      "docs/discussion-capture.md", "docs/discussion-capture-example.json", "scripts/prepare-merge-driver.ts"]) {
+      copyFileSync(join(pkg, file), join(publication, file));
     }
+    const main = join(publication, "dist/index.js");
+    const stale = 'throw new Error("stale packed entrypoint");';
+    writeFileSync(main, stale);
+    const build = await boundedCli("npm", ["run", "build", "--", "--outDir", join(publication, "dist")], pkg, environment);
+    assert.equal(build.code, 0, build.stderr || build.stdout);
+    assert.notEqual(readFileSync(main, "utf8"), stale, "replace stale dist even when the main entrypoint exists");
     await init("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { cwd: root, pmRoot, noExtensions: true });
     writeFileSync(join(root, "package.json"), "{}");
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     symlinkSync(cli, join(root, "node_modules/.bin/pm"));
     mkdirSync(join(root, "node_modules/@unbrained"), { recursive: true });
     symlinkSync(join(pkg, "node_modules/@unbrained/pm-cli"), join(root, "node_modules/@unbrained/pm-cli"));
-    const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root], pkg, environment);
+    const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root], publication, environment);
     assert.equal(packed.code, 0, packed.stderr);
     const [{ filename, files }] = JSON.parse(packed.stdout) as [{ filename: string; files: Array<{ path: string }> }];
     assert.ok(files.some(file => file.path === "dist/index.js"), "build the extension before packing its main entrypoint");

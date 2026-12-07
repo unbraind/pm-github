@@ -13,6 +13,8 @@ export interface StagedGithubState {
 /** Exclusive publication never overwrites a peer's existing plan or lease. */
 export interface GithubStateWriteOptions {
   exclusive?: boolean;
+  /** Flush the directory entry even if another writer already created the directory. */
+  syncParent?: boolean;
   /** Platform seam for portability tests; filesystem operations remain native. */
   platform?: () => NodeJS.Platform;
   /** Observation/fault-injection boundary after fsync and before publication. */
@@ -49,7 +51,7 @@ export async function syncGithubImportPlanDirectory(pmRoot: string): Promise<voi
 }
 
 /** Remove the staging name before flushing that removal and any newly created ancestors. */
-async function finishGithubState(staged: string, created: string | undefined, platform: NodeJS.Platform,
+async function finishGithubState(staged: string, created: string | undefined, syncParent: boolean | undefined, platform: NodeJS.Platform,
   syncDirectory: GithubStateWriteOptions["syncDirectory"]): Promise<void> {
   const directory = dirname(staged);
   try {
@@ -57,7 +59,7 @@ async function finishGithubState(staged: string, created: string | undefined, pl
       if (error.code !== "ENOENT") throw error;
     });
   } finally {
-    const last = created ? dirname(created) : directory;
+    const last = created ? dirname(created) : syncParent ? dirname(directory) : directory;
     for (let current = directory; ; current = dirname(current)) {
       if (syncDirectory) await syncDirectory(current, platform);
       else await syncGithubStatePath(current, true, platform);
@@ -97,7 +99,7 @@ export async function writeGithubStateAtomic(file: string, contents: string, opt
     exclusiveRefused = options.exclusive === true;
     throw error;
   } finally {
-    await finishGithubState(staged, created, platform, options.syncDirectory).catch(error => {
+    await finishGithubState(staged, created, options.syncParent, platform, options.syncDirectory).catch(error => {
       // Keep the original refusal, including EEXIST when a peer won. A
       // visible plan is retained even when its directory flush fails.
       if (!exclusiveRefused && !publishedLease) throw error;

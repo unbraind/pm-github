@@ -41,7 +41,7 @@ export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, hasNonGithubProviderOwner, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -4056,17 +4056,8 @@ export async function prepareGithubImport(
   const title = issue.title.trim();
   if (!title) return undefined;
 
-  let identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
-  // An existing owner must agree with the confirmed export binding. An unclaimed
-  // issue can link back to its exported item instead of creating a duplicate.
-  const bound = issue.pull_request ? undefined : fidelityContext.exportBindings?.get(issue.number);
-  if (bound?.id) {
-    if (identity.item && identity.item.id !== bound.id) {
-      const key = `${repo.toLowerCase()}#${issue.number}`;
-      throw new GithubImportOwnershipError(identity.item.id!, key, [`${key} claimed by ${bound.id}`]);
-    }
-    if (!identity.item) identity = { item: bound, linkOnly: hasNonGithubProviderOwner(bound), via: "export-binding" };
-  }
+  const identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership,
+    fidelityContext.exportBindings?.get(issue.number));
   match = identity.item;
   if (!match && fidelityContext.preflightCreate) {
     match = await fidelityContext.preflightCreate(issue, title);

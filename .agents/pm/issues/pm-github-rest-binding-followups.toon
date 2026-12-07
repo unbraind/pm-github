@@ -1,0 +1,29 @@
+id: pm-github-rest-binding-followups
+title: Harden REST export binding durability and import precedence
+description: "Follow-up to the REST export fence. Verify reservation durability, confirmed binding precedence over citations, native ownership limits, pending versus confirmed identity inventory, and fresh builds for packed receipts."
+type: Issue
+status: open
+priority: 3
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#375"
+created_at: "2026-12-07T20:33:47.731Z"
+updated_at: "2026-12-07T20:38:38.085Z"
+author: codex-sol
+comments[3]{created_at,author,text}:
+  "2026-12-07T20:33:50.940Z",codex-sol,"Reservation lifecycle: writeGithubStateAtomic fences the export directory entry, matchImportedIssue selects confirmed bindings before citations, and readExportBindings defines documented confirmed and pending guarantees. Delivery outcome classification: the packed receipt harness must build the tested source before packing."
+  "2026-12-07T20:37:14.785Z",codex-sol,"Five focused reversions failed independently: removing the export parent fence lost the tracker-root flush before POST, the old import matcher refused eligible citations in both plain and atomic previews, the old README and inventory failed their ownership guarantees, and restoring the conditional build left the seeded stale packed entrypoint untouched. The fresh artifact passed npm and Bun receipt acceptance in JSON and TOON."
+  "2026-12-07T20:38:30.452Z",codex-sol,The tracker-linked affected-file run passed 121 tests with zero failures or skips. Lint and typecheck passed. Changelog regeneration and its check are the final publication gate.
+files[6]{path,scope}:
+  durable-state.ts,project
+  export-binding.ts,project
+  import-fidelity.ts,project
+  index.ts,project
+  scripts/identity-inventory.ts,project
+  test/export-creation.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/export-creation.test.ts test/durable-state.test.ts test/cited-issue-adoption.test.ts test/identity-inventory.test.ts,project,600,codex-sol,"2026-12-07T20:36:08.202Z",local_mutation,fix/rest-export-review-followups
+docs[2]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+github_number: 375
+github_url: "https://github.com/unbraind/pm-github/issues/375"
+body: ""

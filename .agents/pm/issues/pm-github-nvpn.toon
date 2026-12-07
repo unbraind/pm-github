@@ -4,10 +4,18 @@ description: "Deferred Minor from the REST export review. The test should assert
 type: Issue
 status: open
 priority: 3
-tags: []
+tags[1]: "gh:unbraind/pm-github#374"
 created_at: "2026-12-07T12:54:39.540Z"
-updated_at: "2026-12-07T12:54:47.368Z"
+updated_at: "2026-12-07T20:38:33.270Z"
 author: codex-sol
+comments[3]{created_at,author,text}:
+  "2026-12-07T20:33:46.574Z",codex-sol,"Delivery outcome classification: assert the command failure code, empty create receipt, and released reservation for a definitive client refusal."
+  "2026-12-07T20:37:11.974Z",codex-sol,"Revert proof: making HTTP 422 uncertain in the shared delivery classifier preserved the generic exit code and failed the new github_export_ambiguous exclusion. The restored command and apply receipt confirm zero creates, one refusal and no remaining reservation."
+  "2026-12-07T20:38:29.512Z",codex-sol,Tracker-linked definitive refusal test passed. The full affected-file run also passed 121 tests.
 files[1]{path,scope}:
   test/export-creation.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  "node --test --test-name-pattern=\"definitive export refusal\" test/export-creation.test.ts",project,codex-sol,"2026-12-07T20:36:04.201Z",local_mutation,fix/rest-export-review-followups
+github_number: 374
+github_url: "https://github.com/unbraind/pm-github/issues/374"
 body: ""
