@@ -272,9 +272,7 @@ exported title. Form labels augment exported labels. Missing/invalid answers
 produce `incomplete_answers`, exit 2, and **one** checklist of at most 20 repairs
 plus an omitted count. A batch validates all selected items before any POST or
 PATCH, so one incomplete item yields zero remote writes. Pass the same form
-flags to `export --apply` only after reviewing the preview. Without `--form`,
-export retains its existing behavior. This does not repair export identity,
-retry or idempotency defects, and a form check is not an approval for later use.
+flags to `export --apply` only after reviewing the preview. Form exports use the same creation fence and delivery receipts as other REST exports.
 
 Normal form output is compact host-rendered TOON (`--json` selects JSON): contract,
 binding names, counts and repair evidence, without item contents or answer values.
@@ -783,6 +781,26 @@ pm github export --repo owner/repo --ids pm-12,pm-34 --apply
 | `--format <json\|md>` | string | Dry-run output format (default: json) |
 | `--apply` | boolean | Perform real GitHub writes (alias: `--no-dry-run`, legacy `--push`). Requires a token + `--repo` |
 | `--dry-run` | boolean | Force preview even alongside `--apply` (dry-run always wins) |
+
+Export saves one binding per native item and destination repository in the tracker's `github-exports/` directory. Keep these records with the tracker when backing it up or moving it. A confirmed issue number changes the next preview to `update`. Applying an older create plan returns `already_bound` without sending its stale payload. Export preserves the native item and its history, including any links to other repositories.
+
+SDK callers can pass `{ pmRoot, corpus }` as the fifth argument to `buildExportPlan` to include the tracker's export bindings in a preview. When applying a serialized native plan, select the original tracker with `PM_PATH` or pass its path as the sixth argument to `applyExportPlan`. Detached transport entries without a native tracker identity retain caller-managed delivery.
+
+JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. An empty plan and an all-`already_bound` replay both exit successfully. The command exits nonzero when at least one item fails and no issue write is confirmed. It reports `github_export_ambiguous` with the affected rows only if at least one create has an `ambiguous` outcome. A batch that only receives definitive refusals such as HTTP 422 exits through the generic failure path.
+
+REST export and status sync hold the workspace ownership lease and the selected
+item's native writer lease through revalidation and the GitHub request. An
+ordinary pm write to that item waits or receives a lock refusal. Status sync
+checks confirmed bindings from live peers even outside `--ids`. A binding-only
+item still needs explicit native ownership to drive Status. An unreadable
+binding that still exists blocks the write. If a later validation aborts an
+export batch, its error details carry the earlier create receipts. If lease
+cleanup fails after a create completes, the receipt retains the issue number
+and reports `cleanupError`.
+
+A pending record survives process restarts. Preview shows `reconcile` and holds the POST. Check the destination repository. If GitHub created the issue, set `github_url` on the original pm item to the verified issue URL **before importing**, then preview the export again. Importing while the issue number is still unknown can create a second pm item. If you have independently established that GitHub rejected the request, stop concurrent exports and remove only the pending JSON record matching that repository and item before retrying. Normal definitive client refusals release their reservation automatically.
+
+With a confirmed issue number, importing the repository links the GitHub issue to its exported pm item automatically. Import verifies the binding again at write time. Repeating the import with the same source leaves the item and its history unchanged.
 
 ## Status sync (pm → GitHub state)
 

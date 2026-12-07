@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.7 - 2026-12-07
 
 ### Fixed
 
@@ -12,6 +12,10 @@
 - Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 - Bound gated issue sync PR bodies and preserve review evidence ([pm-github-github-ee4d59c27b67-319](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-319.toon))
+
+### Dependencies
+
+- Bump the dependencies group with 2 updates
 
 ## 2026.12.6 - 2026-12-06
 
@@ -30,6 +34,10 @@
 ### Other
 
 - Adopt the released reusable Daily Release caller ([pm-github-release-caller-rollout](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-rollout.toon))
+
+### Dependencies
+
+- Bump the codeql-action group across 1 directory with 2 updates
 
 ## 2026.12.4 - 2026-12-04
 

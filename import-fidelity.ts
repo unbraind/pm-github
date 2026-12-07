@@ -400,6 +400,11 @@ export function indexByImportIdentity(items: readonly PmItem[], ownership = buil
   return result;
 }
 
+/** Identify items whose native lifecycle belongs to a provider other than GitHub. */
+export function hasNonGithubProviderOwner(item: PmItem): boolean {
+  return Boolean(providerProvenance(item) || (copiedProviderMarkersOwnItem(item) && item.tags?.some(tag => /^(linear|jira|ado):/i.test(tag))));
+}
+
 /** Match GitHub locators or provider back-links before creation, refusing multiple owners. */
 export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _tagged?: PmItem, adoptCited = false, snapshot?: GithubOwnershipIndex): ImportMatch {
   const issueUrl = locators(issue.html_url)[0]!;
@@ -439,7 +444,7 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
     item = citing[0];
     cited = Boolean(item);
   }
-  const provider = item && (Boolean(providerProvenance(item)) || (copiedProviderMarkersOwnItem(item) && item.tags?.some(tag => /^(linear|jira|ado):/i.test(tag))));
+  const provider = item && hasNonGithubProviderOwner(item);
   const native = item && declaredOwner(item);
   return { item, linkOnly: Boolean(item && (provider || native || item.github_link_only === true)),
     ...(incidental.length > 0 ? { citation_candidates: incidental } : {}),
