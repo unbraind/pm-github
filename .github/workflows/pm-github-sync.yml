@@ -430,6 +430,7 @@ jobs:
           # Diagnostics can use this helper before the tracker is resolved.
           [[ -n "${PM_SYNC_TRACKER:-}" ]] || return 0
           legacy_changelog="${legacy_changelog:-true}"
+          sync_review_byte_limit=65536
           mapfile -t tracker_scope < <(printf '%s\n' \
             ":(top,literal)${PM_SYNC_TRACKER}" \
             ":(top,exclude,literal)${PM_SYNC_TRACKER}/extensions" \
@@ -545,7 +546,7 @@ jobs:
             return 1
           }
           changelog_policy_hash() {
-            local index_hash worktree_hash
+            local index_hash worktree_hash review_hash review_file
             index_hash="$(git ls-files --stage -z -- "${sync_scope[@]}" ':(top,literal)CHANGELOG.md' | sha256sum)" || return 1
             # Hash raw bytes in addition to index entries so clean filters cannot
             # hide changes from the policy, and new paths and deletions are visible.
@@ -568,13 +569,23 @@ jobs:
                 process.stdout.write(hash.digest("hex"));
               '
             )" || return 1
-            printf '%s\n%s\n' "${index_hash%% *}" "${worktree_hash}"
+            # The caller policy must leave the prepared PR evidence unchanged too.
+            review_hash="$(
+              for review_file in pm-github-sync-pr.md pm-github-sync-review-report; do
+                if [[ -f "${RUNNER_TEMP}/${review_file}" ]]; then
+                  sha256sum < "${RUNNER_TEMP}/${review_file}" || exit 1
+                else
+                  printf '%s\n' missing
+                fi
+              done | sha256sum
+            )" || return 1
+            printf '%s\n%s\n%s\n' "${index_hash%% *}" "${worktree_hash}" "${review_hash%% *}"
           }
           verify_changelog_policy() {
             local current
             if ! current="$(changelog_policy_hash)" || \
                ! cmp -s -- "${RUNNER_TEMP}/pm-github-changelog-policy.hash" <(printf '%s\n' "${current}"); then
-              echo "::error::Cannot publish: CHANGELOG.md or tracker files changed after the caller changelog policy check, a declared generated file changed, or its snapshot is unavailable."
+              echo "::error::Cannot publish: CHANGELOG.md or tracker files changed after the caller changelog policy check, a declared generated file or the review evidence changed, or the snapshot is unavailable."
               return 1
             fi
           }
@@ -632,6 +643,18 @@ jobs:
               if [[ -n "${changed}" ]]; then
                 restore_caller_changelog
               fi
+            fi
+          }
+          gate_sync_review_text() {
+            local input="$1" name="$2" patch="${RUNNER_TEMP}/pm-github-sync-review.patch"
+            {
+              printf '%s\n' '--- /dev/null' "+++ b/${name}"
+              printf '@@ -0,0 +1,%s @@\n' "$(wc -l < "${input}")"
+              sed 's/^/+/' "${input}"
+            } > "${patch}"
+            if ! pm github gate --diff "${patch}" --json > "${RUNNER_TEMP}/pm-github-review-gate.json" 2> "${RUNNER_TEMP}/pm-github-review-gate.err"; then
+              report_workflow_failure "${RUNNER_TEMP}/pm-github-review-gate.json" "${RUNNER_TEMP}/pm-github-review-gate.err"
+              return 1
             fi
           }
           gate_sync_change() {
@@ -900,6 +923,79 @@ jobs:
           verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1
           source /dev/stdin <<< "${verified_scope}"
           gate_sync_change
+          if git diff --cached --quiet -- "${tracker_scope[@]}"; then
+            exit 0
+          fi
+          # Render while preparing the proposal so any overflow report enters
+          # the same privacy scan and caller policy snapshot as the items.
+          git diff --cached --name-only --no-renames -z -- "${tracker_scope[@]}" > "${RUNNER_TEMP}/pm-github-sync-review-paths"
+          if ! node --input-type=module - "${sync_review_byte_limit}" 2> "${RUNNER_TEMP}/pm-github-sync-render.err" <<'SYNC_REVIEW'
+          import { createHash } from "node:crypto";
+          import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+          import { join, resolve } from "node:path";
+
+          const { DEFAULT_BRANCH: base, PM_SYNC_TRACKER: tracker, REPOSITORY: repo, RUNNER_TEMP: tmp, SYNC_BRANCH: branch } = process.env;
+          const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+          const read = name => {
+            const bytes = readFileSync(join(tmp, name), { flag: "r" });
+            return decoder.decode(bytes);
+          };
+          const paths = read("pm-github-sync-review-paths").split("\0");
+          const urlPath = path => path.split("/").map(part => encodeURIComponent(part).replace(/[()]/g, c => c === "(" ? "%28" : "%29")).join("/");
+          const links = paths.filter(path => path.startsWith(tracker + "/") && path.slice(tracker.length + 1).includes("/") && path.endsWith(".toon"))
+            .map(path => {
+              const item = path.slice(path.lastIndexOf("/") + 1, -5).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]/g, " ");
+              const url = `https://github.com/${repo}/blob`;
+              return `- [${item}](${url}/${urlPath(base)}/${urlPath(path)}) ([proposed](${url}/${urlPath(branch)}/${urlPath(path)}))`;
+            });
+          if (!links.length) throw new Error("Missing tracker item links.");
+          const conflicts = read("pm-github-import-conflicts.md");
+          const references = read("pm-github-import-references.md");
+          const curation = read("pm-github-import-curation.md");
+          const rows = text => text.split("\n").filter(line => line.startsWith("- ")).length;
+          const summary = `Automated pm-github issue synchronization for ${repo}.\n\n`
+            + "The import ran with `--gate`: the plan was verified for completeness and provenance idempotency before the write, "
+            + `and the proposed tracker change passed the fail-closed privacy gate before anything was committed. \`${base}\` is never pushed directly.\n\n`
+            + `- Tracker items changed: ${links.length}\n- Import conflict entries: ${rows(conflicts)}\n`
+            + `- Local issue references: ${rows(references)}\n- Items needing curation: ${rows(curation)}\n\n`;
+          const review = (conflicts ? `Import conflicts for review:\n\n${conflicts}\n` : "")
+            + (references ? `${references}\n` : "") + curation;
+          const full = summary + `Tracker items changed:\n\n${links.join("\n")}\n` + (review ? `\n${review}` : "");
+          const budget = Number(process.argv[2]); // UTF-8 bytes conservatively bound GitHub characters.
+          let body = full;
+          let report = "";
+          if (Buffer.byteLength(full) >= budget) {
+            const digest = createHash("sha256").update(full).digest("hex");
+            report = `${tracker}/sync-review-${digest}.md`;
+            if (realpathSync(tracker) !== resolve(tracker)) throw new Error("Unresolved report directory.");
+            try {
+              writeFileSync(report, full, { flag: "wx" });
+            } catch (error) {
+              if (error.code !== "EEXIST" || !lstatSync(report).isFile() || !readFileSync(report).equals(Buffer.from(full))) throw error;
+            }
+            // Reserve the entire final link at a fixed-width revision. Prefer all
+            // review sections inline when they fit, never a partial evidence list.
+            const link = `[Complete sync review report](https://github.com/${repo}/blob/${"0".repeat(40)}/${urlPath(report)})`;
+            const continuation = "The complete per-item lists exceed the PR body budget. " + link + "\n";
+            const compact = summary + continuation;
+            body = review && Buffer.byteLength(compact + "\n" + review) < budget ? compact + "\n" + review : compact;
+          }
+          writeFileSync(join(tmp, "pm-github-sync-pr.md"), body);
+          writeFileSync(join(tmp, "pm-github-sync-review-report"), report + "\n");
+          SYNC_REVIEW
+          then
+            echo "::error::Cannot render the sync review or reserve its report without replacing caller files. No branch was published."
+            exit 1
+          fi
+          IFS= read -r review_report < "${RUNNER_TEMP}/pm-github-sync-review-report"
+          if [[ -n "${review_report}" ]]; then
+            gate_sync_review_text "${review_report}" sync-review.md
+            gate_sync_change
+            if ! git cat-file blob ":${review_report}" 2>/dev/null | cmp -s -- "${review_report}" -; then
+              echo "::error::The sync review report could not be staged byte-for-byte. No branch was published."
+              exit 1
+            fi
+          fi
 
       # The caller check can log a diff. Run it after the privacy scan and only
       # when publication is needed, so no-op runs can clean up stale review PRs.
@@ -927,7 +1023,7 @@ jobs:
           fi
           after="$(changelog_policy_hash)"
           if [[ "${before}" != "${after}" ]]; then
-            echo "::error::Caller changelog policy modified CHANGELOG.md or tracker files or a declared generated file. Make changelog:check and its npm lifecycle hooks read-only."
+            echo "::error::Caller changelog policy modified CHANGELOG.md or tracker files, a declared generated file or the review evidence. Make changelog:check and its npm lifecycle hooks read-only."
             exit 1
           fi
           printf '%s\n' "${after}" > "${RUNNER_TEMP}/pm-github-changelog-policy.hash"
@@ -1178,21 +1274,6 @@ jobs:
             exit 0
           fi
           git diff --cached --check
-          links_file="${RUNNER_TEMP}/pm-github-sync-links.md"
-          : > "${links_file}"
-          while IFS= read -r changed; do
-            if [[ "${changed}" == "${PM_SYNC_TRACKER}/"*/*.toon ]]; then
-              item_id="${changed##*/}"
-              item_id="${item_id%.toon}"
-              # The default-branch link is the permanent one after merge; the branch link
-              # shows the proposed item while the review PR is open.
-              printf -- '- [%s](https://github.com/%s/blob/%s/%s) ([proposed](https://github.com/%s/blob/%s/%s))\n' "${item_id}" "${REPOSITORY}" "${DEFAULT_BRANCH}" "${changed}" "${REPOSITORY}" "${SYNC_BRANCH}" "${changed}" >> "${links_file}"
-            fi
-          done < <(git diff --cached --name-only -- "${tracker_scope[@]}")
-          if [[ ! -s "${links_file}" ]]; then
-            echo "::error::The sync changed tracker state but no item link could be generated."
-            exit 1
-          fi
           # Re-enumerate all status paths, re-stage and re-scan immediately before
           # committing. --only prevents any unrelated staged path from leaking
           # even if the scope check is bypassed. NUL paths preserve odd filenames.
@@ -1207,31 +1288,29 @@ jobs:
             echo "::error::Cannot publish: committed changelog or tracker differs from the verified index, or a declared generated file differs."
             exit 1
           fi
+          revision="$(git rev-parse HEAD)"
+          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
+          IFS= read -r review_report < "${RUNNER_TEMP}/pm-github-sync-review-report"
+          if [[ -n "${review_report}" ]]; then
+            if ! git cat-file blob "${revision}:${review_report}" 2>/dev/null | cmp -s -- "${review_report}" -; then
+              echo "::error::The committed sync review report differs from the prepared evidence. No branch was published."
+              exit 1
+            fi
+            # Bind only the workflow-authored continuation line, not evidence text.
+            sed -i "/^The complete per-item lists exceed the PR body budget\./s|/blob/0000000000000000000000000000000000000000/|/blob/${revision}/|" "${body_file}"
+          fi
+          if [[ ! -s "${body_file}" || "$(wc -c < "${body_file}")" -ge "${sync_review_byte_limit}" ]]; then
+            echo "::error::The rendered sync PR body is missing or exceeds its byte budget. No branch was published."
+            exit 1
+          fi
+          gate_sync_review_text "${body_file}" sync-pr.md
           gh auth setup-git
           git push --force-with-lease="refs/heads/${SYNC_BRANCH}:${SYNC_LEASE}" origin "HEAD:refs/heads/${SYNC_BRANCH}"
-          body_file="${RUNNER_TEMP}/pm-github-sync-pr.md"
-          curation_file="${RUNNER_TEMP}/pm-github-import-curation.md"
-          {
-            printf '%s\n\n' "Automated pm-github issue synchronization for ${REPOSITORY}."
-            printf '%s\n\n' "The import ran with \`--gate\`: the plan was verified for completeness and provenance idempotency before the write, and the proposed tracker change passed the fail-closed privacy gate before anything was committed. \`${DEFAULT_BRANCH}\` is never pushed directly."
-            printf '%s\n\n' "Tracker items changed:"
-            cat "${links_file}"
-            if [[ -s "${RUNNER_TEMP}/pm-github-import-conflicts.md" ]]; then
-              printf '\n%s\n\n' "Import conflicts for review:"
-              cat "${RUNNER_TEMP}/pm-github-import-conflicts.md"
-            fi
-            if [[ -s "${RUNNER_TEMP}/pm-github-import-references.md" ]]; then
-              printf '\n'
-              cat "${RUNNER_TEMP}/pm-github-import-references.md"
-            fi
-            if [[ -s "${curation_file}" ]]; then
-              printf '\n'
-              cat "${curation_file}"
-            fi
-          } > "${body_file}"
-          pr_number="$(publish_owned_pr "chore(pm): sync GitHub issues (gated)" "${body_file}" "" "$(git rev-parse HEAD)" "The sync branch was pushed. Rerun sync to retry publication.")"
-          if [[ -s "${curation_file}" ]]; then
-            cat "${curation_file}" >> "${GITHUB_STEP_SUMMARY}"
+          pr_number="$(publish_owned_pr "chore(pm): sync GitHub issues (gated)" "${body_file}" "" "${revision}" "The sync branch was pushed. Rerun sync to retry publication.")"
+          if [[ -n "${review_report}" ]]; then
+            sed -n '/^The complete per-item lists exceed the PR body budget\./p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            sed -n '/^### Needs curation$/,$p' "${body_file}" >> "${GITHUB_STEP_SUMMARY}"
           fi
           export SYNC_PR_NUMBER="${pr_number}"
           printf 'SYNC_PR_NUMBER=%s\n' "${pr_number}" >> "${GITHUB_ENV}"

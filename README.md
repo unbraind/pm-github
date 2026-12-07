@@ -1480,6 +1480,17 @@ Fleet repos sync their issues into pm through ONE audited implementation: the re
 
 After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Legacy changelog changes are published only alongside tracker changes.
 
+For both new and existing sync PRs, the workflow measures the final Markdown in
+UTF-8 bytes before pushing and requires fewer than 65,536 bytes. The summary and
+all category counts always stay inline. If the full body does not fit, the
+workflow commits the full review as `sync-review-<content hash>.md` at the
+tracker root and links to it at the exact proposed commit. The compact body
+omits the tracker link list first and retains all conflict, local-reference,
+and curation sections inline if they fit together with the report link.
+Otherwise those sections are available in full in the report. No rows are cut.
+The report and the final PR body both pass the privacy gate, and a report that
+cannot be staged and committed byte-for-byte stops publication.
+
 Both reusable workflows verify the generated scope helper against its generation-step
 digest before sourcing it. Missing or changed bytes stop the step before publication.
 If the publication helper cannot load, fallback cleanup re-reads the inventoried PR
