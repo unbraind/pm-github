@@ -652,12 +652,14 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
     content: { __typename: "Issue", number: 7, title: "Issue", repository: { nameWithOwner: "acme/widgets" } },
     ...(loses ? { fieldValueByName: undefined } : {}),
   };
+  let visible = false;
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: project } } });
-    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: visible ? [attached] : [], pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("issueOrPullRequest")) jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue" } } } });
     else if (query.includes("addProjectV2ItemById")) {
+      visible = true;
       if (loses === "after-attachment") await own();
       jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: attached.id } } } });
     } else if (query.includes("nodes(ids:")) {

@@ -48,13 +48,19 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
   const plan = buildProjectPushPlan([item], ref, [], meta.statusField).entries[0]!;
   assert.equal(plan.action, "add-issue");
   let peerBytes = bytes(root, item);
+  let attached = false;
   await withMockGithub(async (_request, response, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("items(first:")) jsonResponse(response, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+    if (query.includes("items(first:")) jsonResponse(response, 200, { data: { node: { items: { nodes: attached ? [{
+      id: "ATTACHED_NODE", content: { __typename: "Issue", number: 7, repository: { nameWithOwner: repo } },
+    }] : [], pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("issueOrPullRequest")) {
       if (clear) { await change(root, item.id!, {}, ["github_url"]); peerBytes = bytes(root, item); }
       jsonResponse(response, 200, { data: { repository: { issueOrPullRequest: { id: "ISSUE_NODE" } } } });
-    } else if (query.includes("addProjectV2ItemById")) jsonResponse(response, 200, { data: { addProjectV2ItemById: { item: { id: "ATTACHED_NODE" } } } });
+    } else if (query.includes("addProjectV2ItemById")) {
+      attached = true;
+      jsonResponse(response, 200, { data: { addProjectV2ItemById: { item: { id: "ATTACHED_NODE" } } } });
+    }
     else if (query.includes("nodes(ids:")) jsonResponse(response, 200, projectStatusResponse(variables.ids, meta, [{ id: "ATTACHED_NODE" }]));
     else jsonResponse(response, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "ATTACHED_NODE" } } } });
   }, async server => {
@@ -66,7 +72,7 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
       assert.deepEqual(bytes(root, item), peerBytes);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.tags!.some(tag => tag.startsWith("gh-project:")), false);
     } else {
-      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 6);
+      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 7);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.github_url, issueUrl);
       assert.ok((await get(item.id!, {}, { pmRoot: root })).item.tags!.includes(projectItemTag(ref, "ATTACHED_NODE")));
     }
