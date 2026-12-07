@@ -1,6 +1,8 @@
 /** Platform selection is stubbed; publication and fsync use the real filesystem. */
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, readFile, rm, unlink, writeFile, readdir, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,8 +10,7 @@ import { githubStateSyncMode, syncGithubStatePath, writeGithubStateAtomic } from
 import { flushGithubWebhookState } from "../webhooks.ts";
 
 for (const platform of ["win32", "linux", "darwin"] as const) test(`durable state uses writable file sync and supported directory sync (${platform})`, async () => {
-  assert.equal(githubStateSyncMode(false, platform), "r+", "FlushFileBuffers requires a writable file handle");
-  assert.equal(githubStateSyncMode(true, platform), platform === "win32" ? undefined : "r");
+  assert.equal(githubStateSyncMode(platform), platform === "win32" ? "file-only" : "file-and-directory");
   const root = await mkdtemp(join(tmpdir(), "github-sync-mode-"));
   try {
     const file = join(root, "nested/state.json");
@@ -22,16 +23,44 @@ for (const platform of ["win32", "linux", "darwin"] as const) test(`durable stat
     await writeGithubStateAtomic(file, '{"sequence":1}', options);
     await writeGithubStateAtomic(file, '{"sequence":2}', options);
     assert.equal(await readFile(file, "utf8"), '{"sequence":2}');
-    assert.equal(githubStateSyncMode(false), "r+");
-    assert.equal(githubStateSyncMode(true), process.platform === "win32" ? undefined : "r");
-    await syncGithubStatePath(join(root, "absent-directory"), true, "win32");
-    await syncGithubStatePath(file, false);
+    assert.equal(githubStateSyncMode(), process.platform === "win32" ? "file-only" : "file-and-directory");
+    const missing = join(root, "absent");
+    await syncGithubStatePath(missing, true, "win32");
+    await assert.rejects(syncGithubStatePath(missing, false, "win32"), { code: "ENOENT" });
+    await syncGithubStatePath(file, false, "win32");
     assert.equal(platformChecks, 2);
     await flushGithubWebhookState(file, () => { platformChecks++; return process.platform; });
     assert.equal(platformChecks, 3);
     await assert.rejects(() => writeGithubStateAtomic(file, "collision", { ...options, exclusive: true }), (error: unknown) => (error as NodeJS.ErrnoException).code === "EEXIST");
     assert.equal(await readFile(file, "utf8"), '{"sequence":2}');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Windows file-only publication fsyncs a writable file before exposing it", { skip: Boolean(process.versions.bun) }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "github-win32-sync-"));
+  const file = join(root, "subdirectory/state.json");
+  const open = fs.promises.open;
+  let flushes = 0;
+  fs.promises.open = async (target, flags, mode) => {
+    assert.equal(flags, "r+", "the state writer must not open directories on Windows");
+    const handle = await open(target, flags, mode);
+    const sync = handle.sync.bind(handle);
+    handle.sync = async () => { await sync(); flushes++; };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try {
+    await writeGithubStateAtomic(file, "candidate", {
+      platform: () => "win32", syncParent: true,
+      onStaged: () => { assert.equal(flushes, 1, "the file was flushed before publication"); },
+    });
+    assert.equal(await readFile(file, "utf8"), "candidate");
+    assert.equal(flushes, 1);
+  } finally {
+    Object.assign(fs.promises, { open });
+    syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 for (const replacement of ["unchanged", "missing", "same-device successor"] as const) test(`Failed exclusive flush never revokes a visible publication (${replacement})`, async () => {

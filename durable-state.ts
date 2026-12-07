@@ -1,6 +1,6 @@
 /** Durable package-owned state uses the SDK's sibling-file writer before publication. */
 import { writeFileAtomic } from "@unbrained/pm-cli/sdk";
-import { mkdir, open, link, rename, unlink, lstat } from "node:fs/promises";
+import { mkdir, open, link, rename, unlink, lstat, readFile, rm } from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -24,15 +24,14 @@ export interface GithubStateWriteOptions {
 }
 
 /** Writable file handles support Windows FlushFileBuffers; Windows cannot fsync directories. */
-export function githubStateSyncMode(directory: boolean, platform: NodeJS.Platform = process.platform): "r" | "r+" | undefined {
-  return directory ? platform === "win32" ? undefined : "r" : "r+";
+export function githubStateSyncMode(platform: NodeJS.Platform = process.platform): "file-only" | "file-and-directory" {
+  return platform === "win32" ? "file-only" : "file-and-directory";
 }
 
 /** Flush a complete file, or a directory only where the platform supports it. */
 export async function syncGithubStatePath(target: string, directory: boolean, platform: NodeJS.Platform = process.platform): Promise<void> {
-  const mode = githubStateSyncMode(directory, platform);
-  if (mode === undefined) return; // win32 has no supported directory-fsync path through Node.
-  const handle = await open(target, mode);
+  if (directory && githubStateSyncMode(platform) === "file-only") return;
+  const handle = await open(target, directory ? "r" : "r+");
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
@@ -104,5 +103,32 @@ export async function writeGithubStateAtomic(file: string, contents: string, opt
       // visible plan is retained even when its directory flush fails.
       if (!exclusiveRefused && !publishedLease) throw error;
     });
+  }
+}
+
+/** Publish an exclusive, uniquely proved reservation before dispatch, or undo only that unsent attempt under the caller's ownership fence. */
+export async function reserveGithubState(file: string, candidate: string, options: {
+  syncParent?: boolean;
+  onCleanupError?: (error: unknown, cleanup: unknown) => never;
+}): Promise<void> {
+  try {
+    await writeGithubStateAtomic(file, candidate, { exclusive: true, syncParent: options.syncParent });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    try {
+      // A failure after publication may leave the name visible. The exact
+      // record (including attempt proof) distinguishes it from a peer's state.
+      const published = await readFile(file, "utf8").catch((readError: NodeJS.ErrnoException) => {
+        if (readError.code !== "ENOENT") throw readError;
+        return undefined;
+      });
+      if (published === candidate) {
+        await rm(file, { force: true });
+        await syncGithubStatePath(dirname(file), true);
+      }
+    } catch (cleanup) {
+      options.onCleanupError?.(error, cleanup);
+    }
+    throw error;
   }
 }

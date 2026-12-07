@@ -139,8 +139,9 @@ function remoteIssue(number: number): GhIssue {
     created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/${number}` };
 }
 
-for (const owner of ["Linear", "GitHub"] as const) {
-  const scenario = owner === "Linear" ? "a bound GitHub closure leaves the Linear-owned item open" : "a bound GitHub closure closes the GitHub-owned item";
+for (const owner of ["Linear", "explicit link-only", "GitHub"] as const) {
+  const linkOnly = owner !== "GitHub";
+  const scenario = `a bound GitHub closure ${linkOnly ? "does not close" : "closes"} the ${owner} item`;
   test(scenario, async () => tracker(async (root, id) => {
     await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update", mutate: doc => {
       doc.metadata.status = "open";
@@ -148,12 +149,13 @@ for (const owner of ["Linear", "GitHub"] as const) {
         doc.metadata.linear_url = "https://linear.app/fixture/issue/ENG-81";
         return { changedFields: ["status", "linear_url"] };
       }
-      doc.metadata.github_link_only = false;
-      return { changedFields: ["status", "github_link_only"] };
+      if (linkOnly) doc.metadata.github_link_only = true;
+      return { changedFields: linkOnly ? ["status", "github_link_only"] : ["status"] };
     } });
     const before = (await get(id, {}, { pmRoot: root })).item;
     assert.equal(before.status, "open");
     assert.equal(before.github_url, undefined);
+    assert.equal(before.github_link_only, owner === "explicit link-only" ? true : undefined);
     const closedAt = new Date(Date.parse(before.created_at!) + 1000).toISOString();
     const issue: GhIssue = { ...remoteIssue(81), body: "No provider backlink", state: "closed", state_reason: "completed",
       created_at: before.created_at!, updated_at: closedAt, closed_at: closedAt };
@@ -166,13 +168,13 @@ for (const owner of ["Linear", "GitHub"] as const) {
     assert.equal(result.imported, 0);
     assert.equal(result.updated, 1);
     const after = (await get(id, {}, { pmRoot: root })).item;
-    assert.equal(after.status, owner === "Linear" ? before.status : "closed");
-    assert.equal(after.closed_at, owner === "Linear" ? before.closed_at : closedAt);
-    assert.equal(after.completed_at, owner === "Linear" ? before.completed_at : closedAt);
+    assert.equal(after.status, linkOnly ? before.status : "closed");
+    assert.equal(after.closed_at, linkOnly ? before.closed_at : closedAt);
+    assert.equal(after.completed_at, linkOnly ? before.completed_at : closedAt);
     assert.equal(after.github_url, issue.html_url);
     assert.equal(after.github_state, "closed");
     assert.equal(after.github_closed_at, closedAt);
-    assert.equal(after.github_link_only, owner === "Linear");
+    assert.equal(after.github_link_only, linkOnly);
   }));
 }
 
@@ -688,6 +690,45 @@ builtinRebindTest("reserving an export flushes a pre-existing directory and its 
     } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
   }));
 
+for (const successor of [false, true]) builtinRebindTest(`a parent flush failure never dispatches POST (successor=${successor})`,
+  { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
+    const file = exportBindingFile(root, repo, id);
+    const fault = Object.assign(new Error("Parent directory flush failed"), { code: "EIO" });
+    const peer = JSON.stringify({ repo, id, number: null, proof: "different attempt" });
+    const open = fs.promises.open;
+    let injected = false;
+    let posts = 0;
+    const send = async () => { posts++; return { number: 12 }; };
+    fs.promises.open = async (target, flags, mode) => {
+      const handle = await open(target, flags, mode);
+      if (target === root && !injected) handle.sync = async () => {
+        injected = true;
+        assert.equal(readExportBinding(root, repo, id)?.number, null, "reservation published before parent flush");
+        if (successor) {
+          rmSync(file);
+          writeFileSync(file, peer, { flag: "wx" });
+        }
+        throw fault;
+      };
+      return handle;
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(createExportIssue(root, repo, id, send), error => error === fault);
+      assert.equal(posts, 0);
+      if (successor) {
+        assert.equal(readFileSync(file, "utf8"), peer);
+        assert.equal((await createExportIssue(root, repo, id, send)).outcome, "ambiguous");
+        assert.equal(posts, 0);
+      } else {
+        assert.equal(readExportBinding(root, repo, id), undefined);
+        assert.equal((await createExportIssue(root, repo, id, send)).outcome, "created");
+        assert.equal((await createExportIssue(root, repo, id, send)).outcome, "already_bound");
+        assert.equal(posts, 1);
+      }
+    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+  }));
+
 builtinRebindTest("editing a create plan during reservation cannot dispatch a PATCH", async () => tracker(async (root, id) => {
   const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
   const file = exportBindingFile(root, repo, id);
@@ -794,7 +835,7 @@ test("detached, unscoped and obsolete plans respect the selected native tracker"
   rmSync(join(root, "github-exports"), { recursive: true });
   writeFileSync(join(root, "github-exports"), "unwritable");
   await assert.rejects(() => createExportIssue(root, repo, id, invalid), /Could not read/);
-  await assert.rejects(() => createExportIssue(join(root, "github-exports", "nested"), repo, id, invalid), /Could not reserve/);
+  await assert.rejects(() => createExportIssue(join(root, "github-exports", "nested"), repo, id, invalid), { code: "ENOTDIR" });
 }));
 
 test("confirmed remote identity survives a failed local confirmation in the receipt", async () => tracker(async (root, id) => {

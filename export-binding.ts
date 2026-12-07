@@ -1,10 +1,10 @@
 /** Durable, repository-scoped issue identities for outbound REST export. */
 import { createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
-import { syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
+import { reserveGithubState, syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
 import { ownValue } from "./own-record.ts";
 import { githubHttpRefusal, isGithubHttpRefusal } from "./github-http-error.ts";
 
@@ -105,9 +105,10 @@ export function confirmedExport(id: string, repo: string, number: number, outcom
 export async function createExportIssue(root: string, repo: string, id: string, send: () => Promise<unknown>): Promise<CreateReceipt> {
   const file = exportBindingFile(root, repo, id);
   const record: ExportBinding = { repo: repo.toLowerCase(), id, number: null };
-  try { await writeGithubStateAtomic(file, JSON.stringify(record), { exclusive: true, syncParent: true }); }
+  const candidate = JSON.stringify({ ...record, proof: randomUUID() });
+  try { await reserveGithubState(file, candidate, { syncParent: true }); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new Error("Could not reserve the GitHub export binding for " + id + ".");
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const previous = readExportBinding(root, repo, id);
     return previous?.number ? confirmedExport(id, repo, previous.number, "already_bound") : { id, outcome: "ambiguous" };
   }
