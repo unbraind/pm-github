@@ -683,7 +683,15 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else if (loses === "after-status") {
       const { result, stderr } = await captureStderr(run);
-      assert.equal((result.result as { pushed: number }).pushed, 1);
+      const receipt = result.result as { pushed: number; pushPartial: number; pushReceipts: Array<{
+        cardId: string; outcome: string; attachment: { outcome: string }; status: { outcome: string }; trackerTag: { outcome: string; error: string };
+      }> };
+      assert.deepEqual([receipt.pushed, receipt.pushPartial], [1, 1]);
+      const [row] = receipt.pushReceipts;
+      assert.ok(row);
+      assert.deepEqual([row.cardId, row.outcome, row.attachment.outcome, row.status.outcome, row.trackerTag.outcome],
+        [attached.id, "partial", "confirmed", "updated", "failed"]);
+      assert.match(row.trackerTag.error, /linked but tag write failed/);
       assert.equal(await isTagged(), false, "confirmed remote Status does not authorize stale tracker provenance");
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else {
@@ -780,7 +788,7 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
         const { result } = await captureStderr(() => run({ ids: first.id }));
         assert.equal((result.result as { pushed: number }).pushed, 1);
         assert.equal(createdRows.length, 1, "replay must not duplicate the interrupted draft");
-        assert.match(stderr.join("\n"), /recover draft remote-1/);
+        assert.match(stderr.join("\n"), /Verify the draft marker against a trusted local attempt/);
         assert.deepEqual((await get(first.id, {}, sdk)).item.tags, [projectItemTag(ref, "remote-1")]);
         await captureStderr(() => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot }));
         const nativeDocument = readFileSync(getItemPath(sdk.pmRoot, first.type, first.id), "utf8");

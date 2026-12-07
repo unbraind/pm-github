@@ -19,6 +19,7 @@ import {
   parseAssignmentMap,
   parseStatusMap,
   projectItemTag,
+  projectDraftProof,
   resolveOptionForStatus,
   type ProjectItem,
   type ProjectRef,
@@ -583,4 +584,16 @@ test("linked Projects pushes reuse one ownership snapshot for the full selected 
   const plan = withGithubOwnershipWork(work, () => buildProjectPushPlan(local, REF, board, STATUS_FIELD));
   assert.equal(plan.entries.filter(row => row.action === "set-status").length, 40);
   assert.equal(work.claimParses, local.length, "board claim validation should not reparse the tracker for each selected row");
+});
+
+test("push planning refuses multiple board tags and proof is only available on a draft", () => {
+  const local = { id: "pm-many", tags: [projectItemTag(REF, "a"), projectItemTag(REF, "b")] };
+  const draft: ProjectItem = { id: "a", content: { typename: "DraftIssue", title: "Draft" } };
+  const issue: ProjectItem = { id: "b", content: { typename: "Issue", title: "Issue", repo: "acme/widgets", number: 7 } };
+  const plan = buildProjectPushPlan([local], REF, [draft, issue], undefined);
+  assert.equal(plan.entries[0]!.action, "blocked");
+  assert.match(plan.entries[0]!.reason!, /Multiple project cards/);
+  assert.equal(projectDraftProof(draft), undefined);
+  assert.equal(projectDraftProof(issue), undefined);
+  assert.equal(projectDraftProof(undefined), undefined);
 });

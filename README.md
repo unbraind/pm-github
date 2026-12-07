@@ -870,9 +870,10 @@ Draft creation records a local reservation before the first request. A confirmed
 card ID stays in that journal until the native tag is verified. If delivery was
 uncertain, a fresh complete inventory can recover the card when its unique body
 marker matches the per-attempt proof in the local reservation. Keep the marker
-until the tracker link is saved. A legacy marker alone does not authorize an
-automatic link. Verify the card and explicitly confirm its tracker binding
-before continuing. If the card cannot be verified, the reservation blocks
+until the tracker link is saved. Preview lists a marker-only candidate as
+blocked pending verification. A marker alone never authorizes an automatic
+link. Verify the card and explicitly confirm its tracker binding before
+continuing. If the card cannot be verified, the reservation blocks
 another creation attempt. The lease serializes updated clients using the same
 tracker. Avoid concurrent pushes from older clients during rollout. The lease
 cannot make the GitHub Status read and write atomic or coordinate different trackers.
@@ -880,13 +881,18 @@ cannot make the GitHub Status read and write atomic or coordinate different trac
 JSON and TOON include `pushReceipts` with independent `attachment`, `status`,
 and `trackerTag` outcomes, plus `cardId` when known. `pushPartial` counts rows
 with both a confirmed effect and a failure. For example, a confirmed draft and
-saved tracker tag remain visible when Status is refused. Such a row counts as
-both pushed and failed. The existing `writeFailures` entries retain their
-`confirmedEffects` and distinguish unconfirmed delivery from a request stopped
-before mutation. `board_item_added` confirms creation, and `board_item_existing`
+saved tracker tag remain visible when Status is refused. For an acknowledged
+issue attachment, Status may precede the tracker tag because the issue already
+has native provenance. If ownership changes during the Status request and
+blocks the tag, the receipt still reports the confirmed Status and failed tag
+separately. Such a row counts as both pushed and failed. The existing
+`writeFailures` entries retain their `confirmedEffects` and distinguish
+unconfirmed delivery from a request stopped before mutation. `board_item_added` confirms creation, and `board_item_existing`
 confirms association without claiming creation. Total-failure error details retain
-both the aggregate failures and the per-step push receipts. Projects mutations
-are not retried in place.
+both the aggregate failures and the per-step push receipts. A pathless request refusal with a known
+GitHub error type and no data clears the draft reservation. A path-qualified
+error can reflect a mutation that ran, so the reservation stays in place.
+Projects mutations are not retried in place.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

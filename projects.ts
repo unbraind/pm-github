@@ -429,7 +429,7 @@ export function indexProjectItemsByIssue(
  *
  * - `add-draft` — create a new draft issue on the board for a pm item with no
  *   existing issue link.
- * - `recover-draft` — link a draft left untagged by an earlier push.
+ * - `verify-draft` — a matching body marker needs local recovery evidence before linking.
  * - `add-issue` — attach an already-linked GitHub issue to the board instead of
  *   duplicating it as a draft.
  * - `set-status` — change the Status single-select of an item already on the
@@ -440,7 +440,7 @@ export function indexProjectItemsByIssue(
  *   opaque card prevents proving that an owned issue is absent.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
-export type PushAction = "add-draft" | "recover-draft" | "add-issue" | "set-status" | "link-card" | "blocked" | "noop";
+export type PushAction = "add-draft" | "verify-draft" | "add-issue" | "set-status" | "link-card" | "blocked" | "noop";
 
 /**
  * One pm item's resolved fate under the push plan, produced by
@@ -531,7 +531,6 @@ export function buildProjectPushPlan(
   const ownership = buildGithubOwnershipIndex(corpus, projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
   if (!opts.quietOwnership) warnGithubOwnershipScope(ownership, selected);
   const linkedItems: PmItemLike[] = [];
-  const expectedCards = new Map<string, string>();
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
   const draftsByKey = new Map<string, ProjectItem | null>();
@@ -572,7 +571,6 @@ export function buildProjectPushPlan(
     if (statusField && !targetOption) statusSkipped.push({ pmId: item.id, title, status });
     if (linked) {
       linkedItems.push(item);
-      expectedCards.set(item.id, linked.id);
       const needsStatus = targetOption && linked.statusOptionId !== targetOption.id;
       const entry: PushPlanEntry = {
         ...identity, action: needsStatus ? "set-status" : taggedId ? "noop" : "link-card",
@@ -595,28 +593,25 @@ export function buildProjectPushPlan(
       entries.push({ ...identity, action: "blocked", reason: "GitHub returned an incomplete Projects board inventory for issue attachment." });
       continue;
     }
-    const recovered = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
-    if (recovered === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
-    const needsStatus = recovered?.statusOptionId !== targetOption?.id;
+    const candidate = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
+    if (candidate === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
+    const needsStatus = candidate?.statusOptionId !== targetOption?.id;
     const entry: PushPlanEntry = {
-      action: recovered ? "recover-draft" : issueKey ? "add-issue" : "add-draft",
-      ...(recovered ? { itemId: recovered.id } : {}),
+      action: candidate ? "verify-draft" : issueKey ? "add-issue" : "add-draft",
+      ...(candidate ? { itemId: candidate.id, reason: "Verify the draft marker against a trusted local attempt before linking." } : {}),
       pmId: item.id,
       title,
       ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}),
       targetOptionId: needsStatus ? targetOption?.id : undefined,
       targetOptionName: needsStatus ? targetOption?.name : undefined,
     };
-    pushStatusObservations.set(entry, { board: recovered ?? {}, native: nativeProjectStatus(item, opts.statuses) });
+    pushStatusObservations.set(entry, { board: candidate ?? {}, native: nativeProjectStatus(item, opts.statuses) });
     entries.push(entry);
   }
 
-  if (linkedItems.length) {
-    const { projectByPmId } = indexSelectedByIssue(linkedItems, corpus, projectItems, ref, { ownership, quietOwnership: true });
-    for (const [id, cardId] of expectedCards) {
-      if (projectByPmId.get(id)?.id !== cardId) throw projectLinkConflict("The tracker item's project card link changed after planning.");
-    }
-  }
+  // Check that the selected tags or issue claims resolve one-to-one against
+  // the complete peer corpus before returning any linked push entry.
+  if (linkedItems.length) indexSelectedByIssue(linkedItems, corpus, projectItems, ref, { ownership, quietOwnership: true });
   return { entries, statusSkipped };
 }
 
