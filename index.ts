@@ -41,7 +41,7 @@ export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, hasNonGithubProviderOwner, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -4063,7 +4063,7 @@ export async function prepareGithubImport(
       const key = `${repo.toLowerCase()}#${issue.number}`;
       throw new GithubImportOwnershipError(identity.item.id!, key, [`${key} claimed by ${bound.id}`]);
     }
-    if (!identity.item) identity = { item: bound, linkOnly: false, via: "export-binding" };
+    if (!identity.item) identity = { item: bound, linkOnly: hasNonGithubProviderOwner(bound), via: "export-binding" };
   }
   match = identity.item;
   if (!match && fidelityContext.preflightCreate) {

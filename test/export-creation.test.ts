@@ -139,6 +139,43 @@ function remoteIssue(number: number): GhIssue {
     created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z", html_url: `https://github.com/${repo}/issues/${number}` };
 }
 
+for (const owner of ["Linear", "GitHub"] as const) {
+  const scenario = owner === "Linear" ? "a bound GitHub closure leaves the Linear-owned item open" : "a bound GitHub closure closes the GitHub-owned item";
+  test(scenario, async () => tracker(async (root, id) => {
+    await mutateItem({ pmRoot: root, id, settings: await readSettings(root), author: "fixture", op: "update", mutate: doc => {
+      doc.metadata.status = "open";
+      if (owner === "Linear") {
+        doc.metadata.linear_url = "https://linear.app/fixture/issue/ENG-81";
+        return { changedFields: ["status", "linear_url"] };
+      }
+      doc.metadata.github_link_only = false;
+      return { changedFields: ["status", "github_link_only"] };
+    } });
+    const before = (await get(id, {}, { pmRoot: root })).item;
+    assert.equal(before.status, "open");
+    assert.equal(before.github_url, undefined);
+    const closedAt = new Date(Date.parse(before.created_at!) + 1000).toISOString();
+    const issue: GhIssue = { ...remoteIssue(81), body: "No provider backlink", state: "closed", state_reason: "completed",
+      created_at: before.created_at!, updated_at: closedAt, closed_at: closedAt };
+    await createExportIssue(root, repo, id, async () => ({ number: issue.number }));
+
+    const result = await runImport(repo, root, parseImportOptions({ state: "all", atomic: true }), {
+      resolveToken: () => undefined, fetchIssues: async () => [issue], fetchIssueTimeline: async () => [],
+    });
+    assert.ok("imported" in result);
+    assert.equal(result.imported, 0);
+    assert.equal(result.updated, 1);
+    const after = (await get(id, {}, { pmRoot: root })).item;
+    assert.equal(after.status, owner === "Linear" ? before.status : "closed");
+    assert.equal(after.closed_at, owner === "Linear" ? before.closed_at : closedAt);
+    assert.equal(after.completed_at, owner === "Linear" ? before.completed_at : closedAt);
+    assert.equal(after.github_url, issue.html_url);
+    assert.equal(after.github_state, "closed");
+    assert.equal(after.github_closed_at, closedAt);
+    assert.equal(after.github_link_only, owner === "Linear");
+  }));
+}
+
 test("a dangling binding directory refuses an import before it can duplicate a native item", async () => tracker(async (root, id) => {
   assert.deepEqual(readExportBindings(root, repo), []);
   await createExportIssue(root, repo, id, async () => ({ number: 84 }));
