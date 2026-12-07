@@ -868,11 +868,14 @@ have its tracker tag repaired without changing Status.
 
 Draft creation records a local reservation before the first request. A confirmed
 card ID stays in that journal until the native tag is verified. If delivery was
-uncertain, a fresh complete inventory can recover the card by its unique body
-marker. Keep the marker until the tracker link is saved. If the card cannot be
-verified, the reservation blocks another creation attempt. The lease serializes
-pushes using the same tracker. It cannot make the GitHub Status read and write
-atomic or coordinate different trackers.
+uncertain, a fresh complete inventory can recover the card when its unique body
+marker matches the per-attempt proof in the local reservation. Keep the marker
+until the tracker link is saved. A legacy marker alone does not authorize an
+automatic link. Verify the card and explicitly confirm its tracker binding
+before continuing. If the card cannot be verified, the reservation blocks
+another creation attempt. The lease serializes updated clients using the same
+tracker. Avoid concurrent pushes from older clients during rollout. The lease
+cannot make the GitHub Status read and write atomic or coordinate different trackers.
 
 JSON and TOON include `pushReceipts` with independent `attachment`, `status`,
 and `trackerTag` outcomes, plus `cardId` when known. `pushPartial` counts rows
@@ -881,8 +884,9 @@ saved tracker tag remain visible when Status is refused. Such a row counts as
 both pushed and failed. The existing `writeFailures` entries retain their
 `confirmedEffects` and distinguish unconfirmed delivery from a request stopped
 before mutation. `board_item_added` confirms creation, and `board_item_existing`
-confirms association without claiming creation. Projects mutations are not
-retried in place.
+confirms association without claiming creation. Total-failure error details retain
+both the aggregate failures and the per-step push receipts. Projects mutations
+are not retried in place.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

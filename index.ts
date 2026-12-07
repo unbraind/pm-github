@@ -131,6 +131,7 @@ import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus
   parseAssignmentMap,
   projectItemTag,
   projectDraftBody,
+  projectDraftProof,
 } from "./projects.ts";
 
 
@@ -7822,13 +7823,15 @@ function projectWriteFailure(error: unknown, itemId: string, pmId?: string, prio
 }
 
 /** Preserve every failed row when a batch exits nonzero, including on older hosts. */
-function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = []): PmCliError {
+function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = [],
+  pushReceipts: ProjectPushReceipt[] = [],
+): PmCliError {
   const describe = ({ outcome, itemId, pmId, message, priorWrite }: ProjectRefusalReceipt | ProjectSyncWriteFailure) =>
     `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`;
   const context = {
     code: "project_apply_failed",
     verification_errors: [...refusals.map(describe), ...failures.filter(row => !row.refusalCode).map(describe)],
-    ...(failures.length ? { details: { writeFailures: failures } } : {}),
+    ...(failures.length ? { details: { writeFailures: failures, ...(pushReceipts.length ? { pushReceipts } : {}) } } : {}),
   };
   return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, context);
 }
@@ -8352,7 +8355,7 @@ async function runProjectImport(ctx: CommandHandlerContext) {
 
 type ProjectPushEntry = ReturnType<typeof buildProjectPushPlan>["entries"][number];
 type ProjectStep = { outcome: string; error?: string };
-interface ProjectPushReceipt {
+type ProjectPushReceipt = {
   pmId: string;
   cardId?: string;
   outcome: "applied" | "partial" | "unchanged" | "failed";
@@ -8360,7 +8363,7 @@ interface ProjectPushReceipt {
   status: ProjectStep;
   trackerTag: ProjectStep;
   cleanupError?: string;
-}
+};
 type ProjectPushSteps = Omit<ProjectPushReceipt, "pmId" | "outcome">;
 type ProjectPushResult = ProjectWriteResult & { steps: ProjectPushSteps };
 
@@ -8375,15 +8378,16 @@ function projectDraftJournal(pmRoot: string, ref: ProjectRef, id: string): strin
 }
 
 /** Treat a malformed acknowledgement as unconfirmed, never as permission to create. */
-async function readProjectDraftJournal(file: string): Promise<{ boardId: string; cardId?: string; refused?: true } | undefined> {
+async function readProjectDraftJournal(file: string): Promise<{ boardId: string; cardId?: string; proof?: string; refused?: true } | undefined> {
   const raw = await fs.promises.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
   });
   if (raw === undefined) return undefined;
-  const record = JSON.parse(raw) as { boardId?: unknown; cardId?: unknown; refused?: unknown } | null;
+  const record = JSON.parse(raw) as { boardId?: unknown; cardId?: unknown; proof?: unknown; refused?: unknown } | null;
   if (!isProjectNodeId(record?.boardId)) throw new CommandError("The Projects draft journal is invalid. Verify it before retrying.");
   return { boardId: record.boardId, cardId: isProjectNodeId(record.cardId) ? record.cardId : undefined,
+    proof: typeof record.proof === "string" && /^[a-f0-9]{64}$/.test(record.proof) ? record.proof : undefined,
     ...(record.refused === true ? { refused: true as const } : {}) };
 }
 
@@ -8459,6 +8463,12 @@ async function performProjectPush(
       if (intent && !intent.cardId && fresh.action !== "recover-draft") {
         throw new ProjectWriteUnconfirmed("An earlier draft attachment has no confirmed card ID. Verify its marker on the board before retrying.");
       }
+      if (fresh.action === "recover-draft" && !intent?.cardId) {
+        const card = cards.find(row => row.id === fresh.itemId);
+        if (!intent?.proof || intent.proof !== projectDraftProof(card)) {
+          throw new ProjectWriteUnconfirmed("Projects draft marker does not match a trusted local attempt. Verify the card and explicitly confirm its binding before retrying.");
+        }
+      }
       return { fresh, current, corpus };
     };
     const first = await replan(attachmentPlan);
@@ -8468,9 +8478,10 @@ async function performProjectPush(
     const { fresh, current, corpus } = resolveIssue ? await replan(true) : first;
     itemId = fresh.itemId;
     if (fresh.action === "add-draft") {
-      await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id }), { exclusive: true });
+      const proof = crypto.randomBytes(32).toString("hex");
+      await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, proof }), { exclusive: true });
       try {
-        itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, fresh.title, projectDraftBody(ref, current), token));
+        itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, fresh.title, projectDraftBody(ref, current, proof), token));
       } catch (error) {
         if (!(error instanceof ProjectWriteUnconfirmed)) {
           await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, refused: true }));
@@ -8875,7 +8886,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   if (pushed + pulled === 0 && pushFailed + pullFailed > refusals.length) {
     const failed = `${pushFailed + pullFailed} operation(s) failed.`;
     throw projectApplyFailure(unconfirmed.length ? `Sync confirmed no writes; ${failed}${uncertain}` : `Sync wrote nothing; ${failed}`,
-      refusals, writeFailures);
+      refusals, writeFailures, pushReceipts);
   }
   return result;
 }

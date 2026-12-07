@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-12-07T12:24:00.077Z"
+updated_at: "2026-12-07T12:28:11.440Z"
 author: pm-github
-comments[93]{created_at,author,text}:
+comments[95]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
   "2026-11-28T05:32:34.328Z",codex-agent,The separate REST issue export component also submits two issue POST requests when applying two stale unlinked-item plans. Verified with an instrumented local transport. Tracked in GitHub issue 304 and its imported PM item. No REST export changes in this PR.
@@ -102,6 +102,8 @@ comments[93]{created_at,author,text}:
   "2026-12-07T12:17:32.218Z",codex-sol,"Named local suite covered 410 cases across project sync, Status guards, planner, ownership, round twelve, round seventeen, round eighteen and identity inventory. It passed 408 before the last two corrections. The PM-linked exact rerun passed both corrected cases: keep GraphQL partial-data Status delivery unconfirmed and count the new live inventory request in the native tag interleaving fixture. The two additional PM-linked ambiguity and incomplete-pagination cases passed. Packed npx and bunx both passed JSON and TOON. Lint and typecheck passed."
   "2026-12-07T12:19:41.224Z",codex-sol,"Post-push inspection found the new preview guard reparsed the complete tracker once per linked row. Reuse the planner's existing ownership index to preserve linear claim parsing, with a 40-row regression measured through the public ownership work counter."
   "2026-12-07T12:23:57.762Z",codex-sol,"Follow-up verified 40 linked rows now use 40 ownership parses. The prior pushed head failed that regression at 1640. The draft reservation is checked even when an item has acquired issue ownership. The pre-follow-up head failed that guard probe. The linked targeted run passed 10 cases, and two additional focused regressions passed for unreadable recovery directories and confirmed steps after workspace lease-release failure. The first pushed head's five-file coverage-instrumented run passed 229 named tests. Full coverage certification is delegated to exact-head CI."
+  "2026-12-07T12:25:05.504Z",codex-sol,"Exact head 7d17074 received two actionable recovery/receipt findings. Bind auto-recovery to the random proof saved before dispatch, and carry the per-step receipt into total-failure errors. Keeping ambiguous null-data responses conservative and retaining main's after-Status ownership check for acknowledged issues. Older clients do not honor the shared lease, so rollout must avoid concurrent older push processes."
+  "2026-12-07T12:28:08.684Z",codex-sol,"Exact-head review follow-up: automatic draft recovery now requires the attempt proof persisted before dispatch. Total failure preserves pushReceipts in SDK error details. Both review regressions failed against 7c9efe5: the older code adopted a legacy marker and omitted the error receipts. The focused run passed 13 cases, including interrupted recovery, mismatched proof, native owner and tag drift, malformed inventories, and packed npx/bunx JSON and TOON. Documented that mixed-version pushes are not coordinated. Null data is not conclusive non-delivery, and acknowledged issue writes retain main's existing post-Status tag semantics."
 files[9]:
   - path: index.ts
     scope: project
@@ -127,7 +129,7 @@ files[9]:
     note: Round 5 ownership fixtures assert the exact request sequence including the post-tag board checkpoint.
   - path: test/round-seventeen.test.ts
     scope: project
-tests[28]:
+tests[29]:
   - command: "npm run build && PATH=node_modules/.bin:$PATH node --test --test-concurrency=2 test/project-sync.test.ts test/round-eighteen.test.ts test/round-seventeen.test.ts"
     scope: project
     provenance:
@@ -342,6 +344,14 @@ tests[28]:
     provenance:
       author: codex-sol
       created_at: "2026-12-07T12:21:28.406Z"
+      source_kind: local_mutation
+      source_ref: refresh/pr305
+  - command: "node --test --test-concurrency=2 --test-name-pattern=\"Projects does not automatically adopt|Projects total failure keeps|Projects push: recovers a draft|Projects push: refuses to recover|Projects push: does not change a recovered|project sync applies draft|packed npm and Bun consumers|draft journal retains|no matching attempt proof|draft settlement retains the acknowledgement|opaque and duplicate complete\" test/project-sync.test.ts test/project-status-guard.test.ts"
+    scope: project
+    timeout_seconds: 240
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-07T12:27:32.661Z"
       source_kind: local_mutation
       source_ref: refresh/pr305
 docs[2]{path,scope,note}:

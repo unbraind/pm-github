@@ -468,7 +468,7 @@ export interface PushPlanEntry {
   reason?: string;
 }
 
-const PROJECT_DRAFT_MARKER = /(?:^|\n\n)<!-- pm-github-project-draft:v1:([a-f0-9]{64}) -->\s*$/;
+const PROJECT_DRAFT_MARKER = /(?:^|\n\n)<!-- pm-github-project-draft:v1:([a-f0-9]{64})(?::([a-f0-9]{64}))? -->\s*$/;
 
 /** Stable draft recovery key, scoped to a board and a tracker item's creation. */
 function projectDraftKey(ref: ProjectRef, item: PmItemLike): string {
@@ -476,8 +476,14 @@ function projectDraftKey(ref: ProjectRef, item: PmItemLike): string {
 }
 
 /** Put durable provenance inside the same GitHub mutation that creates the card. */
-export function projectDraftBody(ref: ProjectRef, item: PmItemLike): string {
-  return [item.body || item.description, `<!-- pm-github-project-draft:v1:${projectDraftKey(ref, item)} -->`].filter(Boolean).join("\n\n");
+export function projectDraftBody(ref: ProjectRef, item: PmItemLike, proof?: string): string {
+  const marker = [projectDraftKey(ref, item), proof].filter(Boolean).join(":");
+  return [item.body || item.description, `<!-- pm-github-project-draft:v1:${marker} -->`].filter(Boolean).join("\n\n");
+}
+
+/** Extract the attempt proof from a draft; a legacy marker has no proof. */
+export function projectDraftProof(item: ProjectItem | undefined): string | undefined {
+  return item?.content.typename === "DraftIssue" ? item.content.body?.match(PROJECT_DRAFT_MARKER)?.[2] : undefined;
 }
 
 const pushStatusObservations = new WeakMap<PushPlanEntry, {

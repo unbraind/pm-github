@@ -12,7 +12,7 @@ import { withPackedFixture } from "./helpers/packed-fixture.ts";
 import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, resolvePmRoot, PmCliError, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPushEntry } from "../index.ts";
-import { buildProjectPushPlan, projectItemTag } from "../projects.ts";
+import { buildProjectPushPlan, projectDraftBody, projectItemTag } from "../projects.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
 import type { MockGithubHandler } from "./helpers/mock-github-server.ts";
 import { nodeScenario } from "./helpers/node-scenario.ts";
@@ -197,7 +197,7 @@ test("project sync applies draft and issue additions, status writes, and preserv
   assert.equal(calls.filter(c => c.query.includes("updateProjectV2ItemFieldValue")).length, 3);
   const draftRequest = calls.find(c => c.query.includes("addProjectV2DraftIssue"))?.variables;
   assert.deepEqual({ ...draftRequest, b: undefined }, { p: "board", t: "Draft", b: undefined });
-  assert.match(String(draftRequest?.b), /^Local body\n\n<!-- pm-github-project-draft:v1:[a-f0-9]{64} -->$/);
+  assert.match(String(draftRequest?.b), /^Local body\n\n<!-- pm-github-project-draft:v1:[a-f0-9]{64}:[a-f0-9]{64} -->$/);
   assert.deepEqual(calls.find(c => c.query.includes("issueOrPullRequest"))?.variables, { o: "acme", n: "widgets", num: 7 });
   assert.deepEqual(calls.find(c => c.query.includes("addProjectV2ItemById"))?.variables, { p: "board", c: "issue-node" });
   const after = items(root);
@@ -1046,4 +1046,96 @@ test("Projects push refuses an unreadable reservation directory before attachmen
     await assert.rejects(run(), /Could not read Projects draft recovery directory/);
     assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
   });
+});
+
+test("Projects does not automatically adopt a legacy marker with no trusted local attempt", async t => {
+  const { item, journal, run } = await journalFixture(t, "Legacy draft");
+  const existing: BoardNode = { id: "legacy", content: { __typename: "DraftIssue", title: item.title, body: projectDraftBody(REF, item) } };
+  await withMockGithub(board([existing], undefined, false), async server => {
+    await assert.rejects(run(), error => {
+      assert.ok(error instanceof PmCliError);
+      assert.match(error.message, /unconfirmed/);
+      const receipts = error.context.details?.pushReceipts as [{ attachment: { outcome: string; error: string }; trackerTag: { outcome: string } }];
+      assert.equal(receipts[0].attachment.outcome, "unknown");
+      assert.match(receipts[0].attachment.error, /does not match a trusted local attempt/);
+      assert.equal(receipts[0].trackerTag.outcome, "not_attempted");
+      return true;
+    });
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+  });
+  assert.equal(fs.existsSync(journal), false);
+});
+
+test("Projects total failure keeps the attachment, status and tag receipts in error details", async t => {
+  const { run } = await journalFixture(t, "Definitively refused");
+  await withMockGithub(board([], (_req, res) => {
+    jsonResponse(res, 200, { errors: [{ type: "FORBIDDEN", message: "Draft refused" }] });
+  }, false), async () => {
+    await assert.rejects(run(), error => {
+      assert.ok(error instanceof PmCliError);
+      const [row] = error.context.details?.pushReceipts as [{ outcome: string; attachment: unknown; status: unknown; trackerTag: unknown }];
+      assert.equal(row.outcome, "failed");
+      assert.deepEqual(row.attachment, { outcome: "failed", error: "Draft refused" });
+      assert.deepEqual(row.status, { outcome: "not_attempted" });
+      assert.deepEqual(row.trackerTag, { outcome: "not_attempted" });
+      return true;
+    });
+  });
+});
+
+test("Projects retains a reservation when the complete board has no matching attempt proof", async t => {
+  const { item, journal, run } = await journalFixture(t, "Unconfirmed draft");
+  const nodes: BoardNode[] = [];
+  await withMockGithub(board(nodes, (_req, res, raw) => {
+    const call = JSON.parse(raw) as GraphqlCall;
+    assert.match(call.query, /addProjectV2DraftIssue/);
+    nodes.push({ id: "uncertain", content: { __typename: "DraftIssue", title: item.title, body: call.variables.b } });
+    jsonResponse(res, 503, {});
+  }, false), async server => {
+    await assert.rejects(run(), /unconfirmed/);
+    const intent = JSON.parse(fs.readFileSync(journal, "utf8")) as { boardId: string; proof: string };
+    assert.match(intent.proof, /^[a-f0-9]{64}$/);
+    fs.writeFileSync(journal, JSON.stringify({ ...intent, proof: intent.proof.replace(/^./, char => char === "0" ? "1" : "0") }));
+    const retry = await captureStderr(() => assert.rejects(run(), /unconfirmed/));
+    assert.match(retry.stderr.join("\n"), /does not match a trusted local attempt/);
+    assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
+    assert.ok(fs.existsSync(journal));
+  });
+});
+
+for (const drift of ["missing tag", "changed issue owner"] as const) {
+  test(`Projects draft settlement retains the acknowledgement after ${drift}`, async t => {
+    const { root, item, journal, run } = await journalFixture(t, "Settlement drift");
+    const id = "confirmed";
+    await withMockGithub(board([], async (_req, res, raw) => {
+      const call = JSON.parse(raw) as GraphqlCall;
+      if (call.query.includes("addProjectV2DraftIssue")) {
+        jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id } } } });
+      } else {
+        assert.match(call.query, /updateProjectV2ItemFieldValue/);
+        if (drift === "missing tag") await sdkUpdate(item.id, { removeTags: [projectItemTag(REF, id)] }, { pmRoot: root });
+        else await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+        jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id } } } });
+      }
+    }, true, [id]), async () => {
+      const { result } = await run();
+      const receipt = result as { pushPartial: number; pushReceipts: [{ status: { outcome: string }; cleanupError: string }] };
+      assert.equal(receipt.pushPartial, 1);
+      assert.equal(receipt.pushReceipts[0].status.outcome, "updated");
+      assert.match(receipt.pushReceipts[0].cleanupError, drift === "missing tag" ? /missing its tracker tag/ : /different tracker owner/);
+      assert.deepEqual(JSON.parse(fs.readFileSync(journal, "utf8")), { boardId: "board", cardId: id });
+    });
+  });
+}
+
+test("Projects reports opaque and duplicate complete board inventory without requesting attachment", async t => {
+  const { root, item, run } = await journalFixture(t, "Known issue");
+  await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+  for (const nodes of [[{ id: "opaque", content: null }], [draft("duplicate"), draft("duplicate")]]) {
+    await withMockGithub(board(nodes, undefined, false), async server => {
+      const probe = await captureStderr(() => assert.rejects(run(), /failed/));
+      assert.match(probe.stderr.join("\n"), /incomplete.*board inventory|duplicate card ID/);
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+    });
+  }
 });
