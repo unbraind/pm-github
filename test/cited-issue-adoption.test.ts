@@ -677,6 +677,14 @@ test("citation adoption never overwrites an item that already carries structured
   assert.equal(matchImportedIssue([docs], issue).item, docs);
 });
 
+test("adopting an eligible citation preserves an explicit link-only marker", () => {
+  const cited = { id: "link-only", description: `Fixes ${repo}#30`, github_link_only: true };
+  const match = matchImportedIssue([cited], issue);
+  assert.equal(match.item, cited);
+  assert.equal(match.via, "citation");
+  assert.equal(match.linkOnly, true);
+});
+
 test("Citation inspection walks 100,000 bare references without rescanning prefixes", () => {
   const body = "issues 30 ".repeat(100_000);
   const original = String.prototype.lastIndexOf;

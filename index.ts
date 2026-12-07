@@ -1,6 +1,6 @@
 import { GITHUB_REPO_SHAPE, validExportRepository, confirmedExport, createExportIssue, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
-import { writeGithubStateAtomic, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
+import { writeGithubStateAtomic, reserveGithubState, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubOwnershipLock, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
 import { parseGithubIssueUrl, githubUrlTokens } from "./github-url.ts";
 import { canonicalGithubStatus, githubInvocationPath, githubStatusIsTerminal, githubStatusKind, readGithubItemCorpus, readGithubWorkspace, repairScopeArgs, withGithubInvocationScope, type GithubStatusRegistry } from "./workspace.ts";
@@ -41,7 +41,7 @@ export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, hasNonGithubProviderOwner, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -4057,17 +4057,8 @@ export async function prepareGithubImport(
   const title = issue.title.trim();
   if (!title) return undefined;
 
-  let identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership);
-  // An existing owner must agree with the confirmed export binding. An unclaimed
-  // issue can link back to its exported item instead of creating a duplicate.
-  const bound = issue.pull_request ? undefined : fidelityContext.exportBindings?.get(issue.number);
-  if (bound?.id) {
-    if (identity.item && identity.item.id !== bound.id) {
-      const key = `${repo.toLowerCase()}#${issue.number}`;
-      throw new GithubImportOwnershipError(identity.item.id!, key, [`${key} claimed by ${bound.id}`]);
-    }
-    if (!identity.item) identity = { item: bound, linkOnly: hasNonGithubProviderOwner(bound), via: "export-binding" };
-  }
+  const identity = matchImportedIssue(fidelityContext.items, issue, match, opts.adoptCited === true, fidelityContext.ownership,
+    fidelityContext.exportBindings?.get(issue.number));
   match = identity.item;
   if (!match && fidelityContext.preflightCreate) {
     match = await fidelityContext.preflightCreate(issue, title);
@@ -8576,26 +8567,6 @@ async function readProjectDraftJournal(file: string): Promise<{ boardId: string;
     ...(record.refused === true ? { refused: true as const } : {}) };
 }
 
-/** Reserve a draft attempt before dispatch and roll back only our own unsent record. */
-async function reserveProjectDraft(file: string, boardId: string, proof: string): Promise<void> {
-  try {
-    await writeGithubStateAtomic(file, JSON.stringify({ boardId, proof }), { exclusive: true });
-  } catch (error) {
-    try {
-      // The writer can publish the record and then fail its directory flush.
-      // No request was sent. The workspace lease and proof fence this cleanup.
-      const published = await readProjectDraftJournal(file);
-      if (published?.boardId === boardId && published.proof === proof) {
-        await fs.promises.rm(file, { force: true });
-        await syncGithubStatePath(path.dirname(file), true);
-      }
-    } catch (cleanup) {
-      throw new CommandError(`Could not reserve the Projects draft before dispatch: ${errorMessage(error)}. Reservation cleanup failed: ${errorMessage(cleanup)}.`);
-    }
-    throw error;
-  }
-}
-
 /** Confirm an acknowledged card against the live board and its wrapped issue or PR. */
 async function observeProjectIssueAttachment(meta: ProjectMeta, token: string | undefined, id: string, repo: string, number: number): Promise<ProjectItem[]> {
   const cards = await fetchProjectItems(meta.id, token, true).catch(error => {
@@ -8705,7 +8676,11 @@ async function performProjectPush(
     itemId = fresh.itemId;
     if (fresh.action === "add-draft") {
       const proof = crypto.randomBytes(32).toString("hex");
-      await reserveProjectDraft(journal, meta.id, proof);
+      await reserveGithubState(journal, JSON.stringify({ boardId: meta.id, proof }), {
+        onCleanupError(error, cleanup) {
+          throw new CommandError(`Could not reserve the Projects draft before dispatch: ${errorMessage(error)}. Reservation cleanup failed: ${errorMessage(cleanup)}.`);
+        },
+      });
       try {
         itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, fresh.title, projectDraftBody(ref, current, proof), token));
       } catch (error) {
