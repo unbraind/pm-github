@@ -1178,26 +1178,38 @@ rebindProjectsFsTest("Projects permits a fresh push after a reservation failed b
   } finally { Object.assign(fs.promises, { link }); syncBuiltinESMExports(); }
 });
 
-for (const live of ["removed", "reassigned"] as const) {
+for (const live of ["stable", "removed", "reassigned"] as const) {
   test(`Projects set-status rechecks an untagged card before writing its tracker tag (${live})`, async t => {
     const { root, item, run } = await journalFixture(t, "Untagged issue");
     await own(root, item.id, "https://github.com/acme/widgets/issues/7");
     const nodes = [{ ...issueCard("linked"), fieldValueByName: { name: "Done", optionId: "done" } }];
     let first = true;
-    const provider = board(nodes);
+    const provider = board(nodes, (_req, res, raw) => {
+      const { query, variables } = JSON.parse(raw) as GraphqlCall;
+      assert.match(query, /updateProjectV2ItemFieldValue/);
+      assert.equal(variables.i, "linked");
+      assert.equal(variables.o, "todo");
+      jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "linked" } } } });
+    });
     await withMockGithub((req, res, body, base) => {
       provider(req, res, body, base);
       if (first && body.includes("items(first:")) {
         first = false;
         if (live === "reassigned") nodes[0]!.content = issueCard("linked", 8).content;
-        else nodes.length = 0;
+        if (live === "removed") nodes.length = 0;
       }
     }, async server => {
-      await assert.rejects(run(), /wrote nothing/);
-      assert.equal(server.requests.filter(request => request.body.includes("items(first:")).length, 2);
-      assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+      if (live === "stable") {
+        const { result } = await run();
+        const { pushReceipts } = result as { pushReceipts: Array<{ status: { outcome: string }; trackerTag: { outcome: string } }> };
+        assert.deepEqual(pushReceipts.map(row => [row.status.outcome, row.trackerTag.outcome]), [["updated", "written"]]);
+      } else await assert.rejects(run(), /wrote nothing/);
+      const inventory = server.requests.filter(request => request.body.includes("items(first:"));
+      assert.equal(inventory.length, 2);
+      const mutations = server.requests.filter(request => request.body.includes("mutation"));
+      assert.equal(mutations.length, live === "stable" ? 1 : 0);
     });
-    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, []);
+    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, live === "stable" ? [projectItemTag(REF, "linked")] : []);
   });
 }
 
