@@ -520,8 +520,12 @@ export function buildProjectPushPlan(
 ): PushPlan {
   const addMissing = opts.addMissing !== false;
   const options = statusField?.options ?? [];
-  const ownership = buildGithubOwnershipIndex((opts.corpus ?? pmItems).filter((item): item is PmItemLike => Boolean(item)), projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
-  if (!opts.quietOwnership) warnGithubOwnershipScope(ownership, pmItems.filter((item): item is PmItemLike => Boolean(item)));
+  const selected = pmItems.filter((item): item is PmItemLike => Boolean(item));
+  const corpus = (opts.corpus ?? selected).filter((item): item is PmItemLike => Boolean(item));
+  const ownership = buildGithubOwnershipIndex(corpus, projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
+  if (!opts.quietOwnership) warnGithubOwnershipScope(ownership, selected);
+  const linkedItems: PmItemLike[] = [];
+  const expectedCards = new Map<string, string>();
   const byProjectItem = indexProjectItemMap(projectItems);
   const byIssue = indexProjectItemsByIssue(projectItems);
   const draftsByKey = new Map<string, ProjectItem | null>();
@@ -561,7 +565,8 @@ export function buildProjectPushPlan(
     const targetOption = statusField ? resolveOptionForStatus(status, options, opts.statusMap, opts.statuses) : undefined;
     if (statusField && !targetOption) statusSkipped.push({ pmId: item.id, title, status });
     if (linked) {
-      assertProjectWriteBinding({ ref, cards: projectItems }, linked.id, item, (opts.corpus ?? pmItems).filter((peer): peer is PmItemLike => Boolean(peer)));
+      linkedItems.push(item);
+      expectedCards.set(item.id, linked.id);
       const needsStatus = targetOption && linked.statusOptionId !== targetOption.id;
       const entry: PushPlanEntry = {
         ...identity, action: needsStatus ? "set-status" : taggedId ? "noop" : "link-card",
@@ -600,6 +605,12 @@ export function buildProjectPushPlan(
     entries.push(entry);
   }
 
+  if (linkedItems.length) {
+    const { projectByPmId } = indexSelectedByIssue(linkedItems, corpus, projectItems, ref, { ownership, quietOwnership: true });
+    for (const [id, cardId] of expectedCards) {
+      if (projectByPmId.get(id)?.id !== cardId) throw projectLinkConflict("The tracker item's project card link changed after planning.");
+    }
+  }
   return { entries, statusSkipped };
 }
 
@@ -636,7 +647,7 @@ export interface PullPlanEntry {
  */
 function indexSelectedByIssue(
   selected: PmItemLike[], corpus: PmItemLike[], projectItems: ProjectItem[], ref: ProjectRef,
-  options: { writeTargets?: Set<string> } = {},
+  options: { writeTargets?: Set<string>; ownership?: GithubOwnershipIndex; quietOwnership?: boolean } = {},
 ): {
   ownership: GithubOwnershipIndex;
   pmByItemId: Map<string, PmItemLike>;
@@ -649,7 +660,7 @@ function indexSelectedByIssue(
   const wrapped = cards.filter(card => writeTargets.has(card.id) && projectIssueKey(card.content));
   const issues = indexProjectItemsByIssue(wrapped);
   if (issues.size !== wrapped.length) throw projectLinkConflict("Multiple project cards wrap the same GitHub issue.");
-  const ownership = buildGithubOwnershipIndex(corpus.filter((item): item is PmItemLike => Boolean(item)), projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
+  const ownership = options.ownership ?? buildGithubOwnershipIndex(corpus.filter((item): item is PmItemLike => Boolean(item)), projectItems.flatMap(item => item.content.repo ? [item.content.repo] : []));
   const selectedIds = new Set(selected.map(item => item.id));
   const peers = new Map<string, PmItemLike>(ownership.byId);
   for (const item of selected) if (item.id) peers.set(item.id, item);
@@ -668,7 +679,7 @@ function indexSelectedByIssue(
     for (const key of state.claims) addProjectClaim(byIssue, key, item);
     for (const id of links) addProjectClaim(byCard, id, item);
   }
-  warnGithubOwnershipScope(ownership, boardCandidates);
+  if (!options.quietOwnership) warnGithubOwnershipScope(ownership, boardCandidates);
   for (const item of issueCandidates) githubOwnedIdentityKeys(item, ownership);
   const pmByItemId = new Map<string, PmItemLike>();
   const projectByPmId = new Map<string, ProjectItem>();

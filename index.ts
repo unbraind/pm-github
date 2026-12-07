@@ -8432,9 +8432,7 @@ async function performProjectPush(
   let pendingStatusFailure: unknown;
   try {
     const original = getProjectPushStatus(entry);
-    const observedIntent = entry.action === "add-draft" || entry.action === "recover-draft" || entry.action === "noop"
-      || (entry.itemId && cards.some(card => card.id === entry.itemId && card.content.typename === "DraftIssue"))
-      ? await readProjectDraftJournal(journal) : undefined;
+    const observedIntent = await readProjectDraftJournal(journal);
     if (entry.action === "noop" && !observedIntent) return projectWriteResult("confirmed", {}, false);
     if (observedIntent && observedIntent.boardId !== meta.id) throw new CommandError("The Projects board changed while a draft attachment was pending.");
     if (observedIntent?.refused) await fs.promises.rm(journal, { force: true });

@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { decode as decodeToon } from "@toon-format/toon";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { withPackedFixture } from "./helpers/packed-fixture.ts";
-import { schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, resolvePmRoot, PmCliError, PmClient } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, schemaAddStatus, getHistoryPath, getItemPath, create as sdkCreate, update as sdkUpdate, init as sdkInit, get as sdkGet, readSettings, mutateItem, resolvePmRoot, PmCliError, PmClient } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPushEntry } from "../index.ts";
 import { buildProjectPushPlan, projectItemTag } from "../projects.ts";
@@ -916,4 +916,134 @@ test("incomplete live Projects pagination cannot authorize an attachment", async
       assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
     });
   }
+});
+
+/** Prepare a native Projects item and its isolated reservation path. */
+async function journalFixture(t: TestContext, title: string) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-project-recovery-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  await sdkInit("fixture", { defaults: true, withPackages: false, agentGuidance: "skip" }, { cwd: root, pmRoot: root, noExtensions: true });
+  const { item } = await sdkCreate({ type: "Task", title }, { pmRoot: root, noExtensions: true });
+  const key = createHash("sha256").update(JSON.stringify([REF.owner, REF.number, item.id])).digest("hex");
+  const journal = path.join(resolvePmRoot(root, root), "runtime", "github-project-push", `${key}.json`);
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  return { root, item, journal, run: () => sync(root, { apply: true, push: true, ids: item.id }) };
+}
+
+test("a confirmed Projects journal settles on a tagged no-op", async t => {
+  const { root, item, journal, run } = await journalFixture(t, "Previously tagged");
+  const tag = projectItemTag(REF, "settled");
+  await sdkUpdate(item.id, { addTags: [tag] }, { pmRoot: root });
+  fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId: "settled" }));
+  await withMockGithub(board([draft("settled", "Todo", "todo")]), async server => {
+    const { result } = await run();
+    assert.equal((result as { pushed: number }).pushed, 0);
+    assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+  });
+  assert.equal(fs.existsSync(journal), false);
+});
+
+for (const scenario of ["board changed", "missing card", "new issue owner", "invalid record"] as const) {
+  test(`Projects draft recovery refuses a ${scenario} before a provider write`, async t => {
+    const { root, item, journal, run } = await journalFixture(t, "Retained intent");
+    fs.writeFileSync(journal, JSON.stringify({ boardId: scenario === "invalid record" ? 9 : scenario === "board changed" ? "obsolete" : "board",
+      cardId: scenario === "missing card" ? "missing" : "confirmed" }));
+    if (scenario === "new issue owner") await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    await withMockGithub(board([draft("confirmed")]), async server => {
+      const probe = await captureStderr(() => assert.rejects(run(), /failed/));
+      const messages = {
+        "board changed": /board changed/,
+        "missing card": /confirmed draft card is missing/,
+        "new issue owner": /no longer belongs to an unowned tracker item/,
+        "invalid record": /journal is invalid/,
+      };
+      assert.match(probe.stderr.join("\n"), messages[scenario]);
+      assert.equal(server.requests.some(request => request.body.includes("mutation")), false);
+    });
+    assert.equal(fs.existsSync(journal), true);
+  });
+}
+
+test("a definitive GraphQL draft refusal survives a journal cleanup failure", async t => {
+  const { journal, run } = await journalFixture(t, "Correctable refusal");
+  const remove = fs.promises.rm;
+  let refused = false;
+  const mocked = t.mock.method(fs.promises, "rm", async (file: Parameters<typeof remove>[0], opts?: Parameters<typeof remove>[1]) => {
+    if (String(file) === journal && refused) throw new Error("Fixture cannot remove the refusal");
+    await remove(file, opts);
+  });
+  await withMockGithub(board([], (_req, res) => {
+    if (!refused) {
+      refused = true;
+      jsonResponse(res, 200, { errors: [{ type: "FORBIDDEN", message: "Draft refused" }] });
+    } else jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
+  }, false), async server => {
+    await assert.rejects(run(), /wrote nothing/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(journal, "utf8")), { boardId: "board", refused: true });
+    mocked.mock.restore();
+    const { result } = await run();
+    assert.equal((result as { pushed: number }).pushed, 1);
+    assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 2);
+  });
+  assert.equal(fs.existsSync(journal), false);
+});
+
+test("Projects attachment still reports confirmed tag and card if journal settlement fails", async t => {
+  const { root, item, journal, run } = await journalFixture(t, "Cleanup failure");
+  const remove = fs.promises.rm;
+  const mocked = t.mock.method(fs.promises, "rm", async (file: Parameters<typeof remove>[0], opts?: Parameters<typeof remove>[1]) => {
+    if (String(file) === journal) throw new Error("Fixture cannot remove the confirmation");
+    await remove(file, opts);
+  });
+  await withMockGithub(board([], (_req, res) => {
+    jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
+  }, false), async () => {
+    const { result } = await run();
+    const receipt = result as { pushed: number; pushPartial: number; pushReceipts: [{ cleanupError: string }] };
+    assert.deepEqual([receipt.pushed, receipt.pushPartial], [1, 1]);
+    assert.match(receipt.pushReceipts[0].cleanupError, /cleanup deferred.*cannot remove/);
+  });
+  mocked.mock.restore();
+  assert.ok((await sdkGet(item.id, {}, { pmRoot: root })).item.tags?.includes(projectItemTag(REF, "created")));
+  assert.deepEqual(JSON.parse(fs.readFileSync(journal, "utf8")), { boardId: "board", cardId: "created" });
+});
+
+test("Projects push retains every confirmed step when the workspace lease fails to release", async t => {
+  const { root, item } = await journalFixture(t, "Completed draft");
+  const pmRoot = resolvePmRoot(root, root);
+  const settings = await readSettings(pmRoot);
+  const local = (await sdkGet(item.id, {}, { pmRoot })).item;
+  const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const };
+  const entry = buildProjectPushPlan([local], REF, [], undefined).entries[0]!;
+  await withMockGithub(board([], (_req, res) => {
+    jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
+  }, false), () => runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionServices({ overrides: [{ layer: "project", name: "fixture-lease-release", service: "lock_acquire",
+      run: async ({ payload }) => {
+        const { id, owner } = payload as { id?: string; owner?: string };
+        if (id !== "github-ownership" || owner === "fixture") return { handled: false };
+        const lease = await acquireLockLease(pmRoot, id, settings.locks.ttl_seconds, "fixture", false, false, settings.locks.wait_ms);
+        return { handled: true, result: { ...lease, release: async () => {
+          await lease.release();
+          throw new Error("Fixture workspace lease failed to release");
+        } } };
+      },
+    }] });
+    const result = await applyPushEntry(entry, meta, REF, new Map([[item.id, local]]), pmRoot, "fixture", []);
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.steps.attachment, { outcome: "attached" });
+    assert.deepEqual(result.steps.trackerTag, { outcome: "written" });
+    assert.match(result.steps.cleanupError!, /workspace lease release failed/);
+  }));
+});
+
+test("Projects push refuses an unreadable reservation directory before attachment", async t => {
+  const { journal, run } = await journalFixture(t, "Unreadable reservations");
+  const dir = path.dirname(journal);
+  fs.rmSync(dir, { recursive: true });
+  fs.writeFileSync(dir, "Not a directory");
+  await withMockGithub(board([]), async server => {
+    await assert.rejects(run(), /Could not read Projects draft recovery directory/);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+  });
 });

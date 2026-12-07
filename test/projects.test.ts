@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { captureStderr } from "./helpers/mock-github-server.ts";
+import { withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
 
 import {
   DEFAULT_STATUS_CANDIDATES,
@@ -569,4 +570,17 @@ test("buildProjectImportPlan: status-map override drives mappedStatus on re-impo
   const e = buildProjectImportPlan(projectItems, REF, existing, override)[0];
   assert.equal(e.action, "update");
   assert.equal(e.mappedStatus, "in_progress");
+});
+
+test("linked Projects pushes reuse one ownership snapshot for the full selected board", () => {
+  const local = Array.from({ length: 40 }, (_, i) => ({
+    id: `pm-${i}`, status: "open", tags: [projectItemTag(REF, `card-${i}`)],
+  }));
+  const board: ProjectItem[] = local.map((_, i) => ({
+    id: `card-${i}`, content: { typename: "DraftIssue", title: `Card ${i}` },
+  }));
+  const work: GithubOwnershipWork = {};
+  const plan = withGithubOwnershipWork(work, () => buildProjectPushPlan(local, REF, board, STATUS_FIELD));
+  assert.equal(plan.entries.filter(row => row.action === "set-status").length, 40);
+  assert.equal(work.claimParses, local.length, "board claim validation should not reparse the tracker for each selected row");
 });
