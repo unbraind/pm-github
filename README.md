@@ -884,6 +884,10 @@ the first apply linked. A tracker tag pointing to a missing card or a card with
 another tracker claimant blocks writes for that item. An existing issue card can
 have its tracker tag repaired without changing Status.
 
+When applying both directions, a push binding block or a failed push recheck
+also stops the pull for that same tracker item, regardless of preference.
+Other uniquely bound items still sync.
+
 Draft creation records a local reservation before the first request. A confirmed
 card ID stays in that journal until the native tag is verified. If delivery was
 uncertain, a fresh complete inventory can recover the card when its unique body

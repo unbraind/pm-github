@@ -15,7 +15,8 @@
 
 ### Dependencies
 
-- Bump the dependencies group with 2 updates
+- Bump the dependencies group with 2 updates ([#373](https://github.com/unbraind/pm-github/pull/373))
+- Bump the codeql-action group across 1 directory with 2 updates ([#292](https://github.com/unbraind/pm-github/pull/292))
 
 ## 2026.12.6 - 2026-12-06
 

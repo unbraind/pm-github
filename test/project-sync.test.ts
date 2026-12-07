@@ -387,6 +387,65 @@ for (const prefer of ["pm", "github"]) {
   });
 }
 
+test("project sync does not pull Status for a push blocked by a missing second card", async t => {
+  const root = tracker(t);
+  const blocked = create(root, "Disputed", [projectItemTag(REF, "live"), projectItemTag(REF, "missing")]);
+  const eligible = create(root, "Unambiguous", [projectItemTag(REF, "eligible")], "in_progress");
+  const pmRoot = resolvePmRoot(root, root);
+  const files = [getItemPath(pmRoot, "Task", blocked), getHistoryPath(pmRoot, blocked)];
+  const before = files.map(file => fs.readFileSync(file, "utf8"));
+  const options = { push: true, pull: true, prefer: "pm", "status-map": "in_progress=Unlisted" };
+  await withMockGithub(board([draft("live"), draft("eligible")]), async server => {
+    const preview = (await sync(root, options)).result as { push: { blocked: Array<{ pmId: string }> }; pull: { actionable: number } };
+    const { result } = await sync(root, { ...options, apply: true });
+    const after = items(root);
+    assert.equal(after.find(item => item.id === blocked)?.status, "open");
+    assert.equal(after.find(item => item.id === eligible)?.status, "closed");
+    assert.deepEqual(files.map(file => fs.readFileSync(file, "utf8")), before);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+    const receipt = result as {
+      pushed: number; pushFailed: number; pulled: number; pullFailed: number;
+      writeFailures: Array<{ direction: string; pmId: string; outcome: string; message: string }>;
+      pushReceipts: Array<{ pmId: string; attachment: { outcome: string } }>;
+    };
+    assert.deepEqual([receipt.pushed, receipt.pushFailed, receipt.pulled, receipt.pullFailed], [0, 1, 1, 0]);
+    assert.deepEqual(receipt.writeFailures.map(({ direction, pmId, outcome }) => [direction, pmId, outcome]), [["push", blocked, "not_attempted"]]);
+    assert.match(receipt.writeFailures[0]!.message, /Multiple project cards claim the same tracker item/);
+    assert.equal(receipt.pushReceipts[0]!.attachment.outcome, "blocked");
+    assert.deepEqual(preview.push.blocked.map(entry => entry.pmId), [blocked]);
+    assert.equal(preview.pull.actionable, 1);
+  });
+});
+
+test("project sync does not pull Status after the push recheck refuses a tag repair", async t => {
+  const root = tracker(t);
+  const id = create(root, "Issue owner");
+  await own(root, id, "https://github.com/acme/widgets/issues/7");
+  const linked = { ...draft("issue"), content: {
+    __typename: "Issue", number: 7, title: "Issue", repository: { nameWithOwner: "acme/widgets" },
+  } };
+  const complete = board([linked]);
+  let reads = 0;
+  await withMockGithub((req, res, raw, base) => {
+    if (raw.includes("items(first:") && ++reads === 2) {
+      jsonResponse(res, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } },
+        errors: [{ message: "Inventory incomplete" }] });
+    } else complete(req, res, raw, base);
+  }, async server => {
+    let failed: unknown;
+    try { await sync(root, { push: true, pull: true, apply: true, prefer: "pm", "status-map": "open=Unlisted" }); }
+    catch (error) { failed = error; }
+    const local = items(root)[0]!;
+    assert.equal(local.status, "open");
+    assert.deepEqual(local.tags ?? [], []);
+    assert.ok(failed instanceof PmCliError);
+    const failures = failed.context.details?.writeFailures as Array<{ direction: string; pmId: string; outcome: string; message: string }>;
+    assert.deepEqual(failures.map(({ direction, pmId, outcome }) => [direction, pmId, outcome]), [["push", id, "not_attempted"]]);
+    assert.match(failures[0]!.message, /Could not verify the complete Projects board inventory/);
+    assert.equal(server.requests.some(request => /mutation|nodes\(ids:/.test(request.body)), false);
+  });
+});
+
 test("project pull preserves canceled lifecycle metadata and reports a failed terminal close", async t => {
   const root = tracker(t);
   create(root, "Cancel", [projectItemTag(REF, "cancel")]);

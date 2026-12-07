@@ -8964,8 +8964,11 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pushPlan = doPush
     ? buildProjectPushPlan(scoped.selected, ref, projectItems, meta.statusField, { addMissing, statusMap, statuses: workspace.statuses, corpus: allPm })
     : undefined;
+  const pushBlocked = (pushPlan?.entries ?? []).filter(e => e.action === "blocked" || e.action === "verify-draft");
+  const blockedPmIds = new Set(pushBlocked.filter(e => e.action === "blocked").map(e => e.pmId));
+  // Exclude blocked rows as pull targets, not as ownership claimants.
   const pullPlan = doPull
-    ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
+    ? buildProjectPullPlan(scoped.selected.filter(item => !blockedPmIds.has(item.id!)), ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
   // Conflict resolution when applying BOTH directions: a linked item can appear
@@ -8976,7 +8979,6 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pullItemIds = new Set((pullPlan?.entries ?? []).map((e) => e.itemId));
 
   const pushActionable = (pushPlan?.entries ?? []).filter(e => e.action !== "noop" && e.action !== "blocked" && e.action !== "verify-draft");
-  const pushBlocked = (pushPlan?.entries ?? []).filter(e => e.action === "blocked" || e.action === "verify-draft");
   const pullActionable = pullPlan?.entries ?? [];
 
   if (!apply) {
@@ -9040,7 +9042,13 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     for (const entry of pushPlan.entries) {
       if (entry.action === "noop" && !journalNames.has(path.basename(projectDraftJournal(workspace.pmRoot, ref, entry.pmId)))) continue;
       if (prefer === "github" && entry.action === "set-status" && pullItemIds.has(entry.itemId!)) continue;
-      const r = await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses, { addMissing, statusMap });
+      const r: ProjectPushResult = applyPull && blockedPmIds.has(entry.pmId)
+        ? {
+          ...projectWriteResult("not_attempted", { error: entry.reason, itemId: entry.itemId }),
+          steps: { ...projectPushSteps(), attachment: { outcome: "blocked", error: entry.reason } },
+        }
+        : await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses, { addMissing, statusMap });
+      if (r.error) blockedPmIds.add(entry.pmId);
       if (entry.action !== "noop" || r.changed || r.error) pushReceipts.push(projectPushReceipt(entry.pmId, r));
       if (r.changed) pushed++;
       if (r.changed && r.error) pushPartial++;
@@ -9051,7 +9059,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   let pulled = 0;
   let pullFailed = 0;
   if (applyPull && pullPlan) {
-    const entries = pullActionable.filter(e => !(prefer === "pm" && pushItemIds.has(e.itemId)));
+    const entries = pullActionable.filter(e => !blockedPmIds.has(e.pmId) && !(prefer === "pm" && pushItemIds.has(e.itemId)));
     for (const e of entries) {
       const r = await applyPullEntry(e, ctx.pm_root, {
         statuses: workspace.statuses, history,
