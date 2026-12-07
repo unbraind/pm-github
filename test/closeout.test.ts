@@ -614,7 +614,7 @@ test("since stops paging once a row was last updated before the cutoff", async (
   });
 }));
 
-test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply", async () => tracker(async (root, ids) => {
+test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply", async t => tracker(async (root, ids) => {
   for (const id of ids) await update(id, { tags: `delivery-pr:https://github.com/${repo}/pull/43` }, { pmRoot: root, noExtensions: true });
   const packageRoot = join(import.meta.dirname, "..");
   const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--foreground-scripts=false", "--json", "--pack-destination", root], packageRoot,
@@ -666,6 +666,40 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
     assert.equal((JSON.parse(repeat.stdout) as { closed: number }).closed, 0);
     assert.equal(snapshot(root), after);
   }));
+
+  for (const format of ["json", "toon"]) await t.test(`--since retry adds new attribution in ${format}`, async () => {
+    const sdk = { pmRoot: root, noExtensions: true };
+    const { item } = await create({ title: "Retry delivery", type: "Task", status: "in_progress",
+      tags: `delivery-pr:https://github.com/${repo}/pull/42` }, sdk);
+    let listings = 0;
+    await withEnv({ PM_GITHUB_REPO: repo, GITHUB_TOKEN: "fixture" }, () => withMockGithub(fixture(link(item.id), (request, response) => {
+      if (request.url?.includes("/pulls?")) {
+        const numbers = ++listings === 1 ? [42] : [42, 43];
+        jsonResponse(response, 200, numbers.map(number => ({ number, merged_at: mergedAt, updated_at: mergedAt })));
+      } else if (request.url?.endsWith("/pulls/42") && listings === 1) {
+        const edit = spawnSync(cli, ["--pm-path", root, "update", item.id,
+          "--tags", `delivery-pr:https://github.com/${repo}/pull/43`], { cwd: root, encoding: "utf8" });
+        assert.equal(edit.status, 0, edit.stderr);
+      } else if (request.url?.includes("/pulls/42/commits?") && listings === 2) {
+        jsonResponse(response, 403, {});
+      }
+    }), async server => {
+      const output = await boundedCli(cli, ["--pm-path", root, "--output-format", format, "github", "closeout",
+        "--since", "2099-01-01", "--apply"], root, process.env);
+      assert.equal(output.code, 0, output.stderr + output.stdout);
+      const report = (format === "json" ? JSON.parse(output.stdout) : decode(output.stdout)) as Awaited<ReturnType<typeof runCloseout>>;
+      assert.equal(listings, 2);
+      assert.equal(server.requests.filter(request => request.url.includes("/pulls/42/commits?")).length, 2);
+      assert.equal(report.closed, 1);
+      assert.equal(report.failed, 0);
+      assert.ok(report.plan.some(row => row.item === item.id && row.pr === 43 && row.action === "close"));
+      assert.ok(report.checks.some(gate => gate.pr === 43 && gate.ok));
+      assert.deepEqual(report.attribution, [
+        { pr: 42, pull_request: "read", commits: "read" },
+        { pr: 43, pull_request: "read", commits: "read" },
+      ]);
+    }));
+  });
 }));
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8")) as { pm_min_version: string };
