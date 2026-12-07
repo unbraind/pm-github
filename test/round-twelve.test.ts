@@ -166,7 +166,7 @@ for (const duplicate of [true, false]) test(`Round12 scoped project pull checks 
   await withMockGithub((_request, response, body) => {
     const { query, variables } = JSON.parse(body);
     jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
-      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const action = () => harness.then(h => h.runCommand({ command: "github project sync", args: ["o/1"], options: { pull: true, apply: true, ids: first.id }, pmRoot: root, global: { json: true } }));
     if (duplicate) await assert.rejects(action, { code: "github_import_owner_conflict" });
@@ -259,7 +259,7 @@ for (const operation of ["create", "update"] as const) test(`Projects import rej
     await withMockGithub((_req, response, body) => {
       const { query, variables } = JSON.parse(body);
       jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
-        : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
+        : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     }, async () => {
       const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
         command: "github project import", args: ["o/1"], pmRoot: root,
@@ -299,7 +299,7 @@ for (const shape of [
     const liveProject = query.includes("nodes(ids:") && renameOnClose && ++statusReads === 2
       ? { ...project, statusField: { ...project.statusField, options: [{ ...done, name: "Shipped" }] } } : project;
     jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, liveProject, nodes)
-      : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes } } } });
+      : { data: query.includes("projectV2(number:") ? { organization: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const run = async (options: Record<string, boolean> = {}) => (await ext.runCommand({ command: "github project import", args: ["o/1"], pmRoot: root, options })).result;
     assert.deepEqual(await run({ "dry-run": true }), { dryRun: true, project: "o/1", wouldImport: 0, wouldUpdate: 1, planned: 1 });

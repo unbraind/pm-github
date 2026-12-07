@@ -122,6 +122,7 @@ import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus
   type ProjectRef,
   type ProjectStatusField,
   type ProjectStatusOption,
+  type PushPlanOptions,
   buildProjectImportPlan,
   buildProjectPullPlan,
   buildProjectPushPlan,
@@ -131,6 +132,7 @@ import { assertProjectWriteBinding, getProjectWriteBinding, getProjectPushStatus
   parseAssignmentMap,
   projectItemTag,
   projectDraftBody,
+  projectDraftProof,
 } from "./projects.ts";
 
 
@@ -7614,6 +7616,16 @@ export async function githubGraphQLResponse<T>(
   variables: Record<string, unknown>,
   maxRetries?: number,
 ): Promise<GraphQLResponse<T>> {
+  const { parsed, status } = await readProjectGraphQL<T>(token, query, variables, maxRetries);
+  if (parsed.data === undefined || parsed.data === null) {
+    const messages = (parsed.errors ?? []).map(e => e.message).join("; ");
+    throw new CommandError(`GitHub GraphQL error${messages ? `: ${messages}` : ` (HTTP ${status})`}.`);
+  }
+  return parsed;
+}
+
+/** Preserve the raw response envelope so mutation refusals are not conflated with execution errors. */
+async function readProjectGraphQL<T>(token: string | undefined, query: string, variables: Record<string, unknown>, maxRetries?: number) {
   if (!token) {
     throw new CommandError(
       "GitHub GraphQL requires a token (set GITHUB_TOKEN/GH_TOKEN or run `gh auth login`).",
@@ -7628,13 +7640,7 @@ export async function githubGraphQLResponse<T>(
   } catch {
     throw new CommandError(`GitHub GraphQL returned an unparseable response (HTTP ${res.status}).`);
   }
-  if (parsed.data === undefined || parsed.data === null) {
-    const messages = (parsed.errors ?? []).map((e) => e.message).join("; ");
-    throw new CommandError(
-      `GitHub GraphQL error${messages ? `: ${messages}` : ` (HTTP ${res.status})`}.`,
-    );
-  }
-  return parsed;
+  return { parsed, status: res.status };
 }
 
 const PROJECT_ITEM_STATUS_GQL = `
@@ -7742,7 +7748,7 @@ function normalizeBoardStatus({ fieldValueByName, updatedAt }: GraphqlProjectIte
  * @param token - GitHub token.
  * @returns Every item on the board, in page order.
  */
-async function fetchProjectItems(projectId: string, token: string | undefined): Promise<ProjectItem[]> {
+async function fetchProjectItems(projectId: string, token: string | undefined, complete = false): Promise<ProjectItem[]> {
   const query = `
     query($id:ID!,$cursor:String){
       node(id:$id){ ... on ProjectV2 {
@@ -7762,20 +7768,37 @@ async function fetchProjectItems(projectId: string, token: string | undefined): 
     }`;
   const items: ProjectItem[] = [];
   let cursor: string | undefined;
+  const cursors = new Set<string>();
+  const ids = new Set<string>();
   for (;;) {
-    const data = await githubGraphQL<GraphqlFetchProjectItemsData>(token, query, { id: projectId, cursor: cursor ?? null });
-    const conn = data.node?.items;
+    const { data, errors } = await githubGraphQLResponse<GraphqlFetchProjectItemsData>(token, query, { id: projectId, cursor: cursor ?? null });
+    const conn = data?.node?.items;
+    if (complete && (errors?.length || !Array.isArray(conn?.nodes) || typeof conn.pageInfo?.hasNextPage !== "boolean")) {
+      throw new CommandError("Could not verify the complete Projects board inventory.");
+    }
     if (!conn) break;
     for (const n of conn.nodes ?? []) {
-      if (n) items.push(normalizeProjectItemNode(n));
+      if (complete && (!isProjectNodeId(n?.id) || ids.has(n!.id))) throw new CommandError("Projects board inventory contains a missing or duplicate card ID.");
+      if (n) {
+        if (n.id) ids.add(n.id);
+        items.push(normalizeProjectItemNode(n));
+      }
     }
-    if (conn.pageInfo?.hasNextPage && conn.pageInfo.endCursor) {
-      cursor = conn.pageInfo.endCursor;
-    } else {
+    if (!conn.pageInfo?.hasNextPage) break;
+    const next = conn.pageInfo.endCursor;
+    if (!next || cursors.has(next)) {
+      if (complete) throw new CommandError("Projects board inventory pagination did not complete.");
       break;
     }
+    cursors.add(next);
+    cursor = next;
   }
   return items;
+}
+
+/** Reject empty IDs and IDs that would change on a UTF-8 round trip. */
+function isProjectNodeId(id: unknown): id is string {
+  return typeof id === "string" && id.trim().length > 0 && Buffer.from(id, "utf8").toString("utf8") === id;
 }
 
 /**
@@ -7795,10 +7818,8 @@ async function gqlAddDraft(
 ): Promise<string> {
   const q = `mutation($p:ID!,$t:String!,$b:String){ addProjectV2DraftIssue(input:{projectId:$p,title:$t,body:$b}){ projectItem{ id } } }`;
   // An ambiguous creation may have committed. Recover by marker on the next run.
-  const { data } = await githubGraphQLResponse<GraphqlAddDraftData>(token, q, { p: projectId, t: title, b: body }, 0);
-  const id = data?.addProjectV2DraftIssue?.projectItem?.id;
-  if (!id) throw new CommandError("addProjectV2DraftIssue returned no item id.");
-  return id;
+  return readProjectMutation<GraphqlAddDraftData>(token, q, { p: projectId, t: title, b: body },
+    data => data.addProjectV2DraftIssue?.projectItem?.id, "addProjectV2DraftIssue returned no item id.");
 }
 
 /**
@@ -7811,10 +7832,8 @@ async function gqlAddDraft(
  */
 async function gqlAddIssue(projectId: string, contentId: string, token: string | undefined): Promise<string> {
   const q = `mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{projectId:$p,contentId:$c}){ item{ id } } }`;
-  const { data } = await githubGraphQLResponse<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId }, 0);
-  const id = data!.addProjectV2ItemById?.item?.id;
-  if (!id) throw new CommandError("addProjectV2ItemById returned no item id.");
-  return id;
+  return readProjectMutation<GraphqlAddIssueData>(token, q, { p: projectId, c: contentId },
+    data => data.addProjectV2ItemById?.item?.id, "addProjectV2ItemById returned no item id.");
 }
 
 type ProjectRefusalCode = "conflict_newer_native_edit" | "project_status_option_changed";
@@ -7902,12 +7921,9 @@ async function guardedProjectFieldWrite(meta: ProjectMeta, read: ReadProjectStat
   await checkProjectBoardStatus(meta, read, itemId, planned, target);
   await verifySource();
   const q = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){ projectV2Item{ id } } }`;
-  await confirmProjectMutation("Status write", async () => {
-    const { data, errors } = await githubGraphQLResponse<GraphqlSetStatusData>(token, q, { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id }, 0);
-    if (errors?.length || data?.updateProjectV2ItemFieldValue?.projectV2Item?.id !== itemId) {
-      throw new CommandError("GitHub did not confirm the Projects Status write.");
-    }
-  });
+  await confirmProjectMutation("Status write", () => readProjectMutation<GraphqlSetStatusData>(token, q,
+    { p: meta.id, i: itemId, f: meta.statusField!.id, o: target.id },
+    data => data.updateProjectV2ItemFieldValue?.projectV2Item?.id, "GitHub did not confirm the Projects Status write.", itemId));
 }
 
 interface ProjectRefusalReceipt {
@@ -7941,13 +7957,36 @@ type ProjectSyncWriteFailure = {
 };
 
 class ProjectWriteUnconfirmed extends Error {}
+class ProjectMutationRefused extends Error {}
+
+const projectMutationRefusals = new Set([
+  "FORBIDDEN", "UNAUTHORIZED", "NOT_FOUND", "UNPROCESSABLE", "GRAPHQL_VALIDATION_FAILED", "RATE_LIMIT", "RATE_LIMITED",
+]);
+
+/** Require a lossless acknowledgement or classify request-level refusal separately from execution. */
+async function readProjectMutation<T>(
+  token: string | undefined, query: string, variables: Record<string, unknown>,
+  acknowledgedId: (data: T) => unknown, missingId: string, expectedId?: string,
+): Promise<string> {
+  const { parsed } = await readProjectGraphQL<T>(token, query, variables, 0);
+  const id = parsed.data ? acknowledgedId(parsed.data) : undefined;
+  const errors = parsed.errors ?? [];
+  if (isProjectNodeId(id) && (expectedId === undefined || (id === expectedId && errors.length === 0))) return id;
+  const message = errors.map(error => error.message).filter(detail => detail.trim()).join("; ");
+  if ((parsed.data === undefined || parsed.data === null) && errors.length && errors.every(error => error.path === undefined && projectMutationRefusals.has(error.type ?? ""))) {
+    throw new ProjectMutationRefused(message || missingId);
+  }
+  throw new CommandError(message || missingId);
+}
 
 /** A sent mutation without a usable receipt may have reached GitHub. */
 async function confirmProjectMutation<T>(operation: string, send: () => Promise<T>): Promise<T> {
   try { return await send(); }
   catch (error) {
-    // Rate limiting rejects the request. An ambiguous transport or mutation receipt is different.
-    if (isGithubHttpRefusal(error) && error.code === "github_api_http_429") throw error;
+    if (error instanceof ProjectMutationRefused || isGithubHttpRefusal(error) && [
+      "github_api_http_400", "github_api_http_401", "github_api_http_403",
+      "github_api_http_404", "github_api_http_422", "github_api_http_429",
+    ].includes(String(error.code))) throw error;
     throw new ProjectWriteUnconfirmed(`Projects ${operation} is unconfirmed: ${errorMessage(error)} Verify the board and build a fresh plan.`);
   }
 }
@@ -7968,13 +8007,15 @@ function projectWriteFailure(error: unknown, itemId: string, pmId?: string, prio
 }
 
 /** Preserve every failed row when a batch exits nonzero, including on older hosts. */
-function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = []): PmCliError {
+function projectApplyFailure(message: string, refusals: ProjectRefusalReceipt[], failures: ProjectSyncWriteFailure[] = [],
+  pushReceipts: ProjectPushReceipt[] = [],
+): PmCliError {
   const describe = ({ outcome, itemId, pmId, message, priorWrite }: ProjectRefusalReceipt | ProjectSyncWriteFailure) =>
     `${outcome} (${[itemId, pmId, priorWrite].filter(Boolean).join(", ")}): ${message}`;
   const context = {
     code: "project_apply_failed",
     verification_errors: [...refusals.map(describe), ...failures.filter(row => !row.refusalCode).map(describe)],
-    ...(failures.length ? { details: { writeFailures: failures } } : {}),
+    ...(failures.length ? { details: { writeFailures: failures, ...(pushReceipts.length ? { pushReceipts } : {}) } } : {}),
   };
   return new PmCliError(message, EXIT_CODE.GENERIC_FAILURE, context);
 }
@@ -8497,96 +8538,290 @@ async function runProjectImport(ctx: CommandHandlerContext) {
 // --- project sync (bidirectional) ------------------------------------------
 
 type ProjectPushEntry = ReturnType<typeof buildProjectPushPlan>["entries"][number];
-/** Apply one row, completing its guarded provenance write before starting another row. @internal */
-export async function applyPushEntry(
-  entry: ProjectPushEntry, meta: ProjectMeta, ref: ProjectRef, pmById: Map<string, PmItem>,
-  pmRoot: string, token: string | undefined, projectItems: ProjectItem[], statuses?: GithubStatusRegistry,
-): Promise<ProjectWriteResult> {
-  const draft = entry.action === "add-draft" || entry.action === "recover-draft";
-  const assertAttachment = (id: string, item: PmItem, peers: readonly PmItem[]) => {
-    const content: ProjectItemContent = draft ? { typename: "DraftIssue", title: entry.title }
-      : { typename: "Issue", title: entry.title, repo: entry.issueRepo, number: entry.issueNumber };
-    assertProjectWriteBinding({ ref, cards: [{ id, content }] }, id, item, peers);
-  };
-  const validate = async (expected?: NativeProjectStatus, attachingId?: string) => {
-    const content = projectItems.find(item => item.id === entry.itemId)?.content;
-    const repo = entry.issueRepo ?? content?.repo;
-    const number = entry.issueNumber ?? content?.number;
-    const ownership = await readGithubOwnershipSnapshot(pmRoot, repo ? [repo] : []);
-    const current = ownership.items.find(item => item.id === entry.pmId);
-    if (expected) assertProjectStatusUnchanged("Tracker item", expected, current ? nativeProjectStatus(current, statuses) : undefined);
-    if (!current) throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing tracker item"]);
-    const keys = githubOwnedIdentityKeys(current, ownership);
-    if (entry.action === "add-issue") {
-      assertGithubImportOwner(current, { id: current.id!, repo: entry.issueRepo!, number: entry.issueNumber! }, ownership);
-    } else if (draft ? keys.length !== 0 : keys.length === 0 && !current.tags?.includes(projectItemTag(ref, entry.itemId!))) {
-      throw new GithubImportOwnershipError(entry.pmId, "project association", ["missing current board tag or draft authorization"]);
-    } else if (repo && number && keys.length) assertGithubOwnershipConsistency(current, { id: current.id!, repo, number }, ownership);
-    if (attachingId) {
-      // A recovered or reused card may have acquired a tracker owner before the tag exists.
-      const tags = [...new Set(current.tags).add(projectItemTag(ref, attachingId))];
-      assertAttachment(attachingId, { ...current, tags }, ownership.items);
+type ProjectStep = { outcome: string; error?: string };
+type ProjectPushReceipt = {
+  pmId: string;
+  cardId?: string;
+  outcome: "applied" | "partial" | "unchanged" | "failed";
+  attachment: ProjectStep;
+  status: ProjectStep;
+  trackerTag: ProjectStep;
+  cleanupError?: string;
+};
+type ProjectPushSteps = Omit<ProjectPushReceipt, "pmId" | "outcome">;
+type ProjectPushResult = ProjectWriteResult & { steps: ProjectPushSteps };
+
+function projectPushSteps(): ProjectPushSteps {
+  return { attachment: { outcome: "not_attempted" }, status: { outcome: "not_attempted" }, trackerTag: { outcome: "not_attempted" } };
+}
+
+/** Keep the reservation lookup stable across casing, retries and different planned actions. */
+function projectDraftJournal(pmRoot: string, ref: ProjectRef, id: string): string {
+  const key = crypto.createHash("sha256").update(JSON.stringify([ref.owner.toLowerCase(), ref.number, id])).digest("hex");
+  return path.join(pmRoot, "runtime", "github-project-push", `${key}.json`);
+}
+
+/** Treat a malformed acknowledgement as unconfirmed, never as permission to create. */
+async function readProjectDraftJournal(file: string): Promise<{ boardId: string; cardId?: string; proof?: string; refused?: true } | undefined> {
+  const raw = await fs.promises.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (raw === undefined) return undefined;
+  const record = JSON.parse(raw) as { boardId?: unknown; cardId?: unknown; proof?: unknown; refused?: unknown } | null;
+  if (!isProjectNodeId(record?.boardId)) throw new CommandError("The Projects draft journal is invalid. Verify it before retrying.");
+  return { boardId: record.boardId, cardId: isProjectNodeId(record.cardId) ? record.cardId : undefined,
+    proof: typeof record.proof === "string" && /^[a-f0-9]{64}$/.test(record.proof) ? record.proof : undefined,
+    ...(record.refused === true ? { refused: true as const } : {}) };
+}
+
+/** Recheck the intended card against the whole board ownership namespace, including missing-card tags. */
+function assertProjectPushBinding(ref: ProjectRef, id: string, cards: ProjectItem[], item: PmItem, peers: readonly PmItem[]): PmItem {
+  const tags = new Set(item.tags);
+  for (const tag of tags) {
+    const link = parseProjectItemTag(tag);
+    if (link?.owner === ref.owner.toLowerCase() && link.number === ref.number && link.itemId !== id) {
+      throw new CommandError("The tracker item's board tag points to another card. Verify the binding before pushing.");
     }
-  };
+  }
+  tags.add(projectItemTag(ref, id));
+  const bound = { ...item, tags: [...tags] };
+  assertProjectWriteBinding({ ref, cards }, id, bound, peers);
+  return bound;
+}
+
+/** Settle only while the confirmed native tag remains uniquely owned. */
+async function settleConfirmedProjectDraft(pmRoot: string, ref: ProjectRef, pmId: string, card: ProjectItem, file: string): Promise<void> {
+  const settings = await sdkReadSettings(pmRoot);
+  const lease = await acquireLockLease(pmRoot, pmId, settings.locks.ttl_seconds, "pm-github:project-draft",
+    false, settings.governance.force_required_for_stale_lock, settings.locks.wait_ms);
+  try {
+    await lease.fence(async () => {
+      const corpus = await readGithubItems(pmRoot);
+      const item = corpus.find(row => row.id === pmId);
+      if (!item?.tags?.includes(projectItemTag(ref, card.id))) throw new CommandError("The confirmed Projects draft is missing its tracker tag.");
+      const ownership = buildGithubOwnershipIndex(corpus);
+      if (githubOwnedIdentityKeys(item, ownership).length) throw new CommandError("The confirmed Projects draft now has a different tracker owner.");
+      assertProjectPushBinding(ref, card.id, [card], item, corpus);
+      await fs.promises.rm(file, { force: true });
+    });
+  } finally { await lease.release(); }
+}
+
+/** Revalidate Projects attachment and retain each acknowledged step independently. */
+async function performProjectPush(
+  entry: ProjectPushEntry, meta: ProjectMeta, ref: ProjectRef, pmRoot: string, token: string | undefined,
+  cards: ProjectItem[], opts: PushPlanOptions, steps: ProjectPushSteps,
+): Promise<ProjectWriteResult> {
   let itemId = entry.itemId;
   let priorWrite: ProjectRefusalReceipt["priorWrite"];
-  let confirmed = false;
+  let changed = false;
+  let stage: "attachment" | "status" | "trackerTag" = "attachment";
+  let boardCard: ProjectItem | undefined;
+  let statusGuardFailed = false;
+  const journal = projectDraftJournal(pmRoot, ref, entry.pmId);
+  let settle = false;
+  let failure: ProjectWriteResult | undefined;
+  let pendingStatusFailure: unknown;
   try {
-    await validate();
-    if (entry.action === "add-draft") {
-      const body = projectDraftBody(ref, pmById.get(entry.pmId)!);
-      itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, entry.title, body, token));
+    const original = getProjectPushStatus(entry);
+    const observedIntent = await readProjectDraftJournal(journal);
+    if (entry.action === "noop" && !observedIntent) return projectWriteResult("confirmed", {}, false);
+    if (observedIntent && observedIntent.boardId !== meta.id) throw new CommandError("The Projects board changed while a draft attachment was pending.");
+    if (observedIntent?.refused) await fs.promises.rm(journal, { force: true });
+    const intent = observedIntent?.refused ? undefined : observedIntent;
+    const attachmentPlan = ["add-draft", "add-issue", "verify-draft", "link-card", "blocked"].includes(entry.action) || intent !== undefined;
+    const projectTag = (id: string, item: PmItem) => item.tags?.includes(projectItemTag(ref, id)) === true;
+    const replan = async (recheckBoard: boolean) => {
+      if (recheckBoard) cards = await fetchProjectItems(meta.id, token, true);
+      const corpus = await readGithubItems(pmRoot);
+      const current = corpus.find(item => item.id === entry.pmId);
+      if (!current) throw new CommandError("Projects push is missing tracker item.");
+      let selected = current;
+      if (intent?.cardId) {
+        const card = cards.find(row => row.id === intent!.cardId && row.content.typename === "DraftIssue");
+        if (!card) throw new CommandError("The confirmed draft card is missing from the live board.");
+        selected = assertProjectPushBinding(ref, card.id, cards, current, corpus);
+      }
+      const fresh = buildProjectPushPlan([selected], ref, cards, meta.statusField, { ...opts, corpus, quietOwnership: true }).entries[0]!;
+      if (intent && fresh.issueRepo) throw new CommandError("The pending Projects draft no longer belongs to an unowned tracker item.");
+      if (fresh.issueRepo !== entry.issueRepo || fresh.issueNumber !== entry.issueNumber) throw new CommandError(`Projects push current owner changed to ${fresh.issueRepo ? `${fresh.issueRepo}#${fresh.issueNumber}` : "curated/unowned"} after planning.`);
+      if (fresh.action === "blocked") throw new CommandError(fresh.reason!);
+      if (entry.itemId && entry.itemId !== fresh.itemId) throw new CommandError("Projects push is missing current board tag or issue binding for the planned card.");
+      if (intent && !intent.cardId && fresh.action !== "verify-draft") {
+        throw new ProjectWriteUnconfirmed("An earlier draft attachment has no confirmed card ID. Verify its marker on the board before retrying.");
+      }
+      if (fresh.action === "verify-draft" && !intent?.cardId) {
+        const card = cards.find(row => row.id === fresh.itemId);
+        if (!intent?.proof || intent.proof !== projectDraftProof(card)) {
+          throw new ProjectWriteUnconfirmed("Projects draft marker does not match a trusted local attempt. Verify the card and explicitly confirm its binding before retrying.");
+        }
+      }
+      return { fresh, current, corpus };
+    };
+    const first = await replan(attachmentPlan);
+    const resolveIssue = first.fresh.action === "add-issue";
+    const node = resolveIssue ? await gqlResolveIssueNodeId(first.fresh.issueRepo!, first.fresh.issueNumber!, token) : undefined;
+    if (resolveIssue && !isProjectNodeId(node)) throw new CommandError(`could not resolve node id for ${first.fresh.issueRepo}#${first.fresh.issueNumber}`);
+    const { fresh, current, corpus } = resolveIssue ? await replan(true) : first;
+    itemId = fresh.itemId;
+    if (fresh.action === "add-draft") {
+      const proof = crypto.randomBytes(32).toString("hex");
+      await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, proof }), { exclusive: true });
+      try {
+        itemId = await confirmProjectMutation("draft creation", () => gqlAddDraft(meta.id, fresh.title, projectDraftBody(ref, current, proof), token));
+      } catch (error) {
+        if (!(error instanceof ProjectWriteUnconfirmed)) {
+          await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, refused: true }));
+          await fs.promises.rm(journal, { force: true });
+        }
+        throw error;
+      }
       priorWrite = "board_item_added";
-    } else if (entry.action === "add-issue") {
-      const contentId = await gqlResolveIssueNodeId(entry.issueRepo!, entry.issueNumber!, token);
-      if (!contentId) throw new CommandError(`could not resolve node id for ${entry.issueRepo}#${entry.issueNumber}`);
-      await validate();
-      // The response confirms the association, not whether GitHub created or reused the card.
-      itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, contentId, token));
+      changed = true;
+      settle = true;
+      steps.cardId = itemId;
+      steps.attachment = { outcome: "attached" };
+      try { await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, cardId: itemId })); }
+      catch (error) {
+        Object.assign(steps, { cleanupError: `Could not record the confirmed Projects draft — ${errorMessage(error)}` });
+        return projectWriteFailure(new Error(steps.cleanupError), itemId, entry.pmId, priorWrite, true);
+      }
+    } else if (fresh.action === "add-issue") {
+      itemId = await confirmProjectMutation("issue attachment", () => gqlAddIssue(meta.id, node!, token));
       priorWrite = "board_item_existing";
-      confirmed = true;
-    } else if (entry.action === "recover-draft") {
-      priorWrite = "board_item_existing";
+      // GitHub acknowledges association but can return an already attached issue.
+      changed = true;
+      steps.attachment = { outcome: "confirmed" };
+    } else if (itemId) {
+      steps.attachment = { outcome: "reused" };
+      if (fresh.action === "verify-draft" || intent) priorWrite = "board_item_existing";
+      if (intent) {
+        settle = true;
+        await writeGithubStateAtomic(journal, JSON.stringify({ boardId: meta.id, cardId: itemId }));
+      }
     }
-  } catch (error) {
-    return projectWriteFailure(error, itemId ?? "", entry.pmId);
-  }
-  const id = itemId!;
-  let statusFailure: { error: unknown } | undefined;
-  try {
-    if (entry.targetOptionId && meta.statusField) {
-      const planned = getProjectPushStatus(entry);
-      if (!planned) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
-      await guardedProjectFieldWrite(meta, projectStatusReader(meta, token), id, planned.board,
-        { id: entry.targetOptionId, name: entry.targetOptionName! }, token, () => validate(planned.native, priorWrite ? id : undefined));
-      confirmed = true;
+    if (!itemId) return projectWriteResult("confirmed", {}, false);
+    const id = itemId;
+    steps.cardId = id;
+    const actual = cards.find(card => card.id === id);
+    boardCard = actual ?? { id, content: fresh.issueRepo
+      ? { typename: "Issue", title: fresh.title, repo: fresh.issueRepo, number: fresh.issueNumber }
+      : { typename: "DraftIssue", title: fresh.title } };
+    const bindingCards = actual ? cards : [...cards, boardCard];
+    const expected = original?.native;
+    const writeStatus = async (needsTag: boolean) => {
+      // A card found only during attachment replanning never grants new Status authority.
+      if (actual && !entry.itemId) {
+        steps.status = { outcome: "skipped" };
+        return;
+      }
+      if (!entry.targetOptionId || !meta.statusField) {
+        steps.status = { outcome: fresh.targetOptionName ? "unchanged" : "skipped" };
+        return;
+      }
+      if (!original || !expected) throw new CommandError("Missing Projects push Status observation. Build a fresh push plan before applying.");
+      await guardedProjectFieldWrite(meta, projectStatusReader(meta, token), id, original.board,
+        { id: entry.targetOptionId, name: entry.targetOptionName! }, token, async () => {
+          const ownership = await readGithubOwnershipSnapshot(pmRoot, fresh.issueRepo ? [fresh.issueRepo] : []);
+          const live = ownership.items.find(item => item.id === entry.pmId);
+          if (!live) throw new ProjectWriteRefusal("conflict_newer_native_edit", "Tracker item is missing after planning.");
+          assertProjectStatusUnchanged("Tracker item", expected, nativeProjectStatus(live, opts.statuses));
+          if (needsTag && !projectTag(id, live)) throw new CommandError("The tracker tag for the Projects card is missing.");
+          const expectedOwner = fresh.issueRepo ? [`${fresh.issueRepo}#${fresh.issueNumber}`] : [];
+          if (!isDeepStrictEqual(githubOwnedIdentityKeys(live, ownership), expectedOwner)) throw new CommandError("Projects push current owner changed after planning.");
+          assertProjectPushBinding(ref, id, bindingCards, live, ownership.items);
+        });
+      steps.status = { outcome: "updated" };
+    };
+
+    // An owned issue already has authoritative provenance. Retain the main
+    // path's post-Status tag write for an issue whose attachment was acknowledged.
+    const issueAcknowledged = steps.attachment.outcome === "confirmed";
+    if (issueAcknowledged) {
+      stage = "status";
+      try {
+        await writeStatus(false);
+        if (steps.status.outcome === "updated") changed = true;
+      } catch (error) {
+        pendingStatusFailure = error;
+        steps.status = { outcome: error instanceof ProjectWriteUnconfirmed ? "unknown" : "failed", error: errorMessage(error) };
+      }
     }
-  } catch (error) {
-    statusFailure = { error };
-  }
-  if (priorWrite) {
-    // A Status refusal alone does not invalidate provenance. Recheck ownership
-    // under the native item lock before committing the tag, even on a refusal.
-    const tag = projectItemTag(ref, id);
-    const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
-    const owners = draft ? [] : [`${entry.issueRepo}#${entry.issueNumber}`];
+
+    stage = "trackerTag";
     try {
-      await withGithubItemConsistency(pmRoot, entry.pmId, owners, () => client.update(entry.pmId, {
-        addTags: [tag], message: `Linked to GitHub project ${ref.owner}/${ref.number}`,
-      }), (item, peers, phase) => {
-        if (phase === "after") assertAttachment(id, item, peers);
-      });
-      confirmed = true;
-    } catch (failure) {
-      const error = `linked but tag write failed — ${errorMessage(failure)}`;
-      if (!statusFailure) return projectWriteFailure(new Error(error), id, entry.pmId, priorWrite, confirmed);
-      const failed = projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed);
-      return { ...failed, error: `${failed.error}. ${error}` };
+      assertProjectPushBinding(ref, id, bindingCards, current, corpus);
+      if (!projectTag(id, current)) {
+        const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
+        const owners = fresh.issueRepo ? [`${fresh.issueRepo}#${fresh.issueNumber}`] : [];
+        const update = await withGithubItemConsistency(pmRoot, entry.pmId, owners, () => client.update(entry.pmId, {
+          addTags: [projectItemTag(ref, id)], message: `Linked to GitHub project ${ref.owner}/${ref.number}`,
+        }), (item, peers) => assertProjectPushBinding(ref, id, bindingCards, item, peers));
+        const written = update.changed_fields.includes("tags");
+        Object.assign(steps, { trackerTag: { outcome: written ? "written" : "present" } });
+        if (written) changed = true;
+      } else steps.trackerTag = { outcome: "present" };
+    } catch (error) {
+      const message = `linked but tag write failed — ${errorMessage(error)}`;
+      if (meta.statusField && error instanceof PmCliError && error.exitCode === EXIT_CODE.NOT_FOUND) {
+        throw new ProjectWriteRefusal("conflict_newer_native_edit", message);
+      }
+      throw new CommandError(message);
+    }
+
+    stage = "status";
+    if (pendingStatusFailure) throw pendingStatusFailure;
+    if (!issueAcknowledged) {
+      await writeStatus(true);
+      if (steps.status.outcome === "updated") changed = true;
+    }
+  } catch (error) {
+    statusGuardFailed = stage === "status" && !(error instanceof ProjectWriteRefusal) && !(error instanceof ProjectWriteUnconfirmed) && !(error instanceof ProjectMutationRefused) && !isGithubHttpRefusal(error);
+    const outcome = error instanceof ProjectWriteUnconfirmed ? "unknown" : "failed";
+    Object.assign(steps, { [stage]: { outcome, error: errorMessage(error) } });
+    const failedCardId = itemId ?? "";
+    failure = projectWriteFailure(error, failedCardId, entry.pmId, priorWrite, changed);
+    if (pendingStatusFailure && stage === "trackerTag") {
+      const status = projectWriteFailure(pendingStatusFailure, failedCardId, entry.pmId, priorWrite, changed);
+      failure = { ...status, error: `${status.error}. ${failure.error}` };
     }
   }
-  return statusFailure
-    ? projectWriteFailure(statusFailure.error, id, entry.pmId, priorWrite, confirmed)
-    : projectWriteResult("confirmed");
+  if (settle && boardCard && !statusGuardFailed && steps.status.outcome !== "unknown" && ["written", "present"].includes(steps.trackerTag.outcome)) {
+    try { await settleConfirmedProjectDraft(pmRoot, ref, entry.pmId, boardCard, journal); }
+    catch (error) {
+      const cleanupError = `draft recovery cleanup deferred — ${errorMessage(error)}`;
+      Object.assign(steps, { cleanupError });
+      failure ??= projectWriteFailure(new Error(cleanupError), itemId!, entry.pmId, priorWrite, changed);
+    }
+  }
+  return failure ?? projectWriteResult("confirmed", {}, changed);
+}
+
+/** Fence application with the same workspace lease used by native ownership writes. @internal */
+export async function applyPushEntry(
+  entry: ProjectPushEntry, meta: ProjectMeta, ref: ProjectRef, _pmById: Map<string, PmItem>,
+  pmRoot: string, token: string | undefined, projectItems: ProjectItem[], statuses?: GithubStatusRegistry,
+  planOptions: PushPlanOptions = {},
+): Promise<ProjectPushResult> {
+  const steps = projectPushSteps();
+  let completed: ProjectWriteResult | undefined;
+  try {
+    await withGithubOwnershipLock(pmRoot, async root => {
+      completed = await performProjectPush(entry, meta, ref, root, token, projectItems, { ...planOptions, statuses }, steps);
+    });
+  } catch (error) {
+    const result = projectWriteFailure(error, steps.cardId ?? "", entry.pmId, completed?.priorWrite, completed?.changed);
+    if (completed) steps.cleanupError = `Projects push workspace lease release failed — ${result.error}`;
+    else steps.attachment = { outcome: "failed", error: result.error };
+    completed = completed?.error ? { ...completed, error: `${completed.error} — ${result.error}` } : result;
+  }
+  return { ...completed!, steps };
+}
+
+/** Render a receipt without conflating confirmed writes with later failures. */
+function projectPushReceipt(pmId: string, result: ProjectPushResult): ProjectPushReceipt {
+  return { ...result.steps, pmId, outcome: result.error ? result.changed ? "partial" : "failed" : result.changed ? "applied" : "unchanged" };
 }
 
 // Build the pm CLI argv that applies one pull (project → pm) status transition.
@@ -8729,8 +8964,11 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pushPlan = doPush
     ? buildProjectPushPlan(scoped.selected, ref, projectItems, meta.statusField, { addMissing, statusMap, statuses: workspace.statuses, corpus: allPm })
     : undefined;
+  const pushBlocked = (pushPlan?.entries ?? []).filter(e => e.action === "blocked" || e.action === "verify-draft");
+  const blockedPmIds = new Set(pushBlocked.filter(e => e.action === "blocked").map(e => e.pmId));
+  // Exclude blocked rows as pull targets, not as ownership claimants.
   const pullPlan = doPull
-    ? buildProjectPullPlan(scoped.selected, ref, projectItems, statusMap, workspace.statuses, allPm)
+    ? buildProjectPullPlan(scoped.selected.filter(item => !blockedPmIds.has(item.id!)), ref, projectItems, statusMap, workspace.statuses, allPm)
     : undefined;
 
   // Conflict resolution when applying BOTH directions: a linked item can appear
@@ -8740,16 +8978,17 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const pushItemIds = new Set((pushPlan?.entries ?? []).filter((e) => e.action === "set-status").map((e) => e.itemId));
   const pullItemIds = new Set((pullPlan?.entries ?? []).map((e) => e.itemId));
 
-  const pushActionable = (pushPlan?.entries ?? []).filter((e) => e.action !== "noop");
+  const pushActionable = (pushPlan?.entries ?? []).filter(e => e.action !== "noop" && e.action !== "blocked" && e.action !== "verify-draft");
   const pullActionable = pullPlan?.entries ?? [];
 
   if (!apply) {
     if (pushPlan) {
       console.error(`[dry-run] push (pm → project ${ref.owner}/${ref.number}):`);
+      for (const e of pushBlocked) console.error(`  [blocked] ${e.pmId}: ${e.reason}`);
       for (const e of pushActionable) {
         const detail =
           e.action === "set-status" ? `${e.currentOptionName ?? "(none)"} → ${e.targetOptionName}`
-          : e.action === "recover-draft" ? `recover draft ${e.itemId}`
+          : e.action === "link-card" ? `link card ${e.itemId}`
           : e.action === "add-draft" ? `add draft${e.targetOptionName ? ` @ ${e.targetOptionName}` : ""}`
           : `add issue ${e.issueRepo}#${e.issueNumber}${e.targetOptionName ? ` @ ${e.targetOptionName}` : ""}`;
         console.error(`  ${e.pmId} "${e.title}": ${detail}`);
@@ -8771,7 +9010,8 @@ async function runProjectSync(ctx: CommandHandlerContext) {
     return {
       dryRun: true,
       project: `${ref.owner}/${ref.number}`,
-      push: pushPlan ? { actionable: pushActionable.length, statusSkipped: pushPlan.statusSkipped.length } : undefined,
+      push: pushPlan ? { actionable: pushActionable.length, statusSkipped: pushPlan.statusSkipped.length,
+        ...(pushBlocked.length ? { blocked: pushBlocked.map(e => ({ pmId: e.pmId, cardId: e.itemId, reason: e.reason })) } : {}) } : undefined,
       pull: pullPlan ? { actionable: pullActionable.length, statusSkipped: pullPlan.statusSkipped.length } : undefined,
     };
   }
@@ -8791,11 +9031,27 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   };
   let pushed = 0;
   let pushFailed = 0;
+  let pushPartial = 0;
+  const pushReceipts: ProjectPushReceipt[] = [];
   if (applyPush && pushPlan) {
-    const entries = pushActionable.filter(e => !(prefer === "github" && e.action === "set-status" && pullItemIds.has(e.itemId!)));
-    for (const entry of entries) {
-      const r = await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses);
+    const journalNames = new Set(await fs.promises.readdir(path.dirname(projectDraftJournal(workspace.pmRoot, ref, "")))
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw new CommandError("Could not read Projects draft recovery directory. Verify the tracker runtime before pushing.");
+        return [];
+      }));
+    for (const entry of pushPlan.entries) {
+      if (entry.action === "noop" && !journalNames.has(path.basename(projectDraftJournal(workspace.pmRoot, ref, entry.pmId)))) continue;
+      if (prefer === "github" && entry.action === "set-status" && pullItemIds.has(entry.itemId!)) continue;
+      const r: ProjectPushResult = applyPull && blockedPmIds.has(entry.pmId)
+        ? {
+          ...projectWriteResult("not_attempted", { error: entry.reason, itemId: entry.itemId }),
+          steps: { ...projectPushSteps(), attachment: { outcome: "blocked", error: entry.reason } },
+        }
+        : await applyPushEntry(entry, meta, ref, pmById, ctx.pm_root, token, projectItems, workspace.statuses, { addMissing, statusMap });
+      if (r.error) blockedPmIds.add(entry.pmId);
+      if (entry.action !== "noop" || r.changed || r.error) pushReceipts.push(projectPushReceipt(entry.pmId, r));
       if (r.changed) pushed++;
+      if (r.changed && r.error) pushPartial++;
       pushFailed += recordWrite("push", entry, r);
     }
   }
@@ -8803,7 +9059,7 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   let pulled = 0;
   let pullFailed = 0;
   if (applyPull && pullPlan) {
-    const entries = pullActionable.filter(e => !(prefer === "pm" && pushItemIds.has(e.itemId)));
+    const entries = pullActionable.filter(e => !blockedPmIds.has(e.pmId) && !(prefer === "pm" && pushItemIds.has(e.itemId)));
     for (const e of entries) {
       const r = await applyPullEntry(e, ctx.pm_root, {
         statuses: workspace.statuses, history,
@@ -8819,14 +9075,15 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   const uncertain = unconfirmed.length ? ` ${unconfirmed.length} unconfirmed. Verify the board and build a fresh plan.` : "";
   console.error(
     `Sync complete on ${ref.owner}/${ref.number}: pushed ${pushed}${pushFailed ? ` (${pushFailed} failed)` : ""}, ` +
-      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.${projectRefusalSummary(refusals)}${uncertain}${notAttempted ? ` ${notAttempted} not attempted.` : ""}`,
+      `pulled ${pulled}${pullFailed ? ` (${pullFailed} failed)` : ""}.${pushPartial ? ` ${pushPartial} partial.` : ""}${projectRefusalSummary(refusals)}${uncertain}${notAttempted ? ` ${notAttempted} not attempted.` : ""}`,
   );
   const result = { project: `${ref.owner}/${ref.number}`, pushed, pushFailed, pulled, pullFailed, prefer,
-    ...(refusals.length ? { refusals } : {}), ...(writeFailures.length ? { writeFailures } : {}) };
+    ...(refusals.length ? { refusals } : {}), ...(writeFailures.length ? { writeFailures } : {}),
+    ...(pushReceipts.length ? { pushReceipts, pushPartial } : {}) };
   if (pushed + pulled === 0 && pushFailed + pullFailed > refusals.length) {
     const failed = `${pushFailed + pullFailed} operation(s) failed.`;
     throw projectApplyFailure(unconfirmed.length ? `Sync confirmed no writes; ${failed}${uncertain}` : `Sync wrote nothing; ${failed}`,
-      refusals, writeFailures);
+      refusals, writeFailures, pushReceipts);
   }
   return result;
 }

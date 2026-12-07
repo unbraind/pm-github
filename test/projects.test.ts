@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { captureStderr } from "./helpers/mock-github-server.ts";
+import { withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
 
 import {
   DEFAULT_STATUS_CANDIDATES,
@@ -16,6 +19,7 @@ import {
   parseAssignmentMap,
   parseStatusMap,
   projectItemTag,
+  projectDraftProof,
   resolveOptionForStatus,
   type ProjectItem,
   type ProjectRef,
@@ -73,7 +77,7 @@ test("project indexes omit redacted content and tolerate missing local provenanc
   assert.equal(indexProjectItemsByIssue([{ id: "no-number", content: { typename: "Issue", title: "", repo: "acme/widgets" } }]).size, 0);
 });
 
-test("push planning reconciles issue links, stale board links, missing metadata, and boards without Status", () => {
+test("push planning links live issue cards and fences stale tags, with or without Status", () => {
   const board: ProjectItem[] = [{ id: "issue", content: { typename: "Issue", title: "", repo: "acme/widgets", number: 7 } }];
   const local = [
     null, {}, { id: "default" },
@@ -84,11 +88,30 @@ test("push planning reconciles issue links, stale board links, missing metadata,
   assert.equal(plan.entries.length, 3);
   assert.equal(plan.entries[0].title, "(untitled)");
   assert.equal(plan.entries[0].action, "add-draft");
-  assert.equal(plan.entries[1].action, "noop");
-  assert.equal(plan.entries[1].reason, "project has no Status field");
-  assert.equal(plan.entries[2].action, "add-draft");
+  assert.equal(plan.entries[1].action, "link-card");
+  assert.equal(plan.entries[1].itemId, "issue");
+  assert.equal(plan.entries[1].targetOptionId, undefined);
+  assert.equal(plan.entries[2].action, "blocked");
+  assert.equal(plan.entries[2].itemId, "gone");
+  assert.match(plan.entries[2].reason!, /card missing from the live board/);
   const unmapped = buildProjectPushPlan([{ id: "linked", status: "blocked", github_url: "https://github.com/acme/widgets/issues/7", tags: ["gh:acme/widgets#7"] }], REF, board, STATUS_FIELD);
-  assert.equal(unmapped.entries[0].reason, 'pm status "blocked" has no matching board option');
+  assert.equal(unmapped.entries[0].action, "link-card");
+  assert.equal(unmapped.entries[0].targetOptionId, undefined);
+  assert.deepEqual(unmapped.statusSkipped, [{ pmId: "linked", title: "(untitled)", status: "blocked" }]);
+});
+
+test("a Projects push plan diagnoses each unselected ownership conflict once", async () => {
+  const selected = { id: "pm-selected", title: "Selected", status: "open" };
+  const peers = [
+    { id: "pm-peer-a", github_url: "https://github.com/acme/widgets/issues/7" },
+    { id: "pm-peer-b", github_url: "https://github.com/acme/widgets/issues/7" },
+  ];
+  const { stderr, result } = await captureStderr(async () =>
+    buildProjectPushPlan([selected], REF, [], STATUS_FIELD, { corpus: [selected, ...peers] }));
+  const expected = JSON.stringify({ code: "out_of_scope_github_owner_conflict", items: ["pm-peer-a", "pm-peer-b"], identity: "acme/widgets#7" });
+  assert.deepEqual(stderr, [expected]);
+  assert.equal(result.entries[0]?.action, "add-draft");
+  assert.throws(() => buildProjectPushPlan([peers[0]!], REF, [], STATUS_FIELD, { corpus: peers }), /claimed by/);
 });
 
 test("pull planning uses issue provenance with missing local metadata and leaves absent statuses alone", () => {
@@ -217,6 +240,22 @@ test("DEFAULT_STATUS_CANDIDATES covers the core pm statuses", () => {
 });
 
 // --- push plan -------------------------------------------------------------
+
+test("push action documentation covers tag repair and both attachment fences", () => {
+  const source = readFileSync(new URL("../projects.ts", import.meta.url), "utf8");
+  const declaration = source.match(/\/\*\*\s*\* The write operation one push-plan entry asks the executor to perform\.[\s\S]*?\*\/\s*export type PushAction/)?.[0];
+  assert.ok(declaration);
+  const actions = new Map([...declaration.matchAll(/^ \* - `([\w-]+)` — ([\s\S]*?)(?=^ \* - |^ \*\/)/gm)]
+    .map(([, action, description]) => [action, description.replace(/\s*\n \*\s+/g, " ")]));
+  const link = actions.get("link-card") ?? "";
+  const blocked = actions.get("blocked") ?? "";
+  assert.match(link, /missing tracker tag to a known card/);
+  assert.match(link, /Status already matches/);
+  assert.match(link, /no Status field/);
+  assert.match(link, /no mapped option/);
+  assert.match(blocked, /tag points to a card missing from the live inventory/);
+  assert.match(blocked, /opaque card prevents proving that an owned issue is absent/);
+});
 
 test("buildProjectPushPlan: add-draft for unlinked item, set-status for linked", () => {
   const linkedItemId = "PVTI_linked";
@@ -532,4 +571,29 @@ test("buildProjectImportPlan: status-map override drives mappedStatus on re-impo
   const e = buildProjectImportPlan(projectItems, REF, existing, override)[0];
   assert.equal(e.action, "update");
   assert.equal(e.mappedStatus, "in_progress");
+});
+
+test("linked Projects pushes reuse one ownership snapshot for the full selected board", () => {
+  const local = Array.from({ length: 40 }, (_, i) => ({
+    id: `pm-${i}`, status: "open", tags: [projectItemTag(REF, `card-${i}`)],
+  }));
+  const board: ProjectItem[] = local.map((_, i) => ({
+    id: `card-${i}`, content: { typename: "DraftIssue", title: `Card ${i}` },
+  }));
+  const work: GithubOwnershipWork = {};
+  const plan = withGithubOwnershipWork(work, () => buildProjectPushPlan(local, REF, board, STATUS_FIELD));
+  assert.equal(plan.entries.filter(row => row.action === "set-status").length, 40);
+  assert.equal(work.claimParses, local.length, "board claim validation should not reparse the tracker for each selected row");
+});
+
+test("push planning refuses multiple board tags and proof is only available on a draft", () => {
+  const local = { id: "pm-many", tags: [projectItemTag(REF, "a"), projectItemTag(REF, "b")] };
+  const draft: ProjectItem = { id: "a", content: { typename: "DraftIssue", title: "Draft" } };
+  const issue: ProjectItem = { id: "b", content: { typename: "Issue", title: "Issue", repo: "acme/widgets", number: 7 } };
+  const plan = buildProjectPushPlan([local], REF, [draft, issue], undefined);
+  assert.equal(plan.entries[0]!.action, "blocked");
+  assert.match(plan.entries[0]!.reason!, /Multiple project cards/);
+  assert.equal(projectDraftProof(draft), undefined);
+  assert.equal(projectDraftProof(issue), undefined);
+  assert.equal(projectDraftProof(undefined), undefined);
 });

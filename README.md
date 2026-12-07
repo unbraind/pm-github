@@ -878,23 +878,43 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 - `--apply` writes; with neither direction flag it defaults to `--push` (so pm is never mutated silently).
 - `--prefer pm|github` resolves conflicts when applying both directions (default `pm`).
 
-A push attempts to save one card's tracker link before starting the next. If a draft
-was created but its tracker tag could not be saved, rerun the push to recover
-the draft by its body marker. Keep that marker until the tracker link is saved.
-If another tracker item already claims the card, push refuses to change its Status.
-A Status refusal does not prevent saving a valid link, but lost tracker
-ownership does. The `writeFailures` receipt distinguishes confirmed side effects,
-unconfirmed remote writes, and rows stopped before a write. A row can count as
-both pushed and failed if, for example, draft creation succeeded but the Status
-write did not. A failed row's `confirmedEffects` flag is independent of its
-`outcome`, so an unconfirmed Status write stays visible even after a confirmed
-creation. The receipt reports `board_item_added` only for confirmed creation, or
-`board_item_existing` when GitHub confirmed an association without confirming
-creation. If a remote write is unconfirmed, verify the board and build a fresh plan.
-Projects mutations are not retried in place. A fresh push plan recognizes an
-existing issue attachment by issue identity or a draft by its body marker.
-The Status re-read is not atomic with the GitHub mutation. The recovery marker
-also does not serialize two applies that both start before either draft exists.
+Before attaching a card, push takes the workspace ownership lease and checks the
+complete live board and tracker. A second apply of an older plan reuses a card
+the first apply linked. A tracker tag pointing to a missing card or a card with
+another tracker claimant blocks writes for that item. An existing issue card can
+have its tracker tag repaired without changing Status.
+
+When applying both directions, a push binding block or a failed push recheck
+also stops the pull for that same tracker item, regardless of preference.
+Other uniquely bound items still sync.
+
+Draft creation records a local reservation before the first request. A confirmed
+card ID stays in that journal until the native tag is verified. If delivery was
+uncertain, a fresh complete inventory can recover the card when its unique body
+marker matches the per-attempt proof in the local reservation. Keep the marker
+until the tracker link is saved. Preview lists a marker-only candidate as
+blocked pending verification. A marker alone never authorizes an automatic
+link. Verify the card and explicitly confirm its tracker binding before
+continuing. If the card cannot be verified, the reservation blocks
+another creation attempt. The lease serializes updated clients using the same
+tracker. Avoid concurrent pushes from older clients during rollout. The lease
+cannot make the GitHub Status read and write atomic or coordinate different trackers.
+
+JSON and TOON include `pushReceipts` with independent `attachment`, `status`,
+and `trackerTag` outcomes, plus `cardId` when known. `pushPartial` counts rows
+with both a confirmed effect and a failure. For example, a confirmed draft and
+saved tracker tag remain visible when Status is refused. For an acknowledged
+issue attachment, Status may precede the tracker tag because the issue already
+has native provenance. If ownership changes during the Status request and
+blocks the tag, the receipt still reports the confirmed Status and failed tag
+separately. Such a row counts as both pushed and failed. The existing
+`writeFailures` entries retain their `confirmedEffects` and distinguish
+unconfirmed delivery from a request stopped before mutation. `board_item_added` confirms creation, and `board_item_existing`
+confirms association without claiming creation. Total-failure error details retain
+both the aggregate failures and the per-step push receipts. A pathless request refusal with a known
+GitHub error type and no data clears the draft reservation. A path-qualified
+error can reflect a mutation that ran, so the reservation stays in place.
+Projects mutations are not retried in place.
 
 ```bash
 pm github project sync unbraind/5                                  # preview both directions

@@ -50,7 +50,8 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
   let peerBytes = bytes(root, item);
   await withMockGithub(async (_request, response, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("issueOrPullRequest")) {
+    if (query.includes("items(first:")) jsonResponse(response, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+    else if (query.includes("issueOrPullRequest")) {
       if (clear) { await change(root, item.id!, {}, ["github_url"]); peerBytes = bytes(root, item); }
       jsonResponse(response, 200, { data: { repository: { issueOrPullRequest: { id: "ISSUE_NODE" } } } });
     } else if (query.includes("addProjectV2ItemById")) jsonResponse(response, 200, { data: { addProjectV2ItemById: { item: { id: "ATTACHED_NODE" } } } });
@@ -60,11 +61,12 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
     const result = await applyPushEntry(plan, meta, ref, new Map([[item.id!, item]]), root, "fixture", []);
     if (clear) {
       assert.equal(result.changed, false); assert.match(result.error!, /current owner.*curated\/unowned/);
-      assert.equal(server.requests.length, 1, "Only the read query may reach GitHub; no attachment or status mutation");
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0, "No attachment or status mutation may reach GitHub");
+      assert.equal(server.requests.filter(request => request.body.includes("issueOrPullRequest")).length, 1);
       assert.deepEqual(bytes(root, item), peerBytes);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.tags!.some(tag => tag.startsWith("gh-project:")), false);
     } else {
-      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 4);
+      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 6);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.github_url, issueUrl);
       assert.ok((await get(item.id!, {}, { pmRoot: root })).item.tags!.includes(projectItemTag(ref, "ATTACHED_NODE")));
     }
@@ -96,12 +98,13 @@ test("zero-owner draft creation remains authorized without an issue link or exis
   assert.equal(plan.action, "add-draft");
   await withMockGithub((_request, response, body) => {
     const { query, variables } = JSON.parse(body);
-    jsonResponse(response, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, [{ id: "DRAFT_NODE" }])
+    jsonResponse(response, 200, query.includes("items(first:") ? { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } }
+      : query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, [{ id: "DRAFT_NODE" }])
       : { data: query.includes("addProjectV2DraftIssue") ? { addProjectV2DraftIssue: { projectItem: { id: "DRAFT_NODE" } } }
       : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "DRAFT_NODE" } } } });
   }, async server => {
     const result = await applyPushEntry(plan, meta, ref, new Map([[item.id!, item]]), root, "fixture", []);
-    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 3);
+    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 4);
     const after = (await listAllComplete({ includeBody: true }, { pmRoot: root })).items[0]!;
     for (const field of ["title", "type", "created_at", "body"] as const) assert.equal(after[field], item[field]);
     assert.ok(after.tags!.includes(projectItemTag(ref, "DRAFT_NODE")));

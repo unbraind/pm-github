@@ -149,7 +149,7 @@ for (const mode of ["sync", "import"] as const) {
       await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
         const { query, variables } = JSON.parse(body);
         if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { organization: { projectV2: project } } });
-        else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: inventory } } } });
+        else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: inventory, pageInfo: { hasNextPage: false } } } } });
         else if (query.includes("nodes(ids:")) {
           const status = projectStatusResponse(variables.ids, currentProject, liveCards);
           const index = variables.ids.indexOf("affected");
@@ -242,7 +242,7 @@ test("Projects import reports content committed before a native Status conflict 
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
-      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const ext = await harness;
     const { result, stderr } = await captureStderr(() => ext.runCommand({
@@ -278,7 +278,7 @@ test("Projects push treats nullable Status fields as absent but still guards cha
       writes.push(variables.i);
       jsonResponse(res, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: variables.i } } } });
     } else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes: inventory } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes: inventory, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const ext = await harness;
     const { result } = await captureStderr(() => ext.runCommand({
@@ -330,7 +330,7 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
         ...(variables.i === "partial-errors" ? { errors: [{ message: "Mutation could not be confirmed" }] } : {}),
       });
     } else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes: initial } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes: initial, pageInfo: { hasNextPage: false } } } } });
   }, async server => {
     const ext = await harness;
     const { result } = await captureStderr(() => ext.runCommand({
@@ -376,7 +376,7 @@ test("Projects push retains an attachment when automation sets Status before the
       addProjectV2DraftIssue: { projectItem: { id: attached.id } },
     } });
     else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes: [] } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
   }, async server => {
     const ext = await harness;
     const { result } = await captureStderr(() => ext.runCommand({
@@ -401,7 +401,7 @@ for (const status of [429, 503]) test(`Projects one-row sync keeps a confirmed d
     else if (query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, status, { errors: [{ message: "Status write failed" }] });
     else if (query.includes("addProjectV2DraftIssue")) jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: draft.id } } } });
     else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes: [] } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
   }, async server => {
     const ext = await harness;
     const { result, stderr } = await captureStderr(() => ext.runCommand({
@@ -436,7 +436,7 @@ test("Projects pull fails closed when the batch re-read cannot verify the board"
       errors: [{ type: "FORBIDDEN", path: ["nodes", 0], message: "Cannot check board access" }],
     });
     else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const ext = await harness;
     const { stderr } = await captureStderr(() => assert.rejects(ext.runCommand({
@@ -463,7 +463,7 @@ for (const mapped of [true, false]) {
     await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
       const { query, variables } = JSON.parse(body);
       jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, board, nodes)
-        : { data: query.includes("projectV2(number:") ? { user: { projectV2: board } } : { node: { items: { nodes } } } });
+        : { data: query.includes("projectV2(number:") ? { user: { projectV2: board } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     }, async () => {
       const ext = await harness;
       const { result } = await ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
@@ -489,7 +489,7 @@ test("Projects import rechecks the board before a close after content was writte
       const current = ++reads === 1 ? initial : [card("linked", todo, "New title")];
       jsonResponse(res, 200, projectStatusResponse(variables.ids, project, current));
     } else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-      ? { user: { projectV2: project } } : { node: { items: { nodes: initial } } } });
+      ? { user: { projectV2: project } } : { node: { items: { nodes: initial, pageInfo: { hasNextPage: false } } } } });
   }, async () => {
     const ext = await harness;
     const { result } = await ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
@@ -532,7 +532,7 @@ for (const deleted of [false, true]) {
     await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
       const { query } = JSON.parse(body);
       jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-        ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+        ? { user: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     }, async () => {
       const ext = await harness;
       const { result } = await captureStderr(() => ext.runCommand({
@@ -655,7 +655,7 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: project } } });
-    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [] } } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("issueOrPullRequest")) jsonResponse(res, 200, { data: { repository: { issueOrPullRequest: { id: "issue" } } } });
     else if (query.includes("addProjectV2ItemById")) {
       if (loses === "after-attachment") await own();
@@ -683,7 +683,15 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else if (loses === "after-status") {
       const { result, stderr } = await captureStderr(run);
-      assert.equal((result.result as { pushed: number }).pushed, 1);
+      const receipt = result.result as { pushed: number; pushPartial: number; pushReceipts: Array<{
+        cardId: string; outcome: string; attachment: { outcome: string }; status: { outcome: string }; trackerTag: { outcome: string; error: string };
+      }> };
+      assert.deepEqual([receipt.pushed, receipt.pushPartial], [1, 1]);
+      const [row] = receipt.pushReceipts;
+      assert.ok(row);
+      assert.deepEqual([row.cardId, row.outcome, row.attachment.outcome, row.status.outcome, row.trackerTag.outcome],
+        [attached.id, "partial", "confirmed", "updated", "failed"]);
+      assert.match(row.trackerTag.error, /linked but tag write failed/);
       assert.equal(await isTagged(), false, "confirmed remote Status does not authorize stale tracker provenance");
       assert.match(stderr.join("\n"), /linked but tag write failed/);
     } else {
@@ -720,7 +728,7 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: board } } });
-    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes } } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("nodes(ids:")) {
       jsonResponse(res, 200, projectStatusResponse(variables.ids, board, nodes));
     } else if (query.includes("addProjectV2DraftIssue")) {
@@ -780,7 +788,7 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
         const { result } = await captureStderr(() => run({ ids: first.id }));
         assert.equal((result.result as { pushed: number }).pushed, 1);
         assert.equal(createdRows.length, 1, "replay must not duplicate the interrupted draft");
-        assert.match(stderr.join("\n"), /recover draft remote-1/);
+        assert.match(stderr.join("\n"), /Verify the draft marker against a trusted local attempt/);
         assert.deepEqual((await get(first.id, {}, sdk)).item.tags, [projectItemTag(ref, "remote-1")]);
         await captureStderr(() => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot }));
         const nativeDocument = readFileSync(getItemPath(sdk.pmRoot, first.type, first.id), "utf8");
@@ -806,7 +814,7 @@ test("Projects apply stops when history will not stabilize around the tracker ob
     await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
       const { query } = JSON.parse(body);
       jsonResponse(res, 200, { data: query.includes("projectV2(number:")
-        ? { user: { projectV2: project } } : { node: { items: { nodes: [card("linked", done)] } } } });
+        ? { user: { projectV2: project } } : { node: { items: { nodes: [card("linked", done)], pageInfo: { hasNextPage: false } } } } });
     }, async server => {
       await assert.rejects(ext.runCommand({
         command: "github project sync", args: ["acme/5"], options: { pull: true, apply: true }, pmRoot: sdk.pmRoot,
@@ -839,7 +847,7 @@ for (const churnTarget of ["unlinked", "unchanged", "written"] as const) test(`P
     await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
       const { query, variables } = JSON.parse(body);
       jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
-        : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+        : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
     }, async server => {
       const ext = await harness;
       const run = () => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
@@ -865,7 +873,7 @@ test("Projects push does not treat a newly issue-owned item as an authorized dra
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub(async (_req, res, body) => {
     const { query, variables } = JSON.parse(body);
     if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: project } } });
-    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [] } } } });
+    else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("addProjectV2DraftIssue")) {
       await mutateItem({ pmRoot: sdk.pmRoot, settings, id: local.id, author: "peer", op: "update", mutate: document => {
         document.metadata.github_url = "https://github.com/acme/widgets/issues/7";
@@ -884,7 +892,7 @@ test("Projects push does not treat a newly issue-owned item as an authorized dra
     assert.deepEqual([receipt.pushed, receipt.pushFailed], [1, 1]);
     assert.equal(receipt.writeFailures[0]!.outcome, "confirmed");
     assert.equal(receipt.writeFailures[0]!.priorWrite, "board_item_added");
-    assert.match(stderr.join("\n"), /missing current board tag or draft authorization/);
+    assert.match(stderr.join("\n"), /linked but tag write failed.*original unowned project item/);
     assert.ok(server.requests.every(request => !request.body.includes("updateProjectV2ItemFieldValue")));
   }));
   assert.deepEqual((await get(local.id, {}, sdk)).item.tags, []);
