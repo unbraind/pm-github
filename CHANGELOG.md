@@ -13,6 +13,10 @@
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 - Bound gated issue sync PR bodies and preserve review evidence ([pm-github-github-ee4d59c27b67-319](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-319.toon))
 
+### Dependencies
+
+- Bump the dependencies group with 2 updates
+
 ## 2026.12.6 - 2026-12-06
 
 ### Fixed
