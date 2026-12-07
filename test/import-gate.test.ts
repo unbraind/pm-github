@@ -1380,7 +1380,7 @@ test("the gated import runs after validate/plan and before health, commit, and p
 test("the caller default branch drives checkout, reset, PR bases and permanent item links", () => {
   const review = workflowShell(["Gate proposed commit"]);
   assert.match(review, /DEFAULT_BRANCH: base/);
-  assert.match(review, /\$\{urlPath\(base\)\}/, "permanent item links use the resolved default branch");
+  assert.match(review, /\burl\(base\)/, "permanent item links use the resolved default branch");
   assert.match(workflowShell(["Commit gated sync changes and open review PR"]), /publish_owned_pr/);
   const publisher = fs.readFileSync(path.join(repoRoot, ".github/scripts/pr-publication.sh"), "utf8");
   assert.match(publisher, /filters\+=\(-f "base=\$pr_inventory_base"\)/);

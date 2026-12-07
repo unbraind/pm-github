@@ -945,28 +945,28 @@ jobs:
           const links = paths.filter(path => path.startsWith(tracker + "/") && path.slice(tracker.length + 1).includes("/") && path.endsWith(".toon"))
             .map(path => {
               const item = path.slice(path.lastIndexOf("/") + 1, -5).replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]/g, " ");
-              const url = `https://github.com/${repo}/blob`;
-              return `- [${item}](${url}/${urlPath(base)}/${urlPath(path)}) ([proposed](${url}/${urlPath(branch)}/${urlPath(path)}))`;
+              const url = ref => "https://github.com/" + repo + "/blob/" + urlPath(ref) + "/" + urlPath(path);
+              return "- [" + item + "](" + url(base) + ") ([proposed](" + url(branch) + "))";
             });
           if (!links.length) throw new Error("Missing tracker item links.");
           const conflicts = read("pm-github-import-conflicts.md");
           const references = read("pm-github-import-references.md");
           const curation = read("pm-github-import-curation.md");
           const rows = text => text.split("\n").filter(line => line.startsWith("- ")).length;
-          const summary = `Automated pm-github issue synchronization for ${repo}.\n\n`
-            + "The import ran with `--gate`: the plan was verified for completeness and provenance idempotency before the write, "
-            + `and the proposed tracker change passed the fail-closed privacy gate before anything was committed. \`${base}\` is never pushed directly.\n\n`
-            + `- Tracker items changed: ${links.length}\n- Import conflict entries: ${rows(conflicts)}\n`
-            + `- Local issue references: ${rows(references)}\n- Items needing curation: ${rows(curation)}\n\n`;
-          const review = (conflicts ? `Import conflicts for review:\n\n${conflicts}\n` : "")
-            + (references ? `${references}\n` : "") + curation;
-          const full = summary + `Tracker items changed:\n\n${links.join("\n")}\n` + (review ? `\n${review}` : "");
+          const summary = "Automated pm-github issue synchronization for " + repo + ".\n\n"
+            + 'The import ran with `--gate`: the plan was verified for completeness and provenance idempotency before the write, '
+            + 'and the proposed tracker change passed the fail-closed privacy gate before anything was committed. `' + base + '` is never pushed directly.\n\n'
+            + "- Tracker items changed: " + links.length + "\n- Import conflict entries: " + rows(conflicts) + "\n"
+            + "- Local issue references: " + rows(references) + "\n- Items needing curation: " + rows(curation) + "\n\n";
+          const review = (conflicts ? "Import conflicts for review:\n\n" + conflicts + "\n" : "")
+            + (references ? references + "\n" : "") + curation;
+          const full = summary + "Tracker items changed:\n\n" + links.join("\n") + "\n" + (review ? "\n" + review : "");
           const budget = Number(process.argv[2]); // UTF-8 bytes conservatively bound GitHub characters.
           let body = full;
           let report = "";
           if (Buffer.byteLength(full) >= budget) {
             const digest = createHash("sha256").update(full).digest("hex");
-            report = `${tracker}/sync-review-${digest}.md`;
+            report = tracker + "/sync-review-" + digest + ".md";
             if (realpathSync(tracker) !== resolve(tracker)) throw new Error("Unresolved report directory.");
             try {
               writeFileSync(report, full, { flag: "wx" });
@@ -975,7 +975,7 @@ jobs:
             }
             // Reserve the entire final link at a fixed-width revision. Prefer all
             // review sections inline when they fit, never a partial evidence list.
-            const link = `[Complete sync review report](https://github.com/${repo}/blob/${"0".repeat(40)}/${urlPath(report)})`;
+            const link = "[Complete sync review report](https://github.com/" + repo + "/blob/" + "0".repeat(40) + "/" + urlPath(report) + ")";
             const continuation = "The complete per-item lists exceed the PR body budget. " + link + "\n";
             const compact = summary + continuation;
             body = review && Buffer.byteLength(compact + "\n" + review) < budget ? compact + "\n" + review : compact;
