@@ -14,7 +14,7 @@ const boundaries = ["snapshot", ...[1, 2].flatMap(n => ["pull", "protection", "r
 const edits = ["retag", "criteria", "second_claim", "peer_close", "comment", "links"] as const;
 
 /** Initialize one non-git tracker and inject edits at an observed real operation boundary. */
-async function interleave(boundary: string, edit: typeof edits[number] | "withdrawn" | "aba", twice = false, extraItems = false) {
+async function interleave(boundary: string, edit: typeof edits[number] | "withdrawn" | "aba", twice = false, extraItems = false, changingSelection = false) {
   const root = mkdtempSync(join(tmpdir(), "closeout-revision-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -76,6 +76,11 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
     let currentPr = 1;
     const api: CloseoutApi = { base: "https://api.github.com", next: () => undefined, get: async endpoint => {
       fetches++;
+      if (endpoint.includes("/pulls?")) {
+        return { body: JSON.stringify((injected ? [1, 2] : [1]).map(number => ({
+          number, merged_at: "2099-10-08T00:00:00Z", updated_at: "2099-10-08T00:00:00Z",
+        }))) };
+      }
       const number = Number(/\/pulls\/(\d+)/.exec(endpoint)?.[1]);
       const kind = endpoint.includes("/commits?") ? "commits" : endpoint.includes("/pulls/") ? "pull"
         : endpoint.includes("/protection/") ? "protection" : endpoint.includes("/rules/") ? "rules"
@@ -90,7 +95,8 @@ async function interleave(boundary: string, edit: typeof edits[number] | "withdr
       await observe(`${currentPr}:${kind}`);
       return { body: JSON.stringify(value) };
     } };
-    const report = await runCloseout(root, repo, { pr: ["1", "2"], apply: true }, api, observer);
+    const selector = changingSelection ? { since: "2099-01-01" } : { pr: ["1", "2"] };
+    const report = await runCloseout(root, repo, { ...selector, apply: true }, api, observer);
     const final = (await get(item.id, { depth: "full" }, sdk)).item;
     const history = readFileSync(join(root, "history", `${item.id}.jsonl`), "utf8").trim().split("\n").map(line => JSON.parse(line) as { op: string; author: string; before_hash: string; after_hash: string });
     assert.equal(injected, twice ? 2 : 1);
@@ -155,6 +161,13 @@ test("revision-bound closeout holds same-hash ABA edits across both attempts", a
 
 test("revision-bound closeout retries only its item and isolates its guard from other writes", async () => {
   await interleave("1:pull", "retag", false, true);
+});
+
+test("revision-bound since retry retains attribution for both initial and newly selected PRs", async () => {
+  const report = await interleave("before_close", "retag", false, false, true);
+  assert.deepEqual(report.attribution.map(evidence => evidence.pr), [1, 2]);
+  assert.ok(report.plan.some(row => row.pr === 2 && row.action === "close"));
+  assert.ok(report.checks.some(gate => gate.pr === 2 && gate.ok));
 });
 
 test("closeout refuses a removed authoritative snapshot before fetching or mutating", async () => {

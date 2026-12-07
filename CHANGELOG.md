@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserve closeout attribution for PRs first selected on retry ([pm-github-bq86](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bq86.toon))
 - Preserve first-pass closeout attribution evidence ([pm-github-closeout-attribution-receipt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-closeout-attribution-receipt.toon))
 - Retry transient annotation preflight reads on legacy mirrors ([pm-github-annotation-preflight-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-preflight-retry.toon))
 - Honor the exhausted GitHub quota reset during PR publication ([pm-github-publication-quota-reset](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-quota-reset.toon))

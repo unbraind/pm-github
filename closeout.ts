@@ -26,7 +26,7 @@ export interface CloseoutRow {
   code: CloseoutCode;
 }
 
-/** First-pass attribution reads, separate from item decisions and head checks. */
+/** First observed attribution reads, separate from item decisions and head checks. */
 export interface CloseoutAttributionEvidence {
   pr: number;
   pull_request: "read" | "unavailable";
@@ -640,7 +640,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   }
   const plan: CloseoutRow[] = [];
   const checks: CheckGate[] = [];
-  const attribution: CloseoutAttributionEvidence[] = [];
+  const attribution = new Map<number, CloseoutAttributionEvidence>();
   const closures: { row: CloseoutRow; reason: string; at: string; resolution: string; expectedResult: string; actualResult: string }[] = [];
   const candidates = new Map<string, { row: CloseoutRow; pr: PullRequest; declared: boolean; commitsReadable: boolean }[]>();
   const unreadable = new Map<number, string>();
@@ -649,7 +649,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     try { evidence = await payload(api, `/repos/${repo}/pulls/${number}`); }
     catch (error: unknown) {
       unreadable.set(number, error instanceof CloseoutReadError ? error.message : "Pull-request evidence unavailable or incomplete.");
-      attribution.push({ pr: number, pull_request: "unavailable", commits: "not_attempted" });
+      attribution.set(number, { pr: number, pull_request: "unavailable", commits: "not_attempted" });
       continue;
     }
     const pr = pullRequest(evidence, repo, number);
@@ -671,7 +671,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
       commitRead = error instanceof CloseoutRequestError ? isGithubHttpRefusal(error.cause) ? "refused" : "unavailable" : "incomplete";
     }
     const commitsReadable = commitRead === "read";
-    attribution.push({ pr: number, pull_request: "read", commits: commitRead });
+    attribution.set(number, { pr: number, pull_request: "read", commits: commitRead });
     for (const ref of deliveryReferences(messages.join("\n"), repo, items.keys())) {
       const existing = refs.find(entry => entry.item === ref.item && entry.repo.toLowerCase() === ref.repo.toLowerCase());
       if (existing) existing.declared ||= ref.declared;
@@ -780,7 +780,10 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
     handled.add(id);
     const fresh = await closeoutAttempt(pmRoot, repo, options, api, unblocks, observer, id);
     checks.splice(0, checks.length, ...fresh.checks);
-    // Keep the first attribution observation even when a read succeeds on re-selection.
+    // Keep the first observation for each PR, including PRs first listed by a retry.
+    for (const evidence of fresh.attribution) {
+      if (!attribution.has(evidence.pr)) attribution.set(evidence.pr, evidence);
+    }
     // Native expectHash can fire before the ownership hook. Retain the side-effect
     // receipt only when fresh selection independently confirms the same refusal.
     const replacement = fresh.plan.map(row => priorRefusal?.pr === row.pr && priorRefusal.code === row.code ? priorRefusal : row);
@@ -888,7 +891,7 @@ async function closeoutAttempt(pmPath: string, repo: string | undefined, options
   const finalPlan = retry
     ? [...plan.filter(row => !unblocks.refusals.has(row.item)), ...unblocks.refusals.values()]
     : plan.filter(row => row.item === onlyItem);
-  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, attribution, closed, failed };
+  return { command: "github closeout", repo, dry_run: !apply, plan: finalPlan, checks, attribution: [...attribution.values()], closed, failed };
 }
 
 /** Keep actionable decisions and their checks while counting routine skips by stable code. */

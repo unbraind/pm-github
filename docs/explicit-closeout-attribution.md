@@ -25,8 +25,9 @@ and full or compact TOON. Join it to candidate rows by PR number.
 `pull_request` is `read` or `unavailable`. `commits` is `read`,
 `not_attempted` (for an unreadable or unmerged PR), `refused` (HTTP failure),
 `unavailable` (other request failure), or `incomplete` (unverifiable pages
-or commit data). These are first-pass observations. A later selection can use
-new evidence without replacing the original attribution report.
+or commit data). The report keeps the first observation of each PR. A later
+selection can use new evidence without replacing an earlier observation, and
+PRs first selected by a retry add their own entries.
 
 When attribution is unresolved, all candidates for that item appear in
 `needs_review` plan rows and the item stays open. The closeout PR presents those
