@@ -350,6 +350,13 @@ test("mapState preserves GitHub not-planned closures as canceled pm items", () =
   assert.strictEqual(mapState("closed", "not_planned"), "canceled");
 });
 
+test("parseProvenanceTag only accepts positive safe issue numbers", () => {
+  assert.deepEqual(parseProvenanceTag("gh:owner/repo#9007199254740991"), { repo: "owner/repo", number: Number.MAX_SAFE_INTEGER });
+  for (const number of ["0", "9007199254740992", "9".repeat(310)]) {
+    assert.equal(parseProvenanceTag(`gh:owner/repo#${number}`), undefined, number);
+  }
+});
+
 test("parseProvenanceTag normalizes repository casing", () => {
   assert.deepEqual(parseProvenanceTag("gh:Owner/Repo#123"), {
     repo: "owner/repo",

@@ -772,6 +772,20 @@ publicationTest("earlier armed auto-merge is disabled before a later hold update
   assert.match(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge 7 -R acme\/widgets --disable-auto/);
 }));
 
+publicationTest("closeout cleanup runs as a separate errexit shell", async () => fixture(async f => {
+  const marker = '        run: &closeout_disarm |\n';
+  assert.ok(workflow.includes(marker));
+  const source = workflow.replace(marker, marker + `          if [[ "$PR_DISARM_PHASE" == final ]]; then
+            bash -c 'exit 37'
+            echo "unsafe continuation after cleanup failure"
+            exit 0
+          fi
+`);
+  const result = await f.run([], source);
+  assert.equal(result.code, 37, result.out);
+  assert.doesNotMatch(result.out, /unsafe continuation/);
+}));
+
 publicationTest("informational parked-run failure preserves armed auto-merge through always cleanup", async () => fixture(async f => {
   f.env.APP_DEADLINE = String(Math.floor(Date.now() / 1000) + 600);
   f.env.RUN_LIST_DENIED = "true";

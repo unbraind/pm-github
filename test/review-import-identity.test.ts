@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
 import { init, create, update, get, comments, getItemPath, getHistoryPath, WorkspaceTransactionInterruptedError, listAllComplete } from "@unbrained/pm-cli/sdk";
-import extension, { runImport, parseImportOptions, importGithubAtomic, readGithubImportPlan, resumeGithubImport, listUnfinishedGithubImports, planSync, buildExportPlan, type GhIssue, type GhComment } from "../index.ts";
+import extension, { runImport, parseImportOptions, prepareGithubImport, importGithubAtomic, readGithubImportPlan, resumeGithubImport, listUnfinishedGithubImports, planSync, buildExportPlan, type GhIssue, type GhComment } from "../index.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { importIdentityKeys } from "../import-fidelity.ts";
 import { selectRefreshTargets } from "../refresh.ts";
@@ -224,6 +224,68 @@ test("atomic recovery replays dependency inputs for unchanged items too", async 
   const dependent = (await get(ids.get(8)!, {}, { pmRoot: root })).item;
   assert.deepEqual((dependent.dependencies ?? []).map(edge => ({ id: edge.id, kind: edge.kind })), [{ id: ids.get(7)!, kind: "blocked_by" }]);
   assert.equal(dependent.github_updated_at, issue.updated_at);
+}, false));
+
+test("direct update-only replay preserves the original rows and commits disjoint fresh updates", async () => tracker(async root => {
+  const other = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };
+  const thirdIssue = { ...issue, number: 9, html_url: `https://github.com/${repo}/issues/9` };
+  const first = await linked(root);
+  const second = await linked(root, { github_url: other.html_url });
+  const third = await linked(root, { github_url: thirdIssue.html_url });
+  const prepare = async (rows: GhIssue[]) => {
+    const { items } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
+    const entries = await Promise.all(rows.map(row => prepareGithubImport(row, repo, parseImportOptions({}), undefined,
+      items.find(item => item.github_url === row.html_url), undefined, { items, releases: [], timeline: async () => [] })));
+    return entries.map(entry => { assert.ok(entry); return entry; });
+  };
+  await assert.rejects(importGithubAtomic(root, repo, await prepare([issue, other]), {
+    updateOnly: true,
+    onTransition: context => { if (context.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Original refresh interrupted"); },
+  }), /interrupted/);
+  const [retained] = await listUnfinishedGithubImports(root);
+  assert.ok(retained);
+  const updatedAt = "2025-03-01T00:00:00Z";
+  const untouched = await bytes(root, second.id);
+  const unrelated = await importGithubAtomic(root, repo, await prepare([thirdIssue]), { updateOnly: true });
+  assert.equal(unrelated.updated, 1);
+  assert.equal(unrelated.recovery, undefined);
+  const partial = await prepare([{ ...issue, updated_at: updatedAt }]);
+  await assert.rejects(importGithubAtomic(root, repo, partial, { updateOnly: true }), { code: "github_import_outside_refresh_scope" });
+  assert.deepEqual(await bytes(root, second.id), untouched);
+  assert.equal((await listUnfinishedGithubImports(root))[0]?.transactionId, retained.transactionId);
+  const result = await importGithubAtomic(root, repo, await prepare([
+    { ...issue, updated_at: updatedAt }, { ...other, updated_at: updatedAt }, { ...thirdIssue, updated_at: updatedAt },
+  ]), { updateOnly: true });
+  assert.equal(result.recovery?.transactionId, retained.transactionId);
+  assert.equal(result.updated, 1);
+  assert.equal((await get(first.id, {}, { pmRoot: root })).item.github_updated_at, issue.updated_at);
+  assert.equal((await get(second.id, {}, { pmRoot: root })).item.github_updated_at, other.updated_at);
+  assert.equal((await get(third.id, {}, { pmRoot: root })).item.github_updated_at, updatedAt);
+  assert.deepEqual(await listUnfinishedGithubImports(root), []);
+}, false));
+
+test("direct update-only replay refuses a selected mixed import with pending creates", async () => tracker(async root => {
+  const owner = await linked(root);
+  const unlinked = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };
+  const opts = parseImportOptions({ atomic: true });
+  await assert.rejects(() => captureStderr(() => runImport(repo, root, opts, {
+    resolveToken: () => undefined, fetchIssues: async () => [issue, unlinked], fetchIssueTimeline: async () => [],
+    commitAtomic: (pmRoot, repository, entries) => importGithubAtomic(pmRoot, repository, entries, {
+      onTransition: context => { if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Mixed import interrupted"); },
+    }),
+  })), /interrupted/);
+  const [retained] = await listUnfinishedGithubImports(root);
+  assert.ok(retained);
+  const { items } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
+  const entry = await prepareGithubImport(issue, repo, opts, undefined, items.find(item => item.id === owner.id), undefined,
+    { items, releases: [], timeline: async () => [] });
+  assert.ok(entry);
+  const before = await bytes(root, owner.id);
+  const recoveryFile = join(root, "transactions", "pm-github", `${retained.transactionId}.json`);
+  const original = readFileSync(recoveryFile);
+  await assert.rejects(importGithubAtomic(root, repo, [entry], { updateOnly: true }), { code: "github_import_pending_creates" });
+  assert.deepEqual(readFileSync(recoveryFile), original);
+  assert.deepEqual(await bytes(root, owner.id), before);
 }, false));
 
 test("released refresh plans without mode or target-map fields still replay", async () => tracker(async root => {

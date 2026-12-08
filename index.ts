@@ -894,7 +894,8 @@ export function provenanceTag(repo: string, issueNumber: number): string {
 export function parseProvenanceTag(tag: string): { repo: string; number: number } | undefined {
   const m = /^gh:([^#\s]+)#(\d+)$/.exec(tag.trim());
   if (!m) return undefined;
-  return { repo: m[1].toLowerCase(), number: Number(m[2]) };
+  const number = Number(m[2]);
+  return Number.isSafeInteger(number) && number > 0 ? { repo: m[1].toLowerCase(), number } : undefined;
 }
 
 /**
@@ -1762,6 +1763,8 @@ export interface GithubImportCommitResult {
   updated: number;
   /** Entries covered by a recovered journal; present only when recovered. */
   recoveredItems?: number;
+  /** Retained recovery receipt when a fresh update-only transaction also committed. */
+  recovery?: GithubImportCommitResult;
   /** Required relationship receipts from the original persisted plan. */
   referenceLinks?: readonly LocalIssueReference[];
   /** Dependency receipts from the original persisted plan. */
@@ -2379,14 +2382,19 @@ async function runGithubAtomicImport(pmRoot: string, repo: string, entries: read
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
   const pending = await resumePendingGithubImport(pmRoot, repo, opts, opts.requireFreshSource ? refuseSnapshotRecovery : undefined,
     opts.updateOnly ? new Set(entries.flatMap(entry => entry.match?.id ? [entry.match.id] : [])) : undefined);
-  if (pending) return pending;
-  const { plan, config } = await prepareGithubTransaction(pmRoot, repo, entries, opts, pmRoot, pendingAnnotations);
+  if (pending && !opts.updateOnly) return pending;
+  // The retained plan wins for its own targets. Do not feed stale prepared
+  // entries for those items back into the SDK, or drop unrelated fresh work.
+  const recoveredIds = new Set(pending?.itemIds.values());
+  const fresh = pending ? entries.filter(entry => !recoveredIds.has(entry.match?.id ?? "")) : entries;
+  if (pending && !fresh.length) return pending;
+  const { plan, config } = await prepareGithubTransaction(pmRoot, repo, fresh, opts, pmRoot, pendingAnnotations);
   if (opts.requireGitGate) await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(plan.mutations));
   await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
   const result = await commitGithubImportTransaction(config);
   await removeGithubImportPlan(pmRoot, plan.transactionId);
   failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
-  return result;
+  return pending ? { ...result, recovery: pending } : result;
 }
 
 /** Run the same ordered SDK transaction on a disposable tracker using the source privacy allowlist. @internal */
@@ -2773,7 +2781,13 @@ async function resumePendingGithubImport(pmRoot: string, repo: string, opts: Ato
     if (!record || record.transactionId !== id || typeof record.repo !== "string") throw new GithubImportRecoveryError("github_import_plan_missing", `Transaction ${id} has no readable original plan. Restore its original plan or reconcile its journal before retrying; no new import may start.`);
     if (record.repo.toLowerCase() !== repo.toLowerCase()) continue;
     const originalTargets = validateGithubImportPlan(record);
-    if (selectedIds && originalTargets.size && [...originalTargets.values()].every(itemId => !selectedIds.has(itemId))) continue;
+    if (selectedIds && [...originalTargets.values()].every(itemId => !selectedIds.has(itemId))) continue;
+    if (selectedIds && record.entries.some(entry => !entry.match?.id)) {
+      throw new GithubImportRecoveryError("github_import_pending_creates", `Transaction ${id} includes creates. Resume the original import before refreshing its targets.`);
+    }
+    if (selectedIds && [...originalTargets.values()].some(itemId => !selectedIds.has(itemId))) {
+      throw new GithubImportRecoveryError("github_import_outside_refresh_scope", `Transaction ${id} includes rows outside the refresh selection. Resume its original plan or select all its linked targets.`);
+    }
     records.push(record);
   }
   if (!records.length) return undefined;
@@ -6562,7 +6576,11 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
     return undefined;
   })();
   const parsed = texts.flatMap((text) => parseBlockerReferences(text));
-  const ownKeys = new Set(githubOwnedIdentityKeys(item, peers));
+  const ownership = buildGithubOwnershipIndex(peers);
+  const own = ownershipStateOf(ownership, item);
+  // This is a read-only self filter, not an authorization to mutate an owner.
+  // An item disputing its own identity must not stop other blockers from being checked.
+  const ownKeys = new Set(own.claims.length > 1 ? own.claims : githubOwnedIdentityKeys(item, ownership));
   return resolveBlockerReferences(parsed, itemRepo, fallbackRepo).filter((ref) => !ownKeys.has(ref.key));
 }
 
