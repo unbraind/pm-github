@@ -301,6 +301,49 @@ test("direct update-only replay refuses disjoint prepared input older than the l
   assert.equal(await readGithubImportPlan(root, journal.transactionId), null);
 }, false));
 
+for (const withFresh of [false, true]) {
+  test(`direct update-only replay keeps one receipt for each completed phase (fresh=${withFresh})`, async () => tracker(async root => {
+    const other = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };
+    const previous = await linked(root);
+    const freshOwner = await linked(root, { github_url: other.html_url });
+    const { items } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
+    const prepare = (row: GhIssue) => prepareGithubImport(row, repo, parseImportOptions({}), undefined,
+      items.find(item => item.github_url === row.html_url), undefined, { items, releases: [], timeline: async () => [] });
+    const [original, fresh] = await Promise.all([prepare(issue), prepare(other)]);
+    assert.ok(original && fresh);
+    const before = await bytes(root, previous.id);
+    await assert.rejects(importGithubAtomic(root, repo, [original], { updateOnly: true,
+      onTransition: context => { if (context.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Original refresh interrupted before its first item write"); },
+    }), /interrupted/);
+    const [journal] = await listUnfinishedGithubImports(root);
+    assert.ok(journal);
+    assert.deepEqual(await bytes(root, previous.id), before);
+    if (withFresh) {
+      // Model publication before the SDK journal was created, using the
+      // genuine retained plan from an attempt that did not touch any item.
+      rmSync(join(root, "transactions", "sdk", `${journal.transactionId}.json`));
+      assert.deepEqual(await listUnfinishedGithubImports(root), []);
+      const result = await importGithubAtomic(root, repo, [original, fresh], { updateOnly: true });
+      assert.equal(result.recovered, false);
+      assert.equal(result.recovery?.transactionId, journal.transactionId);
+      assert.equal(result.recoveredItems, undefined);
+      assert.deepEqual(result.referenceLinks, []);
+      assert.deepEqual(result.itemIds, new Map([[7, previous.id], [8, freshOwner.id]]));
+    } else {
+      await assert.rejects(importGithubAtomic(root, repo, [original, { ...fresh, match: undefined }], { updateOnly: true }), /unlinked target/);
+      assert.equal((await listUnfinishedGithubImports(root))[0]?.transactionId, journal.transactionId);
+      assert.deepEqual(await bytes(root, previous.id), before);
+      const result = await importGithubAtomic(root, repo, [original], { updateOnly: true });
+      assert.equal(result.transactionId, journal.transactionId);
+      assert.equal(result.recovered, true);
+      assert.equal(result.recovery, undefined);
+      assert.equal(result.updated, 0);
+    }
+    assert.equal((await get(previous.id, {}, { pmRoot: root })).item.github_updated_at, issue.updated_at);
+    assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  }, false));
+}
+
 test("direct update-only replay refuses a selected mixed import with pending creates", async () => tracker(async root => {
   const owner = await linked(root);
   const unlinked = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };

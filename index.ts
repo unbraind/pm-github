@@ -2382,8 +2382,11 @@ export async function importGithubAtomic(
 async function runGithubAtomicImport(pmRoot: string, repo: string, entries: readonly PreparedGithubImport[],
   opts: AtomicImportOptions, pendingAnnotations?: PendingGithubAnnotations): Promise<GithubImportCommitResult> {
   pmRoot = sdkResolvePmRoot(process.cwd(), pmRoot);
-  const pending = await resumePendingGithubImport(pmRoot, repo, opts, opts.requireFreshSource ? refuseSnapshotRecovery : undefined,
-    opts.updateOnly ? new Set(entries.flatMap(entry => entry.match?.id ? [entry.match.id] : [])) : undefined);
+  const selectedIds = opts.updateOnly ? new Set(entries.map(entry => {
+    if (!entry.match?.id) throw new CommandError("Refresh refuses an unlinked target. Build a plan of existing GitHub mirrors.");
+    return entry.match.id;
+  })) : undefined;
+  const pending = await resumePendingGithubImport(pmRoot, repo, opts, opts.requireFreshSource ? refuseSnapshotRecovery : undefined, selectedIds);
   if (pending && !opts.updateOnly) return pending;
   // The retained plan wins for its own targets. Do not feed stale prepared
   // entries for those items back into the SDK, or drop unrelated fresh work.
@@ -2396,7 +2399,7 @@ async function runGithubAtomicImport(pmRoot: string, repo: string, entries: read
       // runs. Read again under the same lease used by import commits.
       const current = (await readGithubOwnershipSnapshot(pmRoot, [repo])).byId;
       for (const entry of fresh) {
-        const observed = current.get(entry.match?.id ?? "")?.github_updated_at;
+        const observed = current.get(entry.match!.id!)?.github_updated_at;
         const proposed = entry.fidelity?.github_updated_at;
         if (typeof observed === "string" && proposed && Date.parse(observed) > Date.parse(proposed)) {
           throw new GithubImportRecoveryError("github_import_source_drift", `Replayed transaction ${pending.transactionId}, but GitHub issue #${entry.issueNumber} has newer source evidence on the tracker. Fetch current GitHub state before applying fresh updates.`);
