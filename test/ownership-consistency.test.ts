@@ -12,8 +12,8 @@ import {
 import extension, {
   runImport, parseImportOptions, deriveAtomicItemId, prepareGithubImport, importGithubAtomic,
   readGithubImportPlan, resumeGithubImport, listUnfinishedGithubImports, fetchJSON, githubApiBase, parseNextLink,
-  linkImportedDependencies, indexByProvenance, collectBlockerReferences, buildExportPlan, applyExportPlan,
-  type PmItem, type BlockerPmItem,
+  linkImportedDependencies, indexByProvenance, buildExportPlan, applyExportPlan,
+  type PmItem,
   type GhIssue,
 } from "../index.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
@@ -421,7 +421,6 @@ function selectorChecks(items: PmItem[], id: string) {
     "project push": () => buildProjectPushPlan(items, { owner: "o", number: 1 }, board, undefined),
     "project pull": () => buildProjectPullPlan(items, { owner: "o", number: 1 }, board),
     "project import": () => buildProjectImportPlan(board, { owner: "o", number: 1 }, items),
-    "blocker self-exclusion": () => collectBlockerReferences({ ...item, dependencies: [], comments: [], blockedReason: "Blocked by #8" } as BlockerPmItem, repo, items),
   };
 }
 

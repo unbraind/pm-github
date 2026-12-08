@@ -1761,6 +1761,11 @@ jobs:
               echo "::notice title=required_checks_unconfigured::Squash auto-merge unavailable: base branch must require at least one PR CI status check through classic protection or an applicable ruleset; no required check could be verified; the next scheduled run retries."
               return 1
             fi
+            # The queue, not gh's --squash flag, determines how a queued PR lands.
+            if jq -e 'any(.[][] | select(.type == "merge_queue"); (.parameters | try .merge_method catch null) != "SQUASH")' <<< "${rules_json}" >/dev/null; then
+              echo "::notice title=merge_queue_squash_unverified::Squash auto-merge unavailable: every applicable merge queue must explicitly use SQUASH; the next scheduled run retries."
+              return 1
+            fi
             # Required names alone can be loose: GitHub must also enforce freshness.
             # Rulesets expose this directly; classic branch strictness is available
             # on the matching GraphQL rule, not the REST branch summary.

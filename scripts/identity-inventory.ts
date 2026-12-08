@@ -9,6 +9,8 @@ interface Group { file: string; name: string; sites: Site[] }
 const document = "docs/identity-ownership-inventory.md";
 const fields = new Set(["github_url", "github_repo", "github_number", "external_ref"]);
 const additional = new Map([
+  ["index.ts/applyFresh", "Recheck the current source timestamp of unrecovered rows under the import writer lease before applying them."],
+  ["index.ts/runGithubAtomicImport", "Apply disjoint fresh rows after replay under the shared import writer lease and preserve both receipts."],
   ["import-fidelity.ts/parseLegacyGithubDescription", "Shared native declaration parser: ownership and diagnostics use the same URL boundaries and matching positive safe issue numbers."],
   ["import-fidelity.ts/legacyGithubDescriptionIdentity", "Legacy native declaration identity: anchored at description start, first complete issue/PR URL, with trailing punctuation removed. No link-only marker or whole-description match is required."],
   ["import-fidelity.ts/githubLinkReferences", "Reference extraction only: supported link fields expose prose and API URL mentions, never owner claims or an import target."],
