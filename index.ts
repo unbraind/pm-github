@@ -2390,8 +2390,9 @@ async function runGithubAtomicImport(pmRoot: string, repo: string, entries: read
   if (pending && !opts.updateOnly) return pending;
   // The retained plan wins for its own targets. Do not feed stale prepared
   // entries for those items back into the SDK, or drop unrelated fresh work.
+  // Reaching this point with a pending replay requires validated update-only IDs.
   const recoveredIds = new Set(pending?.itemIds.values());
-  const fresh = pending ? entries.filter(entry => !recoveredIds.has(entry.match?.id ?? "")) : entries;
+  const fresh = pending ? entries.filter(entry => !recoveredIds.has(entry.match!.id!)) : entries;
   if (pending && !fresh.length) return pending;
   const applyFresh = async () => {
     if (pending) {
