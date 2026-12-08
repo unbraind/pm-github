@@ -226,7 +226,7 @@ test("resolveBlockerReferences leaves hint-dependent forms unresolved without a 
 
 // Candidate selection ----------------------------------------------------------
 
-test("collectBlockerReferences ignores shared tags but refuses contradictory explicit ownership", () => {
+test("collectBlockerReferences ignores shared tags and only excludes contradictory self claims", () => {
   const item: github.BlockerPmItem = {
     id: "fixture-imported", title: "Imported issue", status: "blocked", github_url: "https://github.com/unbraind/pm-cli/issues/1",
     tags: ["ordinary", "gh:Unbraind/pm-cli#1", "gh:unbraind/pm-web#2"],
@@ -236,7 +236,10 @@ test("collectBlockerReferences ignores shared tags but refuses contradictory exp
     dependencies: [{ id: "github:unbraind/pm-web#2", kind: "blocked_by" }],
     comments: [{ text: "Self: GH-1; actual blocker: #854; other: unbraind/pm-web#854" }],
   };
-  assert.throws(() => github.collectBlockerReferences({ ...item, github_repo: "other/project" }, "other/repo"), { code: "github_import_owner_conflict" });
+  const contradictory = { ...item, github_repo: "other/project", external_ref: "gh:other/repo#43",
+    blockedReason: "other/project#1 and other/repo#43 and other/repo#44" };
+  assert.deepEqual(github.collectBlockerReferences(contradictory, "other/repo").map(ref => ref.key),
+    ["other/project#1", "other/repo#44", "unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences(item, "other/repo").map(ref => ref.key),
     ["unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences({ ...item, github_url: undefined, tags: ["ordinary"] }, "unbraind/pm-cli")

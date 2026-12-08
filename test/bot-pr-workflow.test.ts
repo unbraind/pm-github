@@ -327,10 +327,19 @@ for (const kind of ["sync", "closeout"]) {
     test(`${kind}: ${policy} supplies native freshness without classic strictness`, () => fixture(f => {
       f.env.CLASSIC_STRICT = "false";
       f.env.STRICT_READ_DENIED = "1";
-      f.env.RULE_PAGES = JSON.stringify([[policy === "merge queue" ? { type: "merge_queue" } : { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "CI" }] } }]]);
+      f.env.RULE_PAGES = JSON.stringify([[policy === "merge queue" ? { type: "merge_queue", parameters: { merge_method: "SQUASH" } } : { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "CI" }] } }]]);
       const r = f.execute(kind); assert.equal(r.status, 0, String(r.stderr) + String(r.stdout));
       assert.match(f.receipts(), /pr merge 7 .*--auto --squash/);
       assert.doesNotMatch(f.receipts(), /api graphql/);
+    }));
+  }
+  for (const mergeMethod of ["MERGE", "REBASE", undefined, ["SQUASH"]]) {
+    test(`${kind}: refuses a queue without proven squash (${mergeMethod}) even with strict checks`, () => fixture(f => {
+      f.env.RULE_PAGES = JSON.stringify([[{ type: "merge_queue", parameters: { merge_method: "SQUASH" } }],
+        [{ type: "merge_queue", parameters: Array.isArray(mergeMethod) ? mergeMethod : { merge_method: mergeMethod } }]]);
+      const r = f.execute(kind); assert.equal(r.status, 0, String(r.stderr) + String(r.stdout));
+      assert.match(String(r.stdout), /::notice title=merge_queue_squash_unverified::.*the next scheduled run retries/);
+      assert.doesNotMatch(f.receipts(), /pr merge/);
     }));
   }
   test(`${kind}: unenforced classic strictness cannot supply freshness for loose ruleset checks`, () => fixture(f => {
@@ -342,8 +351,11 @@ for (const kind of ["sync", "closeout"]) {
   }));
   test(`${kind}: unreadable classic freshness refuses auto-merge with a typed notice`, () => fixture(f => {
     f.env.STRICT_READ_DENIED = "1";
+    f.env.CLASSIC_CHECKS = JSON.stringify({ contexts: [], checks: [] });
+    f.env.RULE_PAGES = JSON.stringify([[{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "CI" }] } }]]);
     const r = f.execute(kind); assert.equal(r.status, 0, String(r.stderr) + String(r.stdout));
     assert.match(String(r.stdout), /::notice title=branch_freshness_unverified::/);
+    assert.match(f.receipts(), /api graphql/);
     assert.doesNotMatch(f.receipts(), /pr merge/);
   }));
   test(`${kind}: dispatch denial reports the token diagnostic before auto-merge`, () => fixture(f => {
@@ -436,14 +448,16 @@ for (const kind of ["sync", "closeout"]) {
   }));
   test(`${kind}: ruleset-only required check arms auto-merge after reading both sources`, () => fixture(f => {
     f.env.CLASSIC_CHECKS = JSON.stringify({ contexts: [], checks: [] });
+    f.env.STRICT_READ_DENIED = "1";
     // An inherited requirement on a later API page must still be found.
     f.env.RULE_PAGES = JSON.stringify([[{ type: "pull_request" }], [{ type: "required_status_checks", ruleset_source_type: "Organization",
-      parameters: { required_status_checks: [{ context: "CI", integration_id: 7 }] } }]]);
+      parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "CI", integration_id: 7 }] } }]]);
     const r = f.execute(kind); assert.equal(r.status, 0, String(r.stderr) + String(r.stdout));
     const calls = f.receipts();
     assert.match(calls, /api repos\/acme\/widgets\/branches\/trunk HEAD=/);
     assert.match(calls, /api repos\/acme\/widgets\/rules\/branches\/trunk --paginate --slurp HEAD=/);
     assert.ok(calls.indexOf("rules/branches/trunk") < calls.indexOf("pr merge 7"));
+    assert.doesNotMatch(calls, /api graphql/);
     assert.match(calls, /pr merge 7 .*--auto --squash --match-head-commit [a-f0-9]{40}/);
     assert.doesNotMatch(String(r.stdout), /Squash auto-merge unavailable/);
   }));

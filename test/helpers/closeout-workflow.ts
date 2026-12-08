@@ -304,7 +304,9 @@ cleanup_landing() {
   if [[ -f "$GITHUB_ENV" ]]; then source "$GITHUB_ENV"; fi
   set +a
   if [[ "$status" != 0 || "\${CLOSEOUT_AUTOMERGE_ALLOWED:-}" != true ]]; then
-    ( ${shell("Disarm closeout auto-merge on unsuccessful landing", source)} ) || status=1
+    bash -euo pipefail -s <<'CLOSEOUT_CLEANUP_STEP' || status=$?
+${shell("Disarm closeout auto-merge on unsuccessful landing", source)}
+CLOSEOUT_CLEANUP_STEP
   fi
   exit "$status"
 }
