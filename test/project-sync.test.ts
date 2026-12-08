@@ -1247,7 +1247,10 @@ for (const live of ["stable", "removed", "reassigned"] as const) {
         assert.deepEqual(pushReceipts.map(row => [row.status.outcome, row.trackerTag.outcome]), [["updated", "written"]]);
       } else await assert.rejects(run(), /wrote nothing/);
       const inventory = server.requests.filter(request => request.body.includes("items(first:"));
-      assert.equal(inventory.length, 2);
+      assert.equal(inventory.length, live === "stable" ? 3 : 2);
+      const boundary = server.requests.findIndex(request => request.body.includes("VerifyProjectBinding"));
+      if (live === "stable") assert.ok(server.requests.indexOf(inventory[2]!) < boundary);
+      else assert.equal(boundary, -1);
       const mutations = server.requests.filter(request => request.body.includes("mutation"));
       assert.equal(mutations.length, live === "stable" ? 1 : 0);
     });
