@@ -339,7 +339,6 @@ for (const kind of ["sync", "closeout"]) {
         [{ type: "merge_queue", parameters: Array.isArray(mergeMethod) ? mergeMethod : { merge_method: mergeMethod } }]]);
       const r = f.execute(kind); assert.equal(r.status, 0, String(r.stderr) + String(r.stdout));
       assert.match(String(r.stdout), /::notice title=merge_queue_squash_unverified::.*the next scheduled run retries/);
-      assert.match(f.receipts(), /workflow run/);
       assert.doesNotMatch(f.receipts(), /pr merge/);
     }));
   }

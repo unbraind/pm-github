@@ -239,7 +239,7 @@ test("collectBlockerReferences ignores shared tags and only excludes contradicto
   const contradictory = { ...item, github_repo: "other/project", external_ref: "gh:other/repo#43",
     blockedReason: "other/project#1 and other/repo#43 and other/repo#44" };
   assert.deepEqual(github.collectBlockerReferences(contradictory, "other/repo").map(ref => ref.key),
-    ["other/repo#44", "unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
+    ["other/project#1", "other/repo#44", "unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences(item, "other/repo").map(ref => ref.key),
     ["unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences({ ...item, github_url: undefined, tags: ["ordinary"] }, "unbraind/pm-cli")

@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#236",review-followup
 created_at: "2026-11-12T02:00:10.688Z"
-updated_at: "2026-12-08T02:54:58.978Z"
+updated_at: "2026-12-08T03:08:20.308Z"
 author: codex-github230-1111
-comments[25]{created_at,author,text}:
+comments[26]{created_at,author,text}:
   "2026-11-12T02:01:13.150Z",codex-github230-1111,"Round 7 is the final fix round for #233. This single follow-up consolidates additional review observations, as requested by the orchestrator; it does not assert that every observation reproduces after the round-7 changes. Validate each against the final head, deduplicate covered cases, and retain real SDK must-refuse/must-allow tests plus behavioral revert evidence for any fix.\n\n- [PRRT_kwDOTbN4pM62auBR](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876674): Report import conflicts on the workflow path that produces no tracker diff.\n- [PRRT_kwDOTbN4pM62auBZ](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876686): Validate ambiguous legacy number-only ownership before closeout.\n- [PRRT_kwDOTbN4pM62auBc](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876691): Recover exclusive leases safely when publication succeeds but directory flush fails.\n- [PRRT_kwDOTbN4pM62auBe](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876695): Require an actual matching reference tag before planning tag detachment.\n- [PRRT_kwDOTbN4pM62auBi](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876701): Reconcile contradictory external_ref claims at the import write boundary.\n- [PRRT_kwDOTbN4pM62auBo](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876710): Check partial legacy link markers against an existing repository field.\n- [PRRT_kwDOTbN4pM62auBu](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876718): Avoid retaining an ownership-refused plan when no SDK journal exists.\n- [PRRT_kwDOTbN4pM62auB1](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876728): Scope retained recovery plans to selected refresh IDs without dropping fresh updates.\n- [PRRT_kwDOTbN4pM62auB7](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876736): Handle contradictory identities in blocker self-exclusion; dependency indexing is addressed in round 7.\n- [PRRT_kwDOTbN4pM62auB_](https://github.com/unbraind/pm-github/pull/233#discussion_r4544876746): Use canonical lowercase reference tags in the citation-adoption fixture.\n\nExplicit identity-conflict isolation in closeout and real-tracker dry-run fixtures are already addressed by round 7. Existing curated-reopen, Projects and search follow-ups keep their separate scope. Do not delete append-only tracker evidence or reply to/resolve review threads while implementing this follow-up.\n\nPM: https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-reference-identity-followup.toon"
   "2026-11-12T08:46:16.856Z",codex-github230-1111,"Round 9 corrects this record only: removed the auxiliary gh reference to PR 233 so its identity agrees with issue 236. The PR is retained as a docs link. Existing history and the deferred implementation scope are unchanged."
   "2026-11-12T10:16:19.276Z",codex-github230-1111,"The priority dependency-index ambiguity from issue 236 is addressed in PR 233 round 10: a second claimant through external_ref is included by shared githubOwnershipClaims, reports ambiguous_github_dependency_owner, and writes no edge. Regression coverage uses real SDK trackers and also checks endpoint ownership under the native mutation lock. Other deferred observations retain their existing scope."
@@ -34,7 +34,8 @@ comments[25]{created_at,author,text}:
   "2026-12-07T22:59:33.051Z",codex-sol,"Verified fb02b81 first. PRs #233 and #328 cover dependency ambiguity, conflict reporting, legacy ownership, mutation ownership, durable publication, tag detachment and fixture improvements. Remaining changes belong to parseProvenanceTag, collectBlockerReferences and runGithubAtomicImport recovery. Curated completion-date provenance has a separate existing item."
   "2026-12-07T23:18:52.457Z",codex-sol,The linked identity selection passed four cases; the expanded direct SDK replay selection passed both tests. Reverting tag bounds and contradictory self-exclusion fails their focused tests. Reverting selection fencing applies a journal outside scope. A retained replay must only consume its own rows and must not drop disjoint fresh updates. Curated completion-date provenance stays in the separately tracked item.
   "2026-12-08T02:54:58.978Z",codex-sol,Named local suites passed 655 of 655. Independently restoring the early replay return failed the mixed replay and fresh-update regression. The selected mixed-import case refuses before changing either the retained plan or the existing item history.
-files[24]{path,scope}:
+  "2026-12-08T03:07:53.175Z",codex-sol,"Exact-head review: source time is rechecked under the import writer lease after replay. The combined receipt preserves recovered item IDs, citation edges and counts. Blocker filtering uses actual owner locators without suppressing synthetic conflicting references. Invalid numbers cannot authorize a provenance claim and their reserved tag syntax is not exported as labels. All 15 focused cases passed. Restoring the previous implementation failed four targeted regressions. The pending-annotation finding cannot reproduce: precomputed annotations only enter the full-import caller, which returns before splitting after replay."
+files[25]{path,scope}:
   .github/workflows/pm-github-sync.yml,project
   closeout.ts,project
   durable-state.ts,project
@@ -44,6 +45,7 @@ files[24]{path,scope}:
   import-ownership.ts,project
   index.ts,project
   refresh.ts,project
+  scripts/identity-inventory.ts,project
   test/blockers.test.ts,project
   test/cited-issue-adoption.test.ts,project
   test/closeout-revision.test.ts,project
@@ -59,13 +61,14 @@ files[24]{path,scope}:
   test/review-import-identity.test.ts,project
   test/scoped-ownership.test.ts,project
   test/smoke.test.ts,project
-tests[6]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[7]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/durable-state.test.ts test/import-conflict-report.test.ts,project,codex-agent,"2026-12-01T00:11:04.856Z",local_mutation,fix/import-identity-edge-cases
   node --test --test-concurrency=2 --test-name-pattern='visible plan survives|staging names are removed|adoption refuses fused|unsafe mentions skip|dependent update|exclusive collision|lease and breaker|Failed exclusive flush|staging removal errors|release a live lease' test/durable-recovery.test.ts test/durable-state.test.ts test/cited-issue-adoption.test.ts test/closeout-revision.test.ts,project,codex-agent,"2026-12-01T04:01:42.066Z",local_mutation,fix/import-identity-edge-cases
   node --test --test-concurrency=2 --test-name-pattern='retry_handled|retry_separate_pr|retry_changed|revision_then_foreign|every retained plan is durable|replay directory sync failure|visible plan survives|direct delivery evidence|Raw URL control|Only URL path' test/closeout-revision.test.ts test/durable-recovery.test.ts test/github-url.test.ts,project,codex-agent,"2026-12-01T07:11:29.071Z",local_mutation,fix/import-identity-edge-cases
   node --test --test-name-pattern='raw evidence page' test/closeout-revision.test.ts,project,codex-agent,"2026-12-01T07:15:43.995Z",local_mutation,fix/import-identity-edge-cases
   "node --test --test-concurrency=2 --test-name-pattern='owner_corrected|owner_still_foreign|sync fails before any journal|ownership lease contention|replay directory sync failure|every retained plan is durable|dependent update: (foreign|revision_then_foreign|retry_handled)' test/durable-recovery.test.ts test/closeout-revision.test.ts",project,codex-agent,"2026-12-01T10:05:39.361Z",local_mutation,fix/import-identity-edge-cases
   "node --test --test-name-pattern=\"direct update-only replay|collectBlockerReferences ignores|parseProvenanceTag\" test/review-import-identity.test.ts test/blockers.test.ts test/smoke.test.ts",project,codex-sol,"2026-12-07T23:09:15.260Z",local_mutation,fix/import-identity-and-squash-queue
+  "node --test --test-concurrency=2 --test-name-pattern=\"direct update-only replay|collectBlockerReferences ignores|parseProvenanceTag|label-map to exported\" test/review-import-identity.test.ts test/blockers.test.ts test/smoke.test.ts",project,codex-sol,"2026-12-08T03:07:58.556Z",local_mutation,fix/import-identity-and-squash-queue
 docs[7]:
   - path: .agents/pm/issues/pm-github-curated-reopen-followup.toon
     scope: project

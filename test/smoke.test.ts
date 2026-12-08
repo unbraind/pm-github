@@ -915,7 +915,7 @@ test("buildExportPlan applies --label-map to exported labels, dropping provenanc
       {
         id: "pm-1",
         title: "Linked",
-        tags: ["bug", "gh:owner/repo#42"],
+        tags: ["bug", "gh:owner/repo#42", "gh:owner/repo#0", " gh:owner/repo#9007199254740992 ", "gh:general"],
         status: "open",
       },
       {
@@ -929,7 +929,7 @@ test("buildExportPlan applies --label-map to exported labels, dropping provenanc
     labelMap,
   );
   // Provenance tag dropped, "bug" translated.
-  assert.deepEqual(plan[0].payload.labels, ["kind/bug"]);
+  assert.deepEqual(plan[0].payload.labels, ["kind/bug", "gh:general"]);
   // "enhancement" translated, "question" passed through.
   assert.deepEqual(plan[1].payload.labels, ["kind/enhancement", "question"]);
 });

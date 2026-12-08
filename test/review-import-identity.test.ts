@@ -1,4 +1,4 @@
-import { seedExistingItem } from "./helpers/import-mirror.ts";
+import { createImportMirror, seedExistingItem } from "./helpers/import-mirror.ts";
 /** Review regressions use real isolated SDK trackers; only GitHub transport is supplied. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
-import { init, create, update, get, comments, getItemPath, getHistoryPath, WorkspaceTransactionInterruptedError, listAllComplete } from "@unbrained/pm-cli/sdk";
+import { init, create, update, get, comments, mutateItem, readSettings, getItemPath, getHistoryPath, WorkspaceTransactionInterruptedError, listAllComplete } from "@unbrained/pm-cli/sdk";
 import extension, { runImport, parseImportOptions, prepareGithubImport, importGithubAtomic, readGithubImportPlan, resumeGithubImport, listUnfinishedGithubImports, planSync, buildExportPlan, type GhIssue, type GhComment } from "../index.ts";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { importIdentityKeys } from "../import-fidelity.ts";
@@ -229,7 +229,8 @@ test("atomic recovery replays dependency inputs for unchanged items too", async 
 test("direct update-only replay preserves the original rows and commits disjoint fresh updates", async () => tracker(async root => {
   const other = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };
   const thirdIssue = { ...issue, number: 9, html_url: `https://github.com/${repo}/issues/9` };
-  const first = await linked(root);
+  const first = (await createImportMirror({ title: "Native mirror", tags: `gh:${repo}#7` }, { pmRoot: root })).item;
+  const citation = (await create({ title: "Deliverable", type: "Task", tags: `gh:${repo}#7` }, { pmRoot: root })).item;
   const second = await linked(root, { github_url: other.html_url });
   const third = await linked(root, { github_url: thirdIssue.html_url });
   const prepare = async (rows: GhIssue[]) => {
@@ -238,7 +239,9 @@ test("direct update-only replay preserves the original rows and commits disjoint
       items.find(item => item.github_url === row.html_url), undefined, { items, releases: [], timeline: async () => [] })));
     return entries.map(entry => { assert.ok(entry); return entry; });
   };
-  await assert.rejects(importGithubAtomic(root, repo, await prepare([issue, other]), {
+  const edges = [{ issue: 7, item: first.id, local_item: citation.id, kind: "related" as const }];
+  const [firstEntry, secondEntry] = await prepare([issue, other]);
+  await assert.rejects(importGithubAtomic(root, repo, [{ ...firstEntry!, localReferences: edges }, secondEntry!], {
     updateOnly: true,
     onTransition: context => { if (context.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Original refresh interrupted"); },
   }), /interrupted/);
@@ -257,11 +260,45 @@ test("direct update-only replay preserves the original rows and commits disjoint
     { ...issue, updated_at: updatedAt }, { ...other, updated_at: updatedAt }, { ...thirdIssue, updated_at: updatedAt },
   ]), { updateOnly: true });
   assert.equal(result.recovery?.transactionId, retained.transactionId);
+  assert.equal(result.recovered, true);
+  assert.equal(result.recoveredItems, 2);
+  assert.deepEqual(result.referenceLinks, edges);
+  assert.deepEqual(result.itemIds, new Map([[7, first.id], [8, second.id], [9, third.id]]));
   assert.equal(result.updated, 1);
   assert.equal((await get(first.id, {}, { pmRoot: root })).item.github_updated_at, issue.updated_at);
   assert.equal((await get(second.id, {}, { pmRoot: root })).item.github_updated_at, other.updated_at);
   assert.equal((await get(third.id, {}, { pmRoot: root })).item.github_updated_at, updatedAt);
   assert.deepEqual(await listUnfinishedGithubImports(root), []);
+}, false));
+
+test("direct update-only replay refuses disjoint prepared input older than the live source revision", async () => tracker(async root => {
+  const other = { ...issue, number: 8, html_url: `https://github.com/${repo}/issues/8` };
+  const recoveredOwner = await linked(root);
+  const freshOwner = await linked(root, { github_url: other.html_url });
+  const { items } = await listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true });
+  const prepare = (row: GhIssue) => prepareGithubImport(row, repo, parseImportOptions({}), undefined,
+    items.find(item => item.github_url === row.html_url), undefined, { items, releases: [], timeline: async () => [] });
+  const [retained, fresh] = await Promise.all([prepare(issue), prepare(other)]);
+  assert.ok(retained && fresh);
+  await assert.rejects(importGithubAtomic(root, repo, [retained], {
+    updateOnly: true,
+    onTransition: context => { if (context.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Original refresh interrupted"); },
+  }), /interrupted/);
+  const [journal] = await listUnfinishedGithubImports(root);
+  assert.ok(journal);
+  const newer = "2025-03-01T00:00:00Z";
+  await mutateItem({ pmRoot: root, id: freshOwner.id, settings: await readSettings(root), author: "peer", op: "update",
+    mutate: document => {
+      document.metadata.github_updated_at = newer;
+      return { changedFields: ["github_updated_at"] };
+    } });
+  const witness = await bytes(root, freshOwner.id);
+  await assert.rejects(importGithubAtomic(root, repo, [retained, fresh], { updateOnly: true }),
+    { code: "github_import_source_drift", message: /Replayed transaction.*newer source evidence/ });
+  assert.equal((await get(recoveredOwner.id, {}, { pmRoot: root })).item.github_updated_at, issue.updated_at);
+  assert.deepEqual(await bytes(root, freshOwner.id), witness);
+  assert.deepEqual(await listUnfinishedGithubImports(root), []);
+  assert.equal(await readGithubImportPlan(root, journal.transactionId), null);
 }, false));
 
 test("direct update-only replay refuses a selected mixed import with pending creates", async () => tracker(async root => {

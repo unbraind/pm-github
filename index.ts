@@ -882,6 +882,8 @@ export function provenanceTag(repo: string, issueNumber: number): string {
   return `gh:${repo.toLowerCase()}#${issueNumber}`;
 }
 
+const githubProvenanceTagShape = /^gh:([^#\s]+)#(\d+)$/;
+
 /**
  * Parse a `gh:owner/repo#N` provenance tag back into its repo and issue number.
  *
@@ -892,7 +894,7 @@ export function provenanceTag(repo: string, issueNumber: number): string {
  * @returns The parsed repo (lowercased) and number, or `undefined`.
  */
 export function parseProvenanceTag(tag: string): { repo: string; number: number } | undefined {
-  const m = /^gh:([^#\s]+)#(\d+)$/.exec(tag.trim());
+  const m = githubProvenanceTagShape.exec(tag.trim());
   if (!m) return undefined;
   const number = Number(m[2]);
   return Number.isSafeInteger(number) && number > 0 ? { repo: m[1].toLowerCase(), number } : undefined;
@@ -1755,7 +1757,7 @@ async function importContextVersions(pmRoot: string, entries: readonly PreparedG
 export interface GithubImportCommitResult {
   /** Stable transaction identifier that owns the journal. */
   transactionId: string;
-  /** True when a durable journal was resumed instead of newly committed. */
+  /** True when this invocation resumed any durable journal. */
   recovered: boolean;
   /** New items created by a fresh (non-recovered) transaction. */
   imported: number;
@@ -2388,13 +2390,35 @@ async function runGithubAtomicImport(pmRoot: string, repo: string, entries: read
   const recoveredIds = new Set(pending?.itemIds.values());
   const fresh = pending ? entries.filter(entry => !recoveredIds.has(entry.match?.id ?? "")) : entries;
   if (pending && !fresh.length) return pending;
-  const { plan, config } = await prepareGithubTransaction(pmRoot, repo, fresh, opts, pmRoot, pendingAnnotations);
-  if (opts.requireGitGate) await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(plan.mutations));
-  await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
-  const result = await commitGithubImportTransaction(config);
-  await removeGithubImportPlan(pmRoot, plan.transactionId);
-  failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
-  return pending ? { ...result, recovery: pending } : result;
+  const applyFresh = async () => {
+    if (pending) {
+      // Another refresh can commit a newer source observation while recovery
+      // runs. Read again under the same lease used by import commits.
+      const current = (await readGithubOwnershipSnapshot(pmRoot, [repo])).byId;
+      for (const entry of fresh) {
+        const observed = current.get(entry.match?.id ?? "")?.github_updated_at;
+        const proposed = entry.fidelity?.github_updated_at;
+        if (typeof observed === "string" && proposed && Date.parse(observed) > Date.parse(proposed)) {
+          throw new GithubImportRecoveryError("github_import_source_drift", `Replayed transaction ${pending.transactionId}, but GitHub issue #${entry.issueNumber} has newer source evidence on the tracker. Fetch current GitHub state before applying fresh updates.`);
+        }
+      }
+    }
+    const { plan, config } = await prepareGithubTransaction(pmRoot, repo, fresh, opts, pmRoot, pendingAnnotations);
+    if (opts.requireGitGate) await assertGithubImportGitGate(await readGithubWorkspace(pmRoot), githubImportBodyReplacements(plan.mutations));
+    await persistGithubImportPlan(pmRoot, plan, opts.onPlanStaged);
+    const result = await commitGithubImportTransaction(config);
+    await removeGithubImportPlan(pmRoot, plan.transactionId);
+    failClosedOnPlanDivergence(opts.gate === true, 0, 0, result.commentWriteFailures ?? 0);
+    if (!pending) return result;
+    return {
+      ...result, recovery: pending,
+      recovered: result.recovered || pending.recovered,
+      ...(pending.recoveredItems !== undefined ? { recoveredItems: pending.recoveredItems } : {}),
+      itemIds: new Map([...pending.itemIds, ...result.itemIds]),
+      referenceLinks: [...pending.referenceLinks ?? [], ...result.referenceLinks ?? []],
+    };
+  };
+  return pending ? withGithubOwnershipLock(pmRoot, applyFresh) : applyFresh();
 }
 
 /** Run the same ordered SDK transaction on a disposable tracker using the source privacy allowlist. @internal */
@@ -5855,7 +5879,7 @@ function itemToGithubPayload(item: PmItem, labelMap?: Map<string, string>, statu
   // are stripped, but only via strict anchored matching — user labels that
   // merely contain similar text (e.g. `gh-project-notes`) are preserved.
   const labels = (item.tags ?? []).filter(
-    (t) => !parseProvenanceTag(t) && !parseProjectItemTag(t),
+    (t) => !githubProvenanceTagShape.test(t.trim()) && !parseProjectItemTag(t),
   );
   return {
     title: item.title ?? "(untitled)",
@@ -6580,7 +6604,7 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   const own = ownershipStateOf(ownership, item);
   // This is a read-only self filter, not an authorization to mutate an owner.
   // An item disputing its own identity must not stop other blockers from being checked.
-  const ownKeys = new Set(own.claims.length > 1 ? own.claims : githubOwnedIdentityKeys(item, ownership));
+  const ownKeys = new Set(own.claims.length > 1 ? own.owners : githubOwnedIdentityKeys(item, ownership));
   return resolveBlockerReferences(parsed, itemRepo, fallbackRepo).filter((ref) => !ownKeys.has(ref.key));
 }
 
