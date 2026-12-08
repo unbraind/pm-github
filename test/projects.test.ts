@@ -77,7 +77,7 @@ test("project indexes omit redacted content and tolerate missing local provenanc
   assert.equal(indexProjectItemsByIssue([{ id: "no-number", content: { typename: "Issue", title: "", repo: "acme/widgets" } }]).size, 0);
 });
 
-test("push planning links live issue cards and fences stale tags, with or without Status", () => {
+test("push planning links live issue cards and treats stale tags as unbound, with or without Status", () => {
   const board: ProjectItem[] = [{ id: "issue", content: { typename: "Issue", title: "", repo: "acme/widgets", number: 7 } }];
   const local = [
     null, {}, { id: "default" },
@@ -91,9 +91,10 @@ test("push planning links live issue cards and fences stale tags, with or withou
   assert.equal(plan.entries[1].action, "link-card");
   assert.equal(plan.entries[1].itemId, "issue");
   assert.equal(plan.entries[1].targetOptionId, undefined);
-  assert.equal(plan.entries[2].action, "blocked");
-  assert.equal(plan.entries[2].itemId, "gone");
-  assert.match(plan.entries[2].reason!, /card missing from the live board/);
+  assert.equal(plan.entries[2].action, "add-draft");
+  assert.equal(plan.entries[2].itemId, undefined);
+  const noAdd = buildProjectPushPlan(local, REF, board, undefined, { addMissing: false });
+  assert.equal(noAdd.entries[2].action, "noop");
   const unmapped = buildProjectPushPlan([{ id: "linked", status: "blocked", github_url: "https://github.com/acme/widgets/issues/7", tags: ["gh:acme/widgets#7"] }], REF, board, STATUS_FIELD);
   assert.equal(unmapped.entries[0].action, "link-card");
   assert.equal(unmapped.entries[0].targetOptionId, undefined);
@@ -253,7 +254,7 @@ test("push action documentation covers tag repair and both attachment fences", (
   assert.match(link, /Status already matches/);
   assert.match(link, /no Status field/);
   assert.match(link, /no mapped option/);
-  assert.match(blocked, /tag points to a card missing from the live inventory/);
+  assert.match(blocked, /multiple live cards claim the item/);
   assert.match(blocked, /opaque card prevents proving that an owned issue is absent/);
 });
 

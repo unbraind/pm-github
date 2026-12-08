@@ -9,6 +9,7 @@ interface Group { file: string; name: string; sites: Site[] }
 const document = "docs/identity-ownership-inventory.md";
 const fields = new Set(["github_url", "github_repo", "github_number", "external_ref"]);
 const additional = new Map([
+  ["projects.ts/missingProjectItemTags", "A tag binds a live card only. Missing-card tags can be replaced during a confirmed push without granting authority over any other board."],
   ["index.ts/applyFresh", "Recheck the current source timestamp of unrecovered rows under the import writer lease before applying them."],
   ["index.ts/runGithubAtomicImport", "Apply disjoint fresh rows after replay under the shared import writer lease and preserve both receipts."],
   ["import-fidelity.ts/parseLegacyGithubDescription", "Shared native declaration parser: ownership and diagnostics use the same URL boundaries and matching positive safe issue numbers."],

@@ -1,4 +1,4 @@
-import { projectStatusResponse } from "./helpers/project-status-response.ts";
+import { projectBindingResponse, projectStatusResponse } from "./helpers/project-status-response.ts";
 /** Ownership races and defensive boundaries use native non-git SDK trackers. */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -49,11 +49,10 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
   assert.equal(plan.action, "add-issue");
   let peerBytes = bytes(root, item);
   let attached = false;
+  const card = { id: "ATTACHED_NODE", content: { __typename: "Issue", number: 7, repository: { nameWithOwner: repo } } };
   await withMockGithub(async (_request, response, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("items(first:")) jsonResponse(response, 200, { data: { node: { items: { nodes: attached ? [{
-      id: "ATTACHED_NODE", content: { __typename: "Issue", number: 7, repository: { nameWithOwner: repo } },
-    }] : [], pageInfo: { hasNextPage: false } } } } });
+    if (query.includes("items(first:")) jsonResponse(response, 200, { data: { node: { items: { nodes: attached ? [card] : [], pageInfo: { hasNextPage: false } } } } });
     else if (query.includes("issueOrPullRequest")) {
       if (clear) { await change(root, item.id!, {}, ["github_url"]); peerBytes = bytes(root, item); }
       jsonResponse(response, 200, { data: { repository: { issueOrPullRequest: { id: "ISSUE_NODE" } } } });
@@ -61,6 +60,7 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
       attached = true;
       jsonResponse(response, 200, { data: { addProjectV2ItemById: { item: { id: "ATTACHED_NODE" } } } });
     }
+    else if (query.includes("VerifyProjectBinding")) jsonResponse(response, 200, projectBindingResponse(variables.card, meta, attached ? [card] : []));
     else if (query.includes("nodes(ids:")) jsonResponse(response, 200, projectStatusResponse(variables.ids, meta, [{ id: "ATTACHED_NODE" }]));
     else jsonResponse(response, 200, { data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "ATTACHED_NODE" } } } });
   }, async server => {
@@ -72,7 +72,7 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
       assert.deepEqual(bytes(root, item), peerBytes);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.tags!.some(tag => tag.startsWith("gh-project:")), false);
     } else {
-      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 7);
+      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 10);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.github_url, issueUrl);
       assert.ok((await get(item.id!, {}, { pmRoot: root })).item.tags!.includes(projectItemTag(ref, "ATTACHED_NODE")));
     }
@@ -102,15 +102,18 @@ for (const removeTag of [false, true]) test(`a zero-owner board status needs its
 test("zero-owner draft creation remains authorized without an issue link or existing board tag", async () => tracker(async root => {
   const item = await native(root), plan = buildProjectPushPlan([item], ref, [], meta.statusField).entries[0]!;
   assert.equal(plan.action, "add-draft");
+  const draft = { id: "DRAFT_NODE", content: { __typename: "DraftIssue", body: "" } };
   await withMockGithub((_request, response, body) => {
     const { query, variables } = JSON.parse(body);
+    if (query.includes("addProjectV2DraftIssue")) draft.content.body = variables.b;
     jsonResponse(response, 200, query.includes("items(first:") ? { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } }
-      : query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, [{ id: "DRAFT_NODE" }])
+      : query.includes("VerifyProjectBinding") ? projectBindingResponse(variables.card, meta, [draft])
+      : query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, [draft])
       : { data: query.includes("addProjectV2DraftIssue") ? { addProjectV2DraftIssue: { projectItem: { id: "DRAFT_NODE" } } }
       : { updateProjectV2ItemFieldValue: { projectV2Item: { id: "DRAFT_NODE" } } } });
   }, async server => {
     const result = await applyPushEntry(plan, meta, ref, new Map([[item.id!, item]]), root, "fixture", []);
-    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 4);
+    assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 6);
     const after = (await listAllComplete({ includeBody: true }, { pmRoot: root })).items[0]!;
     for (const field of ["title", "type", "created_at", "body"] as const) assert.equal(after[field], item[field]);
     assert.ok(after.tags!.includes(projectItemTag(ref, "DRAFT_NODE")));

@@ -848,8 +848,14 @@ same item. Preview and apply skip matching content and mapped status, and an
 already-closed item keeps its closure and history on repeat.
 Project import and pull require one-to-one links between board cards and tracker
 items. Ambiguity during planning stops preview and apply before writes.
+Both modes first execute the planned native mutations on a disposable tracker
+with the real workflow policy. A refused step stops the batch before native
+item changes. A mapping to the canonical closed status uses native close with
+a factual reason after any required create or content update. Other mappings
+use native create or update and remain subject to tracker policy.
 Native writes recheck the planned card against the current tracker links.
-If another item claims the card or the link moves after planning, the affected
+An update also refuses a newer edit to a content field it would replace.
+If a claim, link, or such an edit changes after planning, the affected
 mutation stops and a fresh plan is required. Completed actions remain in place.
 Projects import and sync recheck the planned board Status and its field options
 in one GraphQL query before each guarded write. Imports and pulls check the board
@@ -882,8 +888,8 @@ Bidirectionally sync pm items and a board. **Safe by default**: with no `--apply
 
 Before attaching a card, push takes the workspace ownership lease and checks the
 complete live board and tracker. A second apply of an older plan reuses a card
-the first apply linked. A tracker tag pointing to a missing card or a card with
-another tracker claimant blocks writes for that item. An existing issue card can
+the first apply linked. A missing card is not a live binding. Competing claims
+on a live card still block writes for that item. An existing issue card can
 have its tracker tag repaired without changing Status.
 
 When applying both directions, a push binding block or a failed push recheck
@@ -910,8 +916,12 @@ with both a confirmed effect and a failure. For example, a confirmed draft and
 saved tracker tag remain visible when Status is refused. An acknowledged issue
 attachment counts only after the live board confirms the returned card and
 wrapped issue. Once confirmed, Status may precede the tracker tag because the
-issue already has native provenance. An untagged card is rechecked before
-saving its tracker tag. A divergent Status not authorized by the original plan
+issue already has native provenance. A targeted read checks the card and its
+wrapped content immediately before saving a tracker tag and again after the
+write. A failed verification leaves the tag outcome unknown. A tag is unbound
+only when a complete inventory confirms the card is absent. Before replacing
+stale tags or linking wrapped content, the locked writer checks the complete
+inventory again for revived or competing cards. A divergent Status not authorized by the original plan
 is skipped, not reported as unchanged. If ownership changes during the Status request and
 blocks the tag, the receipt still reports the confirmed Status and failed tag
 separately. Such a row counts as both pushed and failed. The existing

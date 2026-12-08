@@ -476,7 +476,7 @@ export async function mutateGithubOwnedItem(pmRoot: string, target: GithubOwnedT
 export async function withGithubItemConsistency<T>(
   pmRoot: string, id: string | undefined, expected: readonly string[], run: () => Promise<T>,
   check?: (item: PmItem, peers: readonly PmItem[], phase: "before" | "after") => void,
-  checkBeforeWrite?: (item: PmItem | null) => Promise<void>,
+  checkBeforeWrite?: (item: PmItem | null, peers: readonly PmItem[]) => Promise<void>,
 ): Promise<T> {
   return withGithubOwnershipLock(pmRoot, () => withGithubOwnershipHooks(pmRoot, "github-board-owner", "github-board-owner-delegate", async context => {
     if (id === undefined ? context.operation !== "create" : (context.before ?? context.after)?.metadata.id !== id) return;
@@ -489,6 +489,6 @@ export async function withGithubItemConsistency<T>(
       if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new GithubImportOwnershipError(item.id, expected.join(" versus ") || "original unowned project item", keys);
       check?.(item, peers.items, phase);
     }
-    await checkBeforeWrite?.(context.before && { ...context.before.metadata, body: context.before.body });
+    await checkBeforeWrite?.(context.before && { ...context.before.metadata, body: context.before.body }, peers.items);
   }, run));
 }

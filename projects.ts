@@ -73,6 +73,8 @@ export interface ProjectItemContent {
   typename: "DraftIssue" | "Issue" | "PullRequest" | "Unknown";
   title: string;
   body?: string;
+  /** Draft content node ID, distinct from the project card ID. */
+  nodeId?: string;
   /** Issue/PR number (absent for draft issues). */
   number?: number;
   url?: string;
@@ -379,6 +381,14 @@ export function indexPmByProjectItem(
   return index;
 }
 
+/** Return board tag atoms whose cards are absent from this inventory. */
+export function missingProjectItemTags(item: PmItemLike, ref: ProjectRef, liveIds: ReadonlySet<string>): string[] {
+  return (item.tags ?? []).filter(tag => {
+    const link = parseProjectItemTag(tag);
+    return link?.owner === ref.owner.toLowerCase() && link.number === ref.number && !liveIds.has(link.itemId);
+  });
+}
+
 /**
  * Index pm items by consistent unique GitHub issue ownership.
  *
@@ -436,7 +446,7 @@ export function indexProjectItemsByIssue(
  *   board.
  * - `link-card` — add the missing tracker tag to a known card when its Status already matches,
  *   there is no Status field, or there is no mapped option.
- * - `blocked` — the tracker tag points to a card missing from the live inventory, or an
+ * - `blocked` — multiple live cards claim the item, or an
  *   opaque card prevents proving that an owned issue is absent.
  * - `noop` — no write needed; carried so dry-run output can show why.
  */
@@ -550,6 +560,7 @@ export function buildProjectPushPlan(
   if (!opts.quietOwnership) warnGithubOwnershipScope(ownership, selected);
   const linkedItems: PmItemLike[] = [];
   const byProjectItem = indexProjectItemMap(projectItems);
+  const liveIds = new Set(byProjectItem.keys());
   const byIssue = indexProjectItemsByIssue(projectItems);
   const draftsByKey = indexProjectDraftMarkers(projectItems);
 
@@ -563,15 +574,16 @@ export function buildProjectPushPlan(
 
     // Find the existing project item this pm item maps to: first by project
     // provenance tag, then by the issue it wraps (if issue-linked).
-    const tags = indexPmByProjectItem([item], ref);
+    const missing = new Set(missingProjectItemTags(item, ref, liveIds));
+    const tags = indexPmByProjectItem([{ ...item, tags: (item.tags ?? []).filter(tag => !missing.has(tag)) }], ref);
     const keys = githubOwnedIdentityKeys(item, ownership);
     const [repository, number] = keys[0]?.split("#") ?? [];
     const issueKey = repository && number ? { repo: repository, number: Number(number) } : undefined;
     const identity = { pmId: item.id, title, ...(issueKey ? { issueRepo: issueKey.repo, issueNumber: issueKey.number } : {}) };
     const taggedId = tags.keys().next().value;
-    if (tags.size > 1 || (taggedId && !byProjectItem.has(taggedId))) {
+    if (tags.size > 1) {
       entries.push({ ...identity, action: "blocked", itemId: taggedId,
-        reason: tags.size > 1 ? "Multiple project cards claim the same tracker item." : "The tracker item's board tag points to a card missing from the live board. Verify the binding before pushing." });
+        reason: "Multiple project cards claim the same tracker item." });
       continue;
     }
     const linked = taggedId ? byProjectItem.get(taggedId) : issueKey && byIssue.get(`${issueKey.repo}#${issueKey.number}`);
