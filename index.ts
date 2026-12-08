@@ -8329,6 +8329,7 @@ export function projectStatusEditedSince(file: string, baseline: fs.BigIntStats 
 
 interface ProjectNativeGuard {
   verifyBoard: () => Promise<unknown>;
+  verifyContent?: (item: PmItem) => void;
   statuses?: GithubStatusRegistry;
   planned?: NativeProjectStatus;
   history?: ProjectHistoryBaseline;
@@ -8343,6 +8344,7 @@ async function guardedProjectNativeWrite<T extends { item: PmItem }>(
   const binding = getProjectWriteBinding(entry)!;
   let verified = false;
   const verifyTracker = (item: PmItem) => {
+    guard.verifyContent?.(item);
     if (!guard.planned) return;
     assertProjectStatusUnchanged("Tracker item", guard.planned, nativeProjectStatus(item, guard.statuses));
     if (id && guard.history && projectStatusEditedSince(
@@ -8396,7 +8398,11 @@ function planProjectImportUpdate(entry: ImportPlanEntry, current: PmItem, descri
   const changesCloseReason = writesCloseReason && typeof current.close_reason === "string" && current.close_reason !== closeReason;
   const needsUpdate = updatesContent || (!mapsToClose && statusChanged) || changesCloseReason;
   if (!needsUpdate && !closeAfterUpdate) return undefined;
-  return { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate };
+  const expectedContent = new Map<string, readonly [unknown, unknown]>([["title", [current.title, entry.title]]]);
+  if (replacesDescription) expectedContent.set("description", [current.description, description]);
+  if (entry.body) expectedContent.set("body", [current.body, entry.body]);
+  if (writesCloseReason) expectedContent.set("close_reason", [current.close_reason, closeReason]);
+  return { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate, expectedContent };
 }
 
 interface ProjectImportRow {
@@ -8428,7 +8434,7 @@ async function writeProjectImportRow(pmRoot: string, row: ProjectImportRow, ref:
   const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
   if (entry.action === "update" && entry.pmId) {
     if (!update) return;
-    const { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate } = update;
+    const { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate, expectedContent } = update;
     const trackerGuard = { ...guard, statuses, planned: mappedStatus === undefined ? undefined : binding.status };
     const id = entry.pmId;
     if (needsUpdate) {
@@ -8440,7 +8446,14 @@ async function writeProjectImportRow(pmRoot: string, row: ProjectImportRow, ref:
           ...(entry.body ? { body: entry.body } : {}),
           ...(statusChanged && !mapsToClose ? { status: mappedStatus } : {}),
           ...(writesCloseReason ? { closeReason } : {}),
-        }), trackerGuard);
+        }), { ...trackerGuard, verifyContent(item) {
+          for (const [field, [planned, desired]] of expectedContent) {
+            const observed = normalizeImportValue(field, ownValue(item, field));
+            if (!isDeepStrictEqual(observed, normalizeImportValue(field, planned)) && !isDeepStrictEqual(observed, normalizeImportValue(field, desired))) {
+              throw new ProjectWriteRefusal("conflict_newer_native_edit", `Tracker item ${field} changed after planning. Build a fresh plan.`);
+            }
+          }
+        } });
       } catch (error) { throw new ProjectImportStepError("update", error, id); }
     }
     if (closeAfterUpdate) {
@@ -8758,9 +8771,9 @@ async function performProjectPush(
     };
     let attachmentCards: ProjectItem[] | undefined;
     let first = await replan(attachmentPlan);
-    if (!attachmentPlan && entry.action === "set-status" && !projectTag(entry.itemId!, first.current)) {
-      // An existing issue can supply a card ID in a stale plan, but cannot
-      // authorize a new tracker tag without a complete live board observation.
+    if (!attachmentPlan && entry.action === "set-status" &&
+      (!projectTag(entry.itemId!, first.current) || missingProjectItemTags(first.current, ref, new Set(cards.map(card => card.id))).length)) {
+      // Do not write a tag or disregard an absent competing tag on a partial inventory.
       first = await replan(true);
     }
     const resolveIssue = first.fresh.action === "add-issue";
@@ -8870,7 +8883,21 @@ async function performProjectPush(
         const verifyCard = () => observeProjectPushCard(meta, token, intendedCard);
         const update = await withGithubItemConsistency(pmRoot, entry.pmId, owners, () => client.update(entry.pmId, {
           addTags: [projectItemTag(ref, id)], removeTags: obsoleteTags, message: `Linked to GitHub project ${ref.owner}/${ref.number}`,
-        }), (item, peers) => assertProjectPushBinding(ref, id, bindingCards, item, peers, knownMissing), verifyCard);
+        }), (item, peers) => assertProjectPushBinding(ref, id, bindingCards, item, peers, knownMissing), async (item, peers) => {
+          if (knownMissing.size || intendedCard.content.typename !== "DraftIssue") {
+            const live = await fetchProjectItems(meta.id, token, true).catch(error => {
+              throw new ProjectWriteUnconfirmed(`Could not verify the Projects tag's board inventory: ${errorMessage(error)}`);
+            });
+            const liveIds = new Set(live.map(card => card.id));
+            if (!liveIds.has(id)) throw new ProjectWriteUnconfirmed("The Projects card is missing from the complete live board.");
+            const stillMissing = new Set(missingProjectItemTags(item!, ref, liveIds));
+            if (obsoleteTags.some(tag => !stillMissing.has(tag) && item!.tags?.includes(tag))) {
+              throw new CommandError("A Projects card previously missing is now live. Build a fresh plan before replacing its tracker tag.");
+            }
+            assertProjectPushBinding(ref, id, live, item!, peers, knownMissing);
+          }
+          await verifyCard();
+        });
         const written = update.changed_fields.includes("tags");
         changed ||= written;
         // The card can change after the write, and a native no-op can skip its hook.
@@ -9070,12 +9097,18 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   }
 
   const meta = await resolveProject(ref, token);
-  const projectItems = await fetchProjectItems(meta.id, token);
+  let projectItems = await fetchProjectItems(meta.id, token);
   const workspace = await readGithubWorkspace(ctx.pm_root);
   const { data: allPm, history } = await observeProjectTracker(ctx.pm_root, applyPull ? workspace.pmRoot : undefined, data => ({ data }), scopedIds);
   const scoped = scopeItemsByIds(allPm, scopedIds.length > 0 ? scopedIds : undefined);
   if (scoped.missing.length > 0) {
     throw new CommandError(`--ids included unknown pm item id(s): ${scoped.missing.join(", ")}`, EXIT_CODE.NOT_FOUND);
+  }
+  // An absent card is unbound only after a complete inventory establishes
+  // absence. Otherwise an omitted second card could hide a live conflict.
+  const observedCardIds = new Set(projectItems.map(card => card.id));
+  if (doPush && scoped.selected.some(item => missingProjectItemTags(item, ref, observedCardIds).length)) {
+    projectItems = await fetchProjectItems(meta.id, token, true);
   }
   const pmById = new Map<string, PmItem>();
   for (const it of scoped.selected) if (it.id) pmById.set(it.id, it);

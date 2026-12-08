@@ -72,7 +72,7 @@ for (const clear of [false, true]) test(`board add-issue requires a current posi
       assert.deepEqual(bytes(root, item), peerBytes);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.tags!.some(tag => tag.startsWith("gh-project:")), false);
     } else {
-      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 9);
+      assert.equal(result.changed, true, result.error ?? "Unexpected board refusal"); assert.equal(server.requests.length, 10);
       assert.equal((await get(item.id!, {}, { pmRoot: root })).item.github_url, issueUrl);
       assert.ok((await get(item.id!, {}, { pmRoot: root })).item.tags!.includes(projectItemTag(ref, "ATTACHED_NODE")));
     }

@@ -890,7 +890,10 @@ test("a stale tag does not block a replacement attachment from the live board", 
   const plan = buildProjectPushPlan([local], REF, [], undefined).entries[0]!;
   const tag = projectItemTag(REF, "not-visible");
   await sdkUpdate(id, { addTags: [tag] }, { pmRoot: root });
-  await withMockGithub(board([], (_req, res) => {
+  const cards: BoardNode[] = [];
+  await withMockGithub(board(cards, (_req, res, raw) => {
+    const { variables } = JSON.parse(raw) as GraphqlCall;
+    cards.push({ id: "replacement", content: { __typename: "DraftIssue", body: variables.b } });
     jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "replacement" } } } });
   }, false), async server => {
     const preview = await captureStderr(() => sync(root, { push: true }));
@@ -1864,3 +1867,63 @@ test("Projects replaces a removed tagged draft while retaining an unconfirmed re
     assert.equal(attachments, 2);
   });
 });
+
+test("Projects CLI cannot disregard a missing tag from a partial inventory", async t => {
+  const { root, item, run } = await journalFixture(t, "Both cards still live");
+  await sdkUpdate(item.id, { addTags: [projectItemTag(REF, "visible"), projectItemTag(REF, "omitted")] }, { pmRoot: root });
+  const provider = board([draft("visible"), draft("omitted")]);
+  let reads = 0;
+  await withMockGithub((req, res, raw, base) => {
+    if (raw.includes("items(first:") && [1, 3].includes(++reads)) {
+      jsonResponse(res, 200, { data: { node: { items: { nodes: [draft("visible")], pageInfo: { hasNextPage: false } } } },
+        errors: [{ message: "Incomplete board inventory" }] });
+    } else provider(req, res, raw, base);
+  }, async server => {
+    const preview = (await sync(root, { push: true, ids: item.id })).result as { push: { blocked: Array<{ pmId: string }> } };
+    assert.deepEqual(preview.push.blocked.map(entry => entry.pmId), [item.id]);
+    await assert.rejects(run(), /wrote nothing|confirmed no writes/);
+    assert.equal(reads, 5);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+  });
+});
+
+test("Projects SDK only changes a tagged card Status after verifying omitted tags", async t => {
+  const { root, item } = await journalFixture(t, "Selected tagged card");
+  await sdkUpdate(item.id, { addTags: [projectItemTag(REF, "visible"), projectItemTag(REF, "omitted")] }, { pmRoot: root });
+  const current = (await sdkGet(item.id, {}, { pmRoot: root })).item;
+  const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const,
+    statusField: { id: "status", name: "Status", options: OPTIONS } };
+  const partial = [{ id: "visible", statusName: "Done", statusOptionId: "done", content: { typename: "DraftIssue" as const, title: "Visible" } }];
+  const plan = buildProjectPushPlan([current], REF, partial, meta.statusField).entries[0]!;
+  assert.equal(plan.action, "set-status");
+  await withMockGithub(board([draft("visible"), draft("omitted")]), async server => {
+    const result = await applyPushEntry(plan, meta, REF, new Map([[item.id, current]]), root, "fixture", partial);
+    assert.match(result.error!, /Multiple project cards claim the same tracker item/);
+    assert.equal(result.changed, false);
+    assert.equal(server.requests.filter(request => request.body.includes("items(first:")).length, 1);
+    assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+  });
+});
+
+for (const drift of ["restored tag", "duplicate issue"] as const) {
+  test(`Projects locked tag write refuses a late ${drift}`, async t => {
+    const { root, item, run } = await journalFixture(t, "Racing binding");
+    const originalTags = drift === "restored tag" ? [projectItemTag(REF, "competing")] : [];
+    await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    if (originalTags.length) await sdkUpdate(item.id, { addTags: originalTags }, { pmRoot: root });
+    const nodes = [issueCard("intended")];
+    const provider = board(nodes, undefined, false);
+    let observations = 0;
+    await withMockGithub((req, res, raw, base) => {
+      if (raw.includes("items(first:") && ++observations === (originalTags.length ? 4 : 3)) {
+        nodes.push(drift === "restored tag" ? draft("competing") : issueCard("competing"));
+      }
+      provider(req, res, raw, base);
+    }, async server => {
+      const probe = await captureStderr(() => assert.rejects(run(), /wrote nothing|confirmed no writes/));
+      assert.match(probe.stderr.join("\n"), drift === "restored tag" ? /previously missing is now live/ : /Multiple project cards wrap the same GitHub issue/);
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+    });
+    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, originalTags);
+  });
+}

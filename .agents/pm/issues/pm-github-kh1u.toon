@@ -6,21 +6,24 @@ status: open
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#380"
 created_at: "2026-12-07T22:59:21.505Z"
-updated_at: "2026-12-08T02:58:12.514Z"
+updated_at: "2026-12-08T03:09:50.307Z"
 author: codex-sol
-comments[3]{created_at,author,text}:
+comments[4]{created_at,author,text}:
   "2026-12-07T23:00:11.779Z",codex-sol,"On fb02b81 the push replans using a complete list, but the SDK tag hook checks that earlier inventory. Use the shared push binding guard with a single-card read immediately before and after the write, and ignore missing cards in live tag resolution."
   "2026-12-07T23:19:32.253Z",codex-sol,"The linked Projects selection passed five cases and the expanded focused run passed 13. Reverting the pre-write node check failed both removal and reassignment cases. Reverting post-write verification failed both the issue relink and retained draft recovery cases. Restoring stale-tag blocking failed the planner regression. A missing-card tag is not authority for a write, and confirmed replacement removes only the stale tags on that board."
   "2026-12-08T02:58:12.514Z",codex-sol,"The resumed race suite passed 24 cases and the final focused suite passed seven. A paired full-sync fixture confirms two live cards still block the selected item, while a missing second card does not block the unique live card. The local disposable read and live write tests cover removal, reassignment, post-write uncertainty, and replay."
-files[6]{path,scope}:
+  "2026-12-08T03:09:26.796Z",codex-sol,"The prior head passed all 349 named local cases. Review follow-up: a complete inventory is required before disregarding absent tags, including the tagged Status path. At a tag write, wrapped content and any obsolete tags require a fresh complete inventory under the native lock before the targeted card read. The focused run passed 16 cases. Reverting the review guards fails both partial-inventory cases, restored-tag refusal and duplicate wrapped-issue refusal."
+files[7]{path,scope}:
+  import-ownership.ts,project
   index.ts,project
   projects.ts,project
   test/project-status-guard.test.ts,project
   test/project-sync.test.ts,project
   test/projects.test.ts,project
   test/round-eighteen.test.ts,project
-tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-name-pattern=\"tag binding notices|stale tag does not|treats stale tags as unbound\" test/project-sync.test.ts test/projects.test.ts",project,codex-sol,"2026-12-07T23:10:28.182Z",local_mutation,fix/projects-card-and-import-policy
+  "node --test --test-concurrency=2 --test-name-pattern=\"cannot disregard a missing tag|verifying omitted tags|locked tag write refuses|tag binding notices\" test/project-sync.test.ts",project,codex-sol,"2026-12-08T03:09:31.557Z",local_mutation,fix/projects-card-and-import-policy
 docs[1]{path,scope}:
   README.md,project
 github_number: 380

@@ -181,7 +181,7 @@ for (const mode of ["sync", "import"] as const) {
           pulled?: number; pullFailed?: number; updated?: number; skipped?: number;
           refusals?: Array<{ outcome: string; itemId: string; pmId: string; message: string }>;
         };
-        const outcome = "outcome" in scenario ? scenario.outcome : undefined;
+        const outcome = mode === "import" && change === "title" ? conflict : "outcome" in scenario ? scenario.outcome : undefined;
         assert.equal(mode === "sync" ? pulled : updated, outcome ? 1 : 2);
         assert.equal(mode === "sync" ? pullFailed : skipped, outcome ? 1 : 0);
         if (outcome) {
@@ -214,14 +214,15 @@ for (const mode of ["sync", "import"] as const) {
       await assert.rejects(get(linked.id, {}, sdk), /was deleted/);
     } else {
       const current = (await get(linked.id, {}, sdk)).item;
-      assert.equal(current.status, "expected" in scenario ? scenario.expected : undefined);
+      assert.equal(current.status, mode === "import" && change === "title" ? "blocked" : "expected" in scenario ? scenario.expected : undefined);
       if (mode === "import" && change === "late-close") {
         assert.equal(current.title, "Board title");
       } else if ("outcome" in scenario) {
         assert.equal(readFileSync(historyPath, "utf8"), historyAfterPeer);
         assert.equal(current.title, "Affected");
-      } else if (change === "title" && mode === "sync") {
+      } else if (change === "title") {
         assert.equal(current.title, "Independent native title");
+        if (mode === "import") assert.equal(readFileSync(historyPath, "utf8"), historyAfterPeer);
       }
     }
   });
