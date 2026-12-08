@@ -106,10 +106,10 @@ async function primeSourceTask(root: string): Promise<string> {
 }
 
 /** Exercise a real SDK policy refusal at its locked mutation boundary. */
-async function withNativeRefusal(root: string, refuses: (before: PmItem | undefined, after: PmItem | undefined) => boolean, run: () => Promise<void>) {
+async function withNativeRefusal(root: string, refuses: (before: PmItem | undefined, after: PmItem | undefined) => boolean, run: () => Promise<void>, onlyLive = false) {
   await runWithActiveExtensions({ path: path.join(root, ".agents/pm"), noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [{ layer: "project", name: "fixture-native-refusal", run: context => {
-      if (refuses(context.before?.metadata, context.after?.metadata)) return { allow: false, code: "fixture_refused", remediation: "Fixture policy refusal" };
+      if ((!onlyLive || !("dry_run" in context && context.dry_run)) && refuses(context.before?.metadata, context.after?.metadata)) return { allow: false, code: "fixture_refused", remediation: "Fixture policy refusal" };
     } }] });
     await run();
   });
@@ -433,7 +433,7 @@ for (const linking of [false, true]) {
 test("a gated import fails closed when the comment-sync lock is contended", async () => {
   const root = gitTracker("pm-github-gated-lock-");
   const existing = await seedGithubItem(root, 7);
-  const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
   try {
     assert.ok(holder.pid && holder.pid > 0);
     const lockPath = importCommentSyncLockPath(root, existing.id);
@@ -735,7 +735,7 @@ test("project import dry-run counts an update and apply fails closed when every 
             pmRoot: root,
             global: { json: true },
           }), /Imported 0 project item/);
-        });
+        }, true);
       });
     });
   } finally {
@@ -878,7 +878,62 @@ test("Projects import fails closed at each local mutation boundary", async () =>
         : Boolean(before) && (fixture.fail === "close") === (after?.status === "closed"), async () => {
         const { stderr } = await captureStderr(() => assert.rejects((harnessPromise.then(ext => ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: root }))), /Imported 0 project item/));
         assert.match(stderr.join("\n"), fixture.diagnostic);
-      })));
+      }, true)));
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+for (const existing of [false, true]) {
+  test(`Projects policy preflights terminal rows without partial tracker writes (existing=${existing})`, async t => {
+    const root = gitTracker("pm-project-import-policy-");
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const pmRoot = path.join(root, ".agents", "pm");
+    const ref = { owner: "acme", number: 5 };
+    const tag = projectItemTag(ref, "terminal");
+    if (existing) await create({ title: "Existing content", type: "Task", tags: tag }, { pmRoot });
+    const policies = path.join(pmRoot, "schema", "policies.json");
+    fs.mkdirSync(path.dirname(policies), { recursive: true });
+    fs.writeFileSync(policies, JSON.stringify({ version: 1, enforcement: "refuse", policies: [{
+      id: "board-close", subject: { operations: ["close"] }, effect: "refuse",
+      rule: { kind: "require_fields", fields: ["resolution"] },
+    }] }));
+    const snapshot = () => Object.fromEntries(fs.readdirSync(pmRoot, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => path.join(entry.parentPath, entry.name))
+      .map(file => [path.relative(pmRoot, file), fs.readFileSync(file, "hex")])
+      .filter(([file]) => /^(tasks|history)[/\\]/.test(file!)));
+    const original = snapshot();
+    const project = { id: "board", title: "Board", statusField: { id: "status", name: "Status", options: [{ id: "done", name: "Done" }] } };
+    const nodes = [{ id: "terminal", fieldValueByName: { name: "Done", optionId: "done" },
+      content: { __typename: "DraftIssue", title: "Board content", body: "Updated from Projects" } }];
+    await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+      const { query, variables } = JSON.parse(body);
+      jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+        : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+    }, async server => {
+      const ext = await harnessPromise;
+      const run = (dryRun: boolean) => captureStderr(() => ext.runCommand({ command: "github project import", args: ["acme/5"],
+        options: { "dry-run": dryRun }, pmRoot, global: { json: true } }));
+      for (const dryRun of [true, false]) {
+        await assert.rejects(run(dryRun), { code: "workflow_policy_refused", message: /Projects import policy preview for card terminal: close failed.*board-close/ });
+        assert.deepEqual(snapshot(), original, "policy refusal must not alter an item, history, or source audit");
+      }
+      assert.equal(server.requests.filter(request => request.body.includes("nodes(ids:")).length, 0, "preflight stops before live writes");
+      fs.rmSync(policies);
+      const preview = (await run(true)).result.result;
+      assert.deepEqual(preview, { dryRun: true, project: "acme/5", wouldImport: existing ? 0 : 1, wouldUpdate: existing ? 1 : 0, planned: 1 });
+      assert.deepEqual(snapshot(), original, "an admitted preview still writes no source bytes");
+      const applied = (await run(false)).result.result;
+      assert.deepEqual(applied, { imported: existing ? 0 : 1, updated: existing ? 1 : 0, skipped: 0, project: "acme/5", planned: 1 });
+      const { items } = await listAllComplete({ includeBody: true }, { pmRoot, noExtensions: true });
+      assert.equal(items.length, 1);
+      assert.equal(items[0]!.status, "closed");
+      assert.ok(items[0]!.tags?.includes(tag));
+      assert.equal(items[0]!.title, "Board content");
+      const after = snapshot();
+      assert.deepEqual((await run(true)).result.result, { dryRun: true, project: "acme/5", wouldImport: 0, wouldUpdate: 0, planned: 1 });
+      assert.deepEqual((await run(false)).result.result, { imported: 0, updated: 0, skipped: 0, project: "acme/5", planned: 1 });
+      assert.deepEqual(snapshot(), after, "a repeat retains item and history bytes");
+    }));
+  });
+}

@@ -8,3 +8,9 @@ export function projectStatusResponse<T extends { id?: string }>(
     return card ? { ...card, project: { id: project.id } } : null;
   }) } };
 }
+
+/** Targeted lookup of a card and the board it still belongs to. */
+export function projectBindingResponse<T extends { id?: string }>(id: string, project: { id: string }, cards: T[]) {
+  const match = cards.find(card => card.id === id);
+  return { data: { node: match ? { ...match, project: { id: project.id } } : null } };
+}

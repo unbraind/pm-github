@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
-  create, deleteItem, EXIT_CODE, get, getHistoryPath, getItemPath, init, mutateItem, PmCliError, PmClient, readSettings,
+  create, deleteItem, EXIT_CODE, get, getHistoryPath, getItemPath, init, listAllComplete, mutateItem, PmCliError, PmClient, readSettings,
   runWithActiveExtensions, setActiveExtensionHooks, update,
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyPushEntry, captureProjectHistory, projectStatusEditedSince } from "../index.ts";
 import { buildProjectPushPlan, projectItemTag } from "../projects.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
-import { projectStatusResponse } from "./helpers/project-status-response.ts";
+import { projectBindingResponse, projectStatusResponse } from "./helpers/project-status-response.ts";
 
 const harness = createExtensionTestHarness(extension, {
   capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"],
@@ -57,6 +57,18 @@ test("Projects early-Status peer starts the Windows pm.cmd shim through a shell"
     { encoding: "utf8", shell: true }]);
 });
 
+/** Capture only clients targeting the live tracker for provider and peer race fixtures. */
+function liveProjectClients(t: TestContext, pmRoot: string): WeakSet<PmClient> {
+  const clients = new WeakSet<PmClient>();
+  const open = PmClient.forActiveExtensionHost;
+  t.mock.method(PmClient, "forActiveExtensionHost", (options: Parameters<typeof open>[0]) => {
+    const client = open.call(PmClient, options);
+    if (options.pmRoot === pmRoot) clients.add(client);
+    return client;
+  });
+  return clients;
+}
+
 const scenarios = [
   { name: "unchanged Status writes", expected: "in_progress" },
   { name: "native Status observed during planning is not a later edit", change: "early-status", expected: "in_progress" },
@@ -98,8 +110,10 @@ for (const mode of ["sync", "import"] as const) {
     if (liveCards[1]) liveCards[1].updatedAt = liveAt;
     const editBoardStatus = () => { liveCards[1]!.fieldValueByName = { optionId: todo.id, name: todo.name }; };
     if (change === "change-option") editBoardStatus();
+    const liveClients = liveProjectClients(t, sdk.pmRoot);
     const originalClose = PmClient.prototype.close;
     t.mock.method(PmClient.prototype, "close", async function (this: PmClient, id: string, reason: string) {
+      if (!liveClients.has(this)) return originalClose.call(this, id, reason);
       if (change === "late-close" && id === linked.id) editBoardStatus();
       const result = await originalClose.call(this, id, reason);
       if (change === "late-write" && id === witness.id) editBoardStatus();
@@ -127,7 +141,7 @@ for (const mode of ["sync", "import"] as const) {
       setActiveExtensionHooks({
         beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
         beforeMutation: [{ layer: "project", name: "peer-after-planning", run: async context => {
-          if (context.before?.metadata.id !== witness.id || peerEdits !== 0) return;
+          if (("dry_run" in context && context.dry_run) || context.before?.metadata.id !== witness.id || peerEdits !== 0) return;
           peerEdits++;
           if (change === "title") await update(linked.id, { title: "Independent native title" }, sdk);
           if (change === "status" || change === "content-only") await update(linked.id, { status: "open" }, sdk);
@@ -233,9 +247,10 @@ test("Projects import reports content committed before a native Status conflict 
   const sdk = await tracker(t);
   const local = (await create({ title: "Before", type: "Task", status: "blocked", tags: projectItemTag(ref, "linked") }, sdk)).item;
   const nodes = [card("linked", done, "Board title")];
+  const liveClients = liveProjectClients(t, sdk.pmRoot);
   const originalClose = PmClient.prototype.close;
   t.mock.method(PmClient.prototype, "close", async function (this: InstanceType<typeof PmClient>, id: string, reason: string) {
-    await update(id, { status: "open" }, sdk);
+    if (liveClients.has(this)) await update(id, { status: "open" }, sdk);
     return originalClose.call(this, id, reason);
   });
 
@@ -368,10 +383,13 @@ test("Projects push refreshes each write group and sends an ambiguous field writ
 test("Projects push retains an attachment when automation sets Status before the write", async t => {
   const sdk = await tracker(t);
   const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
-  const attached = card("added", progress);
+  const initial = card("added", progress);
+  const attached = { ...initial, content: { ...initial.content, body: "" } };
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [attached]));
+    if (query.includes("addProjectV2DraftIssue")) attached.content.body = variables.b;
+    if (query.includes("VerifyProjectBinding")) jsonResponse(res, 200, projectBindingResponse(variables.card, project, [attached]));
+    else if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [attached]));
     else if (query.includes("addProjectV2DraftIssue")) jsonResponse(res, 200, { data: {
       addProjectV2DraftIssue: { projectItem: { id: attached.id } },
     } });
@@ -394,10 +412,12 @@ test("Projects push retains an attachment when automation sets Status before the
 for (const status of [429, 503]) test(`Projects one-row sync keeps a confirmed draft and tag when its Status request receives HTTP ${status}`, async t => {
   const sdk = await tracker(t);
   const local = (await create({ title: "Native draft", type: "Task", status: "open" }, sdk)).item;
-  const draft = { id: "created", content: { __typename: "DraftIssue", title: local.title } };
+  const draft = { id: "created", content: { __typename: "DraftIssue", title: local.title, body: "" } };
   await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
     const { query, variables } = JSON.parse(body);
-    if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [draft]));
+    if (query.includes("addProjectV2DraftIssue")) draft.content.body = variables.b;
+    if (query.includes("VerifyProjectBinding")) jsonResponse(res, 200, projectBindingResponse(variables.card, project, [draft]));
+    else if (query.includes("nodes(ids:")) jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [draft]));
     else if (query.includes("updateProjectV2ItemFieldValue")) jsonResponse(res, status, { errors: [{ message: "Status write failed" }] });
     else if (query.includes("addProjectV2DraftIssue")) jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: draft.id } } } });
     else jsonResponse(res, 200, { data: query.includes("projectV2(number:")
@@ -469,7 +489,8 @@ for (const mapped of [true, false]) {
       const { result } = await ext.runCommand({ command: "github project import", args: ["acme/5"], pmRoot: sdk.pmRoot });
       assert.equal((result as { updated: number }).updated, 1);
     }));
-    assert.deepEqual(mutations.map(([id]) => id), [local.id]);
+    assert.deepEqual(mutations.map(([id]) => id), [local.id, local.id]);
+    assert.deepEqual(mutations[0], mutations[1], "the staged and live writes use identical arguments");
     assert.ok(mutations[0]![1], "the update must carry the new content");
     assert.equal(Object.hasOwn(mutations[0]![1]!, "status"), false);
     const current = (await get(local.id, {}, sdk)).item;
@@ -662,6 +683,8 @@ for (const scenario of attachmentScenarios) test(`Projects push: ${scenario.name
       visible = true;
       if (loses === "after-attachment") await own();
       jsonResponse(res, 200, { data: { addProjectV2ItemById: { item: { id: attached.id } } } });
+    } else if (query.includes("VerifyProjectBinding")) {
+      jsonResponse(res, 200, projectBindingResponse(variables.card, project, visible ? [attached] : []));
     } else if (query.includes("nodes(ids:")) {
       jsonResponse(res, 200, projectStatusResponse(variables.ids, project, [attached]));
     } else if (loses === "after-status" && query.includes("updateProjectV2ItemFieldValue")) {
@@ -731,6 +754,7 @@ for (const scenario of draftScenarios) test(`Projects push: ${scenario.name}`, a
     const { query, variables } = JSON.parse(body);
     if (query.includes("projectV2(number:")) jsonResponse(res, 200, { data: { user: { projectV2: board } } });
     else if (query.includes("items(first:")) jsonResponse(res, 200, { data: { node: { items: { nodes, pageInfo: { hasNextPage: false } } } } });
+    else if (query.includes("VerifyProjectBinding")) jsonResponse(res, 200, projectBindingResponse(variables.card, board, nodes));
     else if (query.includes("nodes(ids:")) {
       jsonResponse(res, 200, projectStatusResponse(variables.ids, board, nodes));
     } else if (query.includes("addProjectV2DraftIssue")) {
@@ -898,4 +922,45 @@ test("Projects push does not treat a newly issue-owned item as an authorized dra
     assert.ok(server.requests.every(request => !request.body.includes("updateProjectV2ItemFieldValue")));
   }));
   assert.deepEqual((await get(local.id, {}, sdk)).item.tags, []);
+});
+test("Projects import preview predicts a seeded mixed board apply and repeat", async t => {
+  const sdk = await tracker(t);
+  const statuses = [[todo, "open"], [progress, "in_progress"], [done, "closed"]] as const;
+  const nodes: ReturnType<typeof card>[] = [];
+  const expected = new Map<string, { status: string; tag: string; priorId?: string }>();
+  let seed = 0xb064b3;
+  for (let i = 0; i < 9; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const [option, status] = statuses[(seed >>> 16) % statuses.length]!;
+    const title = `Imported board row ${i}`, id = `mixed-${i}`, tag = projectItemTag(ref, id);
+    nodes.push(card(id, option, title));
+    const priorId = i % 2 ? (await create({ title: `Former row ${i}`, type: "Task", status: "blocked", tags: tag }, sdk)).item.id : undefined;
+    expected.set(title, { status, tag, priorId });
+  }
+  await withEnv({ GITHUB_TOKEN: "fixture", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, project, nodes)
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: project } } : { node: { items: { nodes } } } });
+  }, async () => {
+    const ext = await harness;
+    const run = async (dryRun: boolean) => (await captureStderr(() => ext.runCommand({
+      command: "github project import", args: ["acme/5"], options: { "dry-run": dryRun }, pmRoot: sdk.pmRoot, global: { json: true },
+    }))).result.result;
+    assert.deepEqual(await run(true), { dryRun: true, project: "acme/5", wouldImport: 5, wouldUpdate: 4, planned: 9 });
+    const isolated = await listAllComplete({}, sdk);
+    assert.equal(isolated.items.length, 4);
+    assert.ok(isolated.items.every(item => item.status === "blocked"));
+    assert.deepEqual(await run(false), { imported: 5, updated: 4, skipped: 0, project: "acme/5", planned: 9 });
+    const applied = await listAllComplete({}, sdk);
+    assert.equal(applied.items.length, expected.size);
+    for (const item of applied.items) {
+      const row = expected.get(item.title);
+      assert.ok(row);
+      assert.equal(item.status, row.status);
+      assert.ok(item.tags?.includes(row.tag));
+      if (row.priorId) assert.equal(item.id, row.priorId);
+    }
+    assert.deepEqual(await run(true), { dryRun: true, project: "acme/5", wouldImport: 0, wouldUpdate: 0, planned: 9 });
+    assert.deepEqual(await run(false), { imported: 0, updated: 0, skipped: 0, project: "acme/5", planned: 9 });
+  }));
 });
