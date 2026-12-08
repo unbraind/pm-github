@@ -6,14 +6,16 @@ status: open
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#380"
 created_at: "2026-12-07T22:59:21.505Z"
-updated_at: "2026-12-08T03:14:47.422Z"
+updated_at: "2026-12-08T03:45:17.812Z"
 author: codex-sol
-comments[5]{created_at,author,text}:
+comments[7]{created_at,author,text}:
   "2026-12-07T23:00:11.779Z",codex-sol,"On fb02b81 the push replans using a complete list, but the SDK tag hook checks that earlier inventory. Use the shared push binding guard with a single-card read immediately before and after the write, and ignore missing cards in live tag resolution."
   "2026-12-07T23:19:32.253Z",codex-sol,"The linked Projects selection passed five cases and the expanded focused run passed 13. Reverting the pre-write node check failed both removal and reassignment cases. Reverting post-write verification failed both the issue relink and retained draft recovery cases. Restoring stale-tag blocking failed the planner regression. A missing-card tag is not authority for a write, and confirmed replacement removes only the stale tags on that board."
   "2026-12-08T02:58:12.514Z",codex-sol,"The resumed race suite passed 24 cases and the final focused suite passed seven. A paired full-sync fixture confirms two live cards still block the selected item, while a missing second card does not block the unique live card. The local disposable read and live write tests cover removal, reassignment, post-write uncertainty, and replay."
   "2026-12-08T03:09:26.796Z",codex-sol,"The prior head passed all 349 named local cases. Review follow-up: a complete inventory is required before disregarding absent tags, including the tagged Status path. At a tag write, wrapped content and any obsolete tags require a fresh complete inventory under the native lock before the targeted card read. The focused run passed 16 cases. Reverting the review guards fails both partial-inventory cases, restored-tag refusal and duplicate wrapped-issue refusal."
   "2026-12-08T03:14:47.422Z",codex-sol,The repeat named suite passed 199 of 200 before the stable-path receipt assertion was aligned with the additional required complete inventory read. The focused rerun now passes all eight binding cases and proves that the locked inventory read precedes the targeted lookup. Unstable rows still stop with no provider mutation.
+  "2026-12-08T03:43:12.583Z",codex-sol,"The prior exact-head CI passed Node 22 and all Node 26 test shards but failed the unchanged coverage threshold. Add fixtures for inventory failure under the tag lock, GraphQL HTTP and partial-data failures, and retained-draft removal or proof drift before retry. The seven targeted cases passed and all seven fail when the corresponding verification is bypassed."
+  "2026-12-08T03:45:15.339Z",codex-sol,"The merged exact-head coverage receipts identified the missing-complete-inventory case as well. The final targeted command passed eight cases; selectively bypassing the card and inventory checks failed all eight. Earlier failing coverage run: https://github.com/unbraind/pm-github/actions/runs/47977452623."
 files[7]{path,scope}:
   import-ownership.ts,project
   index.ts,project
@@ -22,9 +24,10 @@ files[7]{path,scope}:
   test/project-sync.test.ts,project
   test/projects.test.ts,project
   test/round-eighteen.test.ts,project
-tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-name-pattern=\"tag binding notices|stale tag does not|treats stale tags as unbound\" test/project-sync.test.ts test/projects.test.ts",project,codex-sol,"2026-12-07T23:10:28.182Z",local_mutation,fix/projects-card-and-import-policy
   "node --test --test-concurrency=2 --test-name-pattern=\"cannot disregard a missing tag|verifying omitted tags|locked tag write refuses|tag binding notices\" test/project-sync.test.ts",project,codex-sol,"2026-12-08T03:09:31.557Z",local_mutation,fix/projects-card-and-import-policy
+  "node --test --test-concurrency=1 --test-name-pattern=\"locked tag write|targeted lookup does not|retained tagged draft refuses\" test/project-sync.test.ts",project,codex-sol,"2026-12-08T03:44:09.326Z",local_mutation,fix/projects-card-and-import-policy
 docs[1]{path,scope}:
   README.md,project
 github_number: 380

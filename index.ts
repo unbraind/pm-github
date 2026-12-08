@@ -8414,29 +8414,23 @@ interface ProjectImportRow {
 }
 
 /** The attempted phase and any earlier effects of a single board-import row. */
-class ProjectImportStepError extends Error {
+interface ProjectImportStepFailure {
+  readonly message: "create failed" | "update failed" | "close failed";
+  readonly cause: unknown;
   readonly id?: string;
   readonly prior?: ProjectRefusalReceipt["priorWrite"];
-
-  /** Keep the original SDK diagnostic available to the policy preview. */
-  constructor(phase: "create" | "update" | "close", cause: unknown, id?: string, prior?: ProjectRefusalReceipt["priorWrite"]) {
-    super(`${phase} failed`, { cause });
-    this.id = id;
-    this.prior = prior;
-  }
 }
 
 /** Share the ordered native lifecycle mutations between sandbox policy admission and the live writer. */
 async function writeProjectImportRow(pmRoot: string, row: ProjectImportRow, ref: ProjectRef, itemType: string,
-  statuses: GithubStatusRegistry, guard: Pick<ProjectNativeGuard, "verifyBoard" | "history">): Promise<void> {
+  statuses: GithubStatusRegistry, guard: Pick<ProjectNativeGuard, "verifyBoard" | "history">): Promise<ProjectImportStepFailure | undefined> {
   const { entry, description, closeReason, update } = row;
   const binding = getProjectWriteBinding(entry)!;
   const client = PmClient.forActiveExtensionHost({ pmRoot, noExtensions: true });
-  if (entry.action === "update" && entry.pmId) {
-    if (!update) return;
+  if (update) {
     const { replacesDescription, addedTags, mappedStatus, mapsToClose, statusChanged, closeAfterUpdate, writesCloseReason, needsUpdate, expectedContent } = update;
     const trackerGuard = { ...guard, statuses, planned: mappedStatus === undefined ? undefined : binding.status };
-    const id = entry.pmId;
+    const id = entry.pmId!;
     if (needsUpdate) {
       try {
         await guardedProjectNativeWrite(pmRoot, entry, id, () => client.update(id, {
@@ -8454,11 +8448,11 @@ async function writeProjectImportRow(pmRoot: string, row: ProjectImportRow, ref:
             }
           }
         } });
-      } catch (error) { throw new ProjectImportStepError("update", error, id); }
+      } catch (cause) { return { message: "update failed", cause, id }; }
     }
     if (closeAfterUpdate) {
       try { await guardedProjectNativeWrite(pmRoot, entry, id, () => client.close(id, closeReason), trackerGuard); }
-      catch (error) { throw new ProjectImportStepError("close", error, id, needsUpdate ? "tracker_content_updated" : undefined); }
+      catch (cause) { return { message: "close failed", cause, id, prior: needsUpdate ? "tracker_content_updated" : undefined }; }
     }
     return;
   }
@@ -8474,14 +8468,14 @@ async function writeProjectImportRow(pmRoot: string, row: ProjectImportRow, ref:
       ...(entry.body ? { body: entry.body } : {}),
       ...(!mustClose && githubStatusIsTerminal(entry.status, statuses) ? { closeReason } : {}),
     }), { verifyBoard: guard.verifyBoard });
-  } catch (error) { throw new ProjectImportStepError("create", error); }
+  } catch (cause) { return { message: "create failed", cause }; }
   if (mustClose) {
     const id = created.item.id;
     try {
       await guardedProjectNativeWrite(pmRoot, entry, id, () => client.close(id, closeReason), {
         ...guard, statuses, createdByImport: true, planned: nativeProjectStatus(created.item, statuses),
       });
-    } catch (error) { throw new ProjectImportStepError("close", error, id, "tracker_item_created"); }
+    } catch (cause) { return { message: "close failed", cause, id, prior: "tracker_item_created" }; }
   }
 }
 
@@ -8531,26 +8525,21 @@ async function runProjectImport(ctx: CommandHandlerContext) {
 
   const actions = plan.filter(({ entry, update }) => entry.action === "create" || update);
   if (actions.length) {
-    let cardId: string | undefined;
-    try {
-      await withIsolatedGithubTracker(workspace.pmRoot, async root => {
-        for (const row of actions) {
-          cardId = row.entry.itemId;
-          if (row.entry.action === "create") {
-            // Use one native identity in the staged and live creates so policy
-            // sees the same target, including in the subsequent native close.
-            row.createId = await generateItemId(root, workspace.settings.id_prefix, {
-              tokenLength: workspace.settings.ids.token_length, typeToFolder: workspace.types.type_to_folder,
-            });
-          }
-          await writeProjectImportRow(root, row, ref, itemType, workspace.statuses, { verifyBoard: async () => {} });
+    const refused = await withIsolatedGithubTracker(workspace.pmRoot, async root => {
+      for (const row of actions) {
+        if (row.entry.action === "create") {
+          // Use one native identity in the staged and live creates so policy
+          // sees the same target, including in the subsequent native close.
+          row.createId = await generateItemId(root, workspace.settings.id_prefix, {
+            tokenLength: workspace.settings.ids.token_length, typeToFolder: workspace.types.type_to_folder,
+          });
         }
-      });
-    } catch (error) {
-      if (!(error instanceof ProjectImportStepError)) throw error;
-      throwImportError(error.cause, { preview: true,
-        diagnostic: `Projects import policy preview for card ${cardId}: ${error.message}. No tracker items were written.` });
-    }
+        const failure = await writeProjectImportRow(root, row, ref, itemType, workspace.statuses, { verifyBoard: async () => {} });
+        if (failure) return { cardId: row.entry.itemId, failure };
+      }
+    });
+    if (refused) throwImportError(refused.failure.cause, { preview: true,
+      diagnostic: `Projects import policy preview for card ${refused.cardId}: ${refused.failure.message}. No tracker items were written.` });
   }
 
   let imported = 0;
@@ -8561,12 +8550,11 @@ async function runProjectImport(ctx: CommandHandlerContext) {
     if (dryRun) console.error(`  [dry-run] ${entry.action} "${entry.title}" (${entry.status})`);
     else {
       const verifyBoard = () => checkProjectBoardStatus(meta, readStatus, entry.itemId, getProjectWriteBinding(entry)!.board);
-      try { await writeProjectImportRow(ctx.pm_root, row, ref, itemType, workspace.statuses, { history, verifyBoard }); }
-      catch (error) {
-        if (!(error instanceof ProjectImportStepError)) throw error;
-        const detail = error.prior === "tracker_content_updated" ? "close failed after tracker update" :
-          error.prior === "tracker_item_created" ? `close failed after creating tracker item ${error.id}` : error.message;
-        refuse(entry, error.cause, detail, error.id, error.prior);
+      const failure = await writeProjectImportRow(ctx.pm_root, row, ref, itemType, workspace.statuses, { history, verifyBoard });
+      if (failure) {
+        const detail = failure.prior === "tracker_content_updated" ? "close failed after tracker update" :
+          failure.prior === "tracker_item_created" ? `close failed after creating tracker item ${failure.id}` : failure.message;
+        refuse(entry, failure.cause, detail, failure.id, failure.prior);
         skipped++;
         continue;
       }
@@ -8672,7 +8660,10 @@ async function observeProjectPushCard(meta: ProjectMeta, token: string | undefin
 function assertProjectPushBinding(ref: ProjectRef, id: string, cards: ProjectItem[], item: PmItem, peers: readonly PmItem[],
   knownMissing?: ReadonlySet<string>): PmItem {
   const missing = knownMissing ?? new Set(missingProjectItemTags(item, ref, new Set(cards.map(card => card.id))));
-  const bound = { ...item, tags: [...new Set([...(item.tags ?? []).filter(tag => !missing.has(tag)), projectItemTag(ref, id)])] };
+  const tags = new Set(item.tags);
+  for (const tag of missing) tags.delete(tag);
+  tags.add(projectItemTag(ref, id));
+  const bound = { ...item, tags: [...tags] };
   for (const tag of bound.tags) {
     const link = parseProjectItemTag(tag);
     if (link?.owner === ref.owner.toLowerCase() && link.number === ref.number && link.itemId !== id) {

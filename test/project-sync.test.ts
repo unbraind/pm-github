@@ -1908,7 +1908,12 @@ test("Projects SDK only changes a tagged card Status after verifying omitted tag
   });
 });
 
-for (const drift of ["restored tag", "duplicate issue"] as const) {
+for (const [drift, diagnostic] of [
+  ["restored tag", /previously missing is now live/],
+  ["duplicate issue", /Multiple project cards wrap the same GitHub issue/],
+  ["inventory failure", /Could not verify the Projects tag's board inventory/],
+  ["card removal", /Projects card is missing from the complete live board/],
+] as const) {
   test(`Projects locked tag write refuses a late ${drift}`, async t => {
     const { root, item, run } = await journalFixture(t, "Racing binding");
     const originalTags = drift === "restored tag" ? [projectItemTag(REF, "competing")] : [];
@@ -1919,14 +1924,64 @@ for (const drift of ["restored tag", "duplicate issue"] as const) {
     let observations = 0;
     await withMockGithub((req, res, raw, base) => {
       if (raw.includes("items(first:") && ++observations === (originalTags.length ? 4 : 3)) {
-        nodes.push(drift === "restored tag" ? draft("competing") : issueCard("competing"));
+        if (drift === "inventory failure") {
+          jsonResponse(res, 422, { errors: [{ message: "Failed to verify inventory" }] });
+          return;
+        }
+        if (drift === "card removal") nodes.length = 0;
+        else nodes.push(drift === "restored tag" ? draft("competing") : issueCard("competing"));
       }
       provider(req, res, raw, base);
     }, async server => {
       const probe = await captureStderr(() => assert.rejects(run(), /wrote nothing|confirmed no writes/));
-      assert.match(probe.stderr.join("\n"), drift === "restored tag" ? /previously missing is now live/ : /Multiple project cards wrap the same GitHub issue/);
+      assert.match(probe.stderr.join("\n"), diagnostic);
       assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
     });
     assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, originalTags);
+  });
+}
+
+for (const partial of [false, true]) {
+  test(`Projects targeted lookup does not accept a provider failure (partial=${partial})`, async t => {
+    const { root, item, run } = await journalFixture(t, "Lookup failure");
+    await own(root, item.id, "https://github.com/acme/widgets/issues/7");
+    const nodes = [issueCard("target")];
+    const provider = board(nodes, undefined, false);
+    await withMockGithub((req, res, raw, base) => {
+      if (!raw.includes("VerifyProjectBinding")) { provider(req, res, raw, base); return; }
+      jsonResponse(res, partial ? 200 : 422, {
+        ...(partial ? projectBindingResponse("target", { id: "board" }, nodes) : {}),
+        errors: [{ message: "Failed to verify content" }],
+      });
+    }, async server => {
+      const probe = await captureStderr(() => assert.rejects(run(), /unconfirmed/));
+      assert.match(probe.stderr.join("\n"), partial ? /missing, inaccessible, or wraps different content/ : /Could not verify the Projects card binding.*HTTP 422/);
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+    });
+    assert.deepEqual((await sdkGet(item.id, {}, { pmRoot: root })).item.tags, []);
+  });
+}
+
+for (const drift of ["missing", "different proof"] as const) {
+  test(`Projects retained tagged draft refuses a late ${drift} before retry`, async t => {
+    const { root, item, journal } = await journalFixture(t, "Previously confirmed");
+    await sdkUpdate(item.id, { addTags: [projectItemTag(REF, "target")] }, { pmRoot: root });
+    const native = (await sdkGet(item.id, {}, { pmRoot: root })).item;
+    const meta = { id: "board", title: "Fixture board", url: "", ownerType: "organization" as const };
+    const seen = [{ id: "target", content: { typename: "DraftIssue" as const, title: item.title } }];
+    const entry = buildProjectPushPlan([native], REF, seen, undefined).entries[0]!;
+    assert.equal(entry.action, "noop");
+    const proof = "1".repeat(64);
+    fs.writeFileSync(journal, JSON.stringify({ boardId: "board", cardId: "target", proof }));
+    const nodes = drift === "missing" ? [] : [{ id: "target", content: {
+      __typename: "DraftIssue", body: projectDraftBody(REF, native, "2".repeat(64)),
+    } }];
+    await withMockGithub(board(nodes, undefined, false), async server => {
+      const result = await applyPushEntry(entry, meta, REF, new Map([[item.id, native]]), root, "fixture", seen);
+      assert.equal(result.outcome, "unconfirmed");
+      assert.match(result.error!, drift === "missing" ? /disappeared after planning/ : /no longer wraps the draft/);
+      assert.equal(server.requests.filter(request => request.body.includes("mutation")).length, 0);
+    });
+    assertDraftJournal(journal, "target");
   });
 }
