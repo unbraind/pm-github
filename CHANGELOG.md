@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Require squash-compatible merge queues in bot workflows ([pm-github-4nt5](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-4nt5.toon))
 - Revalidate the live Projects card at tracker tag writes ([pm-github-kh1u](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-kh1u.toon))
 - Reconcile and confirm guarded Projects pushes ([pm-github-projects-push-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-push-followups.toon))
 - Harden REST export binding durability and import precedence ([pm-github-rest-binding-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-rest-binding-followups.toon))
@@ -16,6 +17,7 @@
 - Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
 - Validate Projects v2 board-import previews against tracker workflow policy ([pm-github-github-ee4d59c27b67-324](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-324.toon))
 - Bound gated issue sync PR bodies and preserve review evidence ([pm-github-github-ee4d59c27b67-319](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-319.toon))
+- Validate remaining reference-identity review edge cases after PR 233 ([pm-github-reference-identity-followup](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-reference-identity-followup.toon))
 
 ### Dependencies
 
