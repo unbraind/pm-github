@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Release checks rejected the pinned --date-fallback day the release tools commit, stranding re-prepared releases ([pm-github-pinned-heading-date-384](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pinned-heading-date-384.toon))
+
 ## 2026.12.7 - 2026-12-07
 
 ### Fixed
