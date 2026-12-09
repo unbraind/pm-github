@@ -6,11 +6,12 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#384"
 created_at: "2026-12-09T11:51:10.732Z"
-updated_at: "2026-12-09T17:44:50.352Z"
+updated_at: "2026-12-09T17:51:19.960Z"
 closed_at: "2026-12-09T17:44:50.288Z"
 completed_at: "2026-12-09T17:44:50.288Z"
 author: codex-agent
 acceptance_criteria: Verify version-derived headings and both explicit fallback forms per invocation. Refuse missing and impossible pins. Replay the shared release rewrite and run the exact package gates.
+release: 2026.12.7
 repro_steps: "Re-prepare a stranded release on a later day: pm-ops' daily-release pins release:notes to --date-fallback <ISO day>, and the verifier counted only --date-from-version sites"
 resolution: Implemented and merged in #385 (d1c682e).
 expected_result: The change described by this item is on main.
