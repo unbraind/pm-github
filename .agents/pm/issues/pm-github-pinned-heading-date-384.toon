@@ -1,0 +1,27 @@
+id: pm-github-pinned-heading-date-384
+title: Accept pinned release changelog heading dates
+description: Accept explicit calendar-day pins written by the shared release workflow without accepting clock-derived version headings.
+type: Issue
+status: in_progress
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#384"
+created_at: "2026-12-09T11:51:10.732Z"
+updated_at: "2026-12-09T13:53:31.479Z"
+author: codex-agent
+acceptance_criteria: Verify version-derived headings and both explicit fallback forms per invocation. Refuse missing and impossible pins. Replay the shared release rewrite and run the exact package gates.
+comments[5]{created_at,author,text}:
+  "2026-12-09T11:51:46.075Z",codex-agent,"Keeping the shell entry point and heading probes. The static scan moves to a TypeScript helper using the pinned pm-ops workflow and shell parsers, so a comment, a neighbouring command or a quoted operand cannot supply another invocation's date policy. I will run the regression rows with the main shell verifier restored in a disposable copy and replay the release manifest rewrite."
+  "2026-12-09T11:56:02.081Z",codex-agent,"Behavioural revert: in a disposable checkout of origin/main fa3bf77, keeping the expanded test file but restoring only the shell entry point to main's implementation made all 22 new rows fail, including each accepted spelling and each refusal. The original heading grammar row passed."
+  "2026-12-09T11:56:04.907Z",codex-agent,"Real release replay on origin/main fa3bf77: replaced every package.json hook's --date-from-version with --date-fallback 2026-12-09. Only release:notes carried the option. Main's verifier exited 1 with the reported missing-flag error. The patched verifier exited 0 on the same manifest, and the rewritten release:notes command emitted exactly ## 2026.12.7 - 2026-12-09."
+  "2026-12-09T13:36:39.989Z",codex-agent,"The linked changelog-date, release-workflow and publish-attestation test command passed 40/40. Typecheck, test typecheck, lint, docstrings and duplication passed. The one full coverage command reported 3271 passing tests and two privacy failures against pre-existing unreachable Git objects. All four offending commits had zero containing refs. The same privacy test file passed 26/26 in a clean clone of the base. No coverage runs or counters were combined."
+  "2026-12-09T13:53:30.625Z",codex-agent,"Single full coverage result on Node 26.13.0: 3271/3273 tests, two shared-store privacy failures, none skipped. Forty authored modules measured 19127/19127 lines and statements, 743/743 functions and 9406/9407 branches. The new scanner hit 86/86 lines, 2/2 functions and 58/58 branches. The only uncovered branch is the successful privacy CLI output in scripts/privacy-gate.ts. The existing pm-github-privacy-store-followup tracks this shared-store issue. No thresholds, exclusions, or coverage receipts were changed or combined. Holding publication because the full gate did not pass."
+files[4]{path,scope}:
+  CHANGELOG.md,project
+  scripts/verify-release-changelog-date.sh,project
+  scripts/verify-release-changelog-invocations.ts,project
+  test/changelog-date.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/changelog-date.test.ts test/release-workflow.test.ts test/verify-release-publish-attestation.test.ts,project,codex-agent,"2026-12-09T11:54:33.096Z",local_mutation,fix/pinned-heading-date-384
+docs[1]{path,scope,note}:
+  CHANGELOG.md,project,Generated Unreleased entry
+body: ""
