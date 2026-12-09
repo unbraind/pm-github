@@ -8,6 +8,19 @@ const FROM_VERSION = "--date-from-version";
 const FALLBACK = "--date-fallback";
 const VERSION_INPUT = /^(?:--release-version-from-package$|--(?:release-)?version(?:=|$))/;
 const GENERATOR = /(?:^|\/)pm-changelog$/;
+const RUNTIME = /(?:^|\/)(?:node|bun|deno)$/;
+const GENERATOR_SCRIPT = /(?:^|\/)pm-changelog\/.+\.[cm]?[jt]s$/;
+
+/**
+ * Return the generator's own argv: a direct `pm-changelog` call, or a runtime that launches a script
+ * from the pm-changelog package (for example `node ./node_modules/pm-changelog/dist/cli.js`).
+ */
+function generatorArgs(command: readonly ShellToken[]): readonly ShellToken[] | undefined {
+  if (GENERATOR.test(command[0].value)) return command.slice(1);
+  if (!RUNTIME.test(command[0].value)) return undefined;
+  const script = command.findIndex(({ value, unresolved }, index) => index > 0 && !unresolved && GENERATOR_SCRIPT.test(value));
+  return script < 0 ? undefined : command.slice(script + 1);
+}
 
 /** Check a literal ISO day by round-tripping it through the UTC calendar. */
 function pinnedDayProblem(operand: ShellToken | undefined, equals = false): string | undefined {
@@ -67,8 +80,9 @@ for (const file of tracked) {
   for (const body of executableShellBodies({ file, text: readFileSync(file, "utf8") })) {
     for (const words of tokenizeCommands(body.text)) {
       const command = releaseHookCommand(words);
-      if (!command || !GENERATOR.test(command[0].value)) continue;
-      const invocation = versionedInvocation(command.slice(1));
+      const args = command && generatorArgs(command);
+      if (!args) continue;
+      const invocation = versionedInvocation(args);
       if (!invocation) continue;
       count += 1;
       for (const problem of invocation.problems) {
