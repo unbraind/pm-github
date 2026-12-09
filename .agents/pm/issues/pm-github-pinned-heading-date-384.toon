@@ -1,14 +1,21 @@
 id: pm-github-pinned-heading-date-384
-title: Accept pinned release changelog heading dates
+title: "Release checks rejected the pinned --date-fallback day the release tools commit, stranding re-prepared releases"
 description: Accept explicit calendar-day pins written by the shared release workflow without accepting clock-derived version headings.
 type: Issue
-status: in_progress
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#384"
 created_at: "2026-12-09T11:51:10.732Z"
-updated_at: "2026-12-09T13:53:31.479Z"
+updated_at: "2026-12-09T17:51:19.960Z"
+closed_at: "2026-12-09T17:44:50.288Z"
+completed_at: "2026-12-09T17:44:50.288Z"
 author: codex-agent
 acceptance_criteria: Verify version-derived headings and both explicit fallback forms per invocation. Refuse missing and impossible pins. Replay the shared release rewrite and run the exact package gates.
+release: 2026.12.7
+repro_steps: "Re-prepare a stranded release on a later day: pm-ops' daily-release pins release:notes to --date-fallback <ISO day>, and the verifier counted only --date-from-version sites"
+resolution: Implemented and merged in #385 (d1c682e).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #385 as d1c682e; checks successful at head fbcdba0: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[5]{created_at,author,text}:
   "2026-12-09T11:51:46.075Z",codex-agent,"Keeping the shell entry point and heading probes. The static scan moves to a TypeScript helper using the pinned pm-ops workflow and shell parsers, so a comment, a neighbouring command or a quoted operand cannot supply another invocation's date policy. I will run the regression rows with the main shell verifier restored in a disposable copy and replay the release manifest rewrite."
   "2026-12-09T11:56:02.081Z",codex-agent,"Behavioural revert: in a disposable checkout of origin/main fa3bf77, keeping the expanded test file but restoring only the shell entry point to main's implementation made all 22 new rows fail, including each accepted spelling and each refusal. The original heading grammar row passed."
@@ -24,4 +31,5 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/changelog-date.test.ts test/release-workflow.test.ts test/verify-release-publish-attestation.test.ts,project,codex-agent,"2026-12-09T11:54:33.096Z",local_mutation,fix/pinned-heading-date-384
 docs[1]{path,scope,note}:
   CHANGELOG.md,project,Generated Unreleased entry
+close_reason: "Delivered by #385 \"Accept the pinned --date-fallback day the release tools commit (fixes #384)\" (merged as d1c682e). Checks successful at the PR head fbcdba0: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 body: ""
