@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Accept pinned release changelog heading dates ([pm-github-pinned-heading-date-384](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pinned-heading-date-384.toon))
 - Require squash-compatible merge queues in bot workflows ([pm-github-4nt5](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-4nt5.toon))
 - Revalidate the live Projects card at tracker tag writes ([pm-github-kh1u](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-kh1u.toon))
 - Reconcile and confirm guarded Projects pushes ([pm-github-projects-push-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-push-followups.toon))
