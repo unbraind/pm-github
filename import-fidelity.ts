@@ -685,6 +685,9 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
   };
 }
 
+/** Exact metadata for a label refresh of the same closed GitHub mirror. */
+export type ClosedMirrorLabelFields = { tags: string[]; github_updated_at?: string; description?: string };
+
 /**
  * Finalize source metadata through the SDK's fenced item/history mutation boundary.
  * High-level create/update reserve native timestamps. This import adapter appends a real
@@ -692,7 +695,7 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
  * Cross-provider owners retain their creation/completion dates, content and release.
  * Plain full imports retain the supplied GitHub assignee across lifecycle changes, including explicit unassignment; curated and link-only imports do not.
  */
-export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget): Promise<void> {
+export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget, labelRefresh?: { fields: ClosedMirrorLabelFields; verify: () => Promise<void> }): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
   const { settings } = workspace;
@@ -701,10 +704,11 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
   const target = { ...ownership, id, repo: source.repo, number: fidelity.github_number };
   await withGithubImportOwners(pmRoot, [target], peers => mutateItem({ pmRoot, settings, id, author: "pm-github", op: "import", skipNoop: true,
     message: `Preserve GitHub source lifecycle for issue #${fidelity.github_number}`,
-    mutate: document => {
+    mutate: async document => {
       assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
+      await labelRefresh?.verify();
       const before = canonicalDocument(document);
-      const fields = githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
+      const fields = labelRefresh?.fields ?? githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
       for (const [field, value] of Object.entries(fields)) {
         const current = ownValue(document.metadata, field);
         if (Object.is(current, value) || (normalizeFields && JSON.stringify(normalizeImportValue(field, current, undefined, workspace.statuses)) === JSON.stringify(normalizeImportValue(field, value, undefined, workspace.statuses)))) continue;
