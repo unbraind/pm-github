@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { close, create, get, getHistoryPath, init, listAllComplete, readHistorySnapshot, update } from "@unbrained/pm-cli/sdk";
+import { close, create, get, getHistoryPath, init, listAllComplete, mutateItem, readHistorySnapshot, readSettings, runWithActiveExtensions, setActiveExtensionHooks, update } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, parseImportOptions, prepareGithubImport, runImport, type GhIssue } from "../index.ts";
 import { runRefresh } from "../refresh.ts";
 import { jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
@@ -203,4 +203,77 @@ test("an atomic closed label plan refuses evidence written after its snapshot", 
   const after = await mirror(scope);
   assert.deepEqual(after.tags, item.tags);
   assert.equal(after.resolution, resolution);
+});
+
+test("plain labels refuse when the selected mirror content changes before the paired read", async t => {
+  const scope = await tracker(t, false);
+  await importFrom(scope.pmRoot, source);
+  const old = await mirror(scope);
+  await update(old.id, { title: "Native title", reproSteps: "Reproduction", expectedResult: "Expected result", resolution: "Current resolution" }, scope);
+  const relabeled = { ...source, labels: [{ name: "coverage" }] };
+  await assert.rejects(runImport(repo, scope.pmRoot, parseImportOptions({ state: "all" }), {
+    resolveToken: () => undefined, fetchIssues: async () => [relabeled], readItems: () => [old],
+  }), { code: "github_import_closure_changed" });
+  const current = await mirror(scope);
+  assert.equal(current.title, "Native title");
+  assert.deepEqual(current.tags, old.tags);
+});
+
+test("plain labels refuse a native evidence write between the history snapshot and locked finalization", async t => {
+  const scope = await tracker(t, false);
+  const { pmRoot } = scope;
+  await importFrom(pmRoot, source);
+  const old = await mirror(scope);
+  const history = getHistoryPath(pmRoot, old.id);
+  const resolution = "Evidence recorded after the snapshot";
+  const evidence = { repro_steps: "Reproduction", expected_result: "Expected result", resolution };
+  const settings = await readSettings(pmRoot);
+  let captured = false;
+  let changed = false;
+  let writeFailure: unknown;
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onWrite: [], onIndex: [], beforeMutation: [],
+      onRead: [{ layer: "project", name: "plain-closure-writer", run: async context => {
+        if (context.path === history) captured = true;
+        if (!captured || changed || context.path !== join(pmRoot, "settings.json")) return;
+        changed = true;
+        await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, () => mutateItem({
+          pmRoot, id: old.id, settings, author: "fixture", op: "update",
+          mutate: document => {
+            Object.assign(document.metadata, evidence);
+            return { changedFields: Object.keys(evidence) };
+          },
+        })).catch(error => { writeFailure = error; });
+      } }],
+    });
+    const error = await importFrom(pmRoot, { ...source, labels: [{ name: "coverage" }] }).catch((failure: unknown) => failure);
+    assert.ifError(writeFailure);
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /closure evidence changed/);
+  });
+  assert.equal(changed, true);
+  const current = await mirror(scope);
+  assert.equal(current.resolution, resolution);
+  assert.deepEqual(current.tags, old.tags);
+});
+
+test("plain gated label preview reports an extension refusal and leaves source history alone", async t => {
+  const scope = await tracker(t, true);
+  const { pmRoot } = scope;
+  await importFrom(pmRoot, source);
+  const old = await mirror(scope);
+  const history = getHistoryPath(pmRoot, old.id);
+  const before = readFileSync(history, "utf8");
+  await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "plain-label-review", run: context => {
+        if (context.operation !== "import" || !context.after?.metadata.tags?.includes("coverage")) return;
+        return { allow: false, code: "plain_label_review", message: "Review these labels.", remediation: "Approve the labels and retry." };
+      } }],
+    });
+    await assert.rejects(importFrom(pmRoot, { ...source, labels: [{ name: "coverage" }] }, { gate: true, "dry-run": true }), {
+      code: "plain_label_review", message: /planned write\(s\) failed during preflight/,
+    });
+  });
+  assert.equal(readFileSync(history, "utf8"), before);
 });
