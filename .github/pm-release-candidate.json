@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "repository": "unbraind/pm-github",
-  "baseSha": "c3c3c003b0c79bdd412e7f5d13cd4368e26adfe3",
-  "version": "2026.12.11",
-  "runId": 48770084356,
+  "baseSha": "97282d572443c2e2150a3904dc681ebe5e0170fd",
+  "version": "2026.12.12",
+  "runId": 48939909886,
   "runAttempt": 1,
   "configDigest": "19f861084767fcd1b42ece3bc60c873d40cadd652aba909211d2aaf4f1e1ede6"
 }
