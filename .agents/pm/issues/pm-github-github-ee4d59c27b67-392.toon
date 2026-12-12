@@ -1,0 +1,37 @@
+id: pm-github-github-ee4d59c27b67-392
+title: Atomic label refresh of a closed GitHub mirror uses the native update policy operation
+description: "GH issue #392: https://github.com/unbraind/pm-github/issues/392 · author @unbraind · created 2026-12-12T00:04:05Z · updated 2026-12-12T00:04:05Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#392","github_author:unbraind"
+created_at: "2026-12-12T00:04:05Z"
+updated_at: "2026-12-12T05:39:24.720Z"
+author: pm-github
+comments[5]{created_at,author,text}:
+  "2026-12-12T04:55:23.806Z",codex-agent,"Reproduced with the recorded pm-ops issue #128, pm-ops policy at 01def36, pm-github 2026.11.30, and host 2026.12.11. The first gated apply created a closed mirror with import history. The second preview planned one update and apply compensated after completeness-issue and fleet-closed-resolution refused update. Evaluating native transaction finalization for provider-owned labels. The repository pins host 2026.12.7 for tracker writes."
+  "2026-12-12T05:05:39.857Z",codex-agent,"Pinned host 2026.12.11 supports finalize.set for label arrays, source updated time and the generated description; it audits the write as import. The normal native close and update policies still apply. The label path is shared by atomic import, plain import and refresh, with source ownership and matched closure generation fenced. Host gap reproduced for mixed body and type changes: finalize.set.body fails finalization_invalid_document, type is reserved, and neither BulkItemUpdateMutation nor the workflow subject supplies a provider-operation or provenance selector."
+  "2026-12-12T05:18:55.587Z",codex-agent,"The built npm tarball passed in both npm/Node and Bun consumers with PM CLI 2026.12.11 and the entire pm-ops policy from 01def36. JSON created the recorded mirror, TOON applied the label, and the JSON repeat reported zero changes with byte-identical item history. Native close and the mixed source-body-and-label preview were refused. An isolated revert reproduced update refusals in gated atomic import, plain non-git import, and direct refresh. Removing only the label-finalization history fence caused the concurrent native-evidence regression to fail with a missing rejection. The remaining host capability is tracked by pm-github-icsg."
+  "2026-12-12T05:29:26.116Z",codex-agent,"Final linked regression passed 5 of 5. The isolated revert of provider routing made the atomic, plain and refresh cases fail and let an import-scoped tag writer policy miss the relabel. Reverting only the closure generation fence allowed a concurrent evidence edit to be crossed. Reverting only normalized timestamp handling rewrote an equivalent UTC instant with a different offset and failed the direct-refresh assertion. The exact host SDK sequence reported create 1, update 1, repeat 0 and item history operations create, import, import."
+  "2026-12-12T05:38:57.584Z",codex-agent,"Typecheck, both builds, lint, docstrings, duplication and the ownership inventory passed. The final tarball passed the original pm-ops policy fixture under npm/Node and Bun with host 2026.12.11. The shared object privacy scan reported seven identity findings on four pre-existing commits outside origin/main and this branch, with no refs containing them. The exact branch is being audited in an independent clone. The broader reference-test run is the remaining local test gate before push."
+files[3]{path,scope}:
+  import-fidelity.ts,project
+  index.ts,project
+  test/closed-mirror-label-policy.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/closed-mirror-label-policy.test.ts,project,codex-agent,"2026-12-12T05:00:15.345Z",local_mutation,fix/closed-mirror-label-policy-392
+docs[3]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  docs/refresh-idempotency.md,project
+  README.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-12T00:04:05Z"
+github_link_only: false
+github_number: 392
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-12T00:04:05Z"
+github_url: "https://github.com/unbraind/pm-github/issues/392"
+body: "## Reproduction\n\nIn a scratch Git repository, run `pm --pm-path .agents/pm init --defaults --agent-guidance skip --id-prefix ops` with pm CLI 2026.12.11. Copy the pm-ops lifecycle policy from commit `01def36`. Use the npm release of pm-github 2026.11.30 and call its `runImport` SDK entry with `state: all`, `atomic`, `gate`, and `with-comments`. Supply a recorded GitHub REST issue with `state: closed`, `state_reason: completed`, and empty labels. The downstream fixture uses unbraind/pm-ops#128. Use the gated dry-run snapshot for each apply.\n\n1. The first apply creates the closed mirror. Its lifecycle finalization is recorded as `import`.\n2. Run the same import for that issue with a changed label. The dry run plans one update. Apply is compensated and reports:\n\n```\nWorkflow policy refused update: completeness-issue (require_fields), fleet-closed-resolution (require_fields).\nMissing: repro_steps, expected_result, resolution.\n```\n\nThe workspace refusal audit records `operation: update`. The same two-step fixture fails on host 2026.11.24 with pm-github 2026.11.30. On pm-github 2026.12.11 and host 2026.12.11, the newer policy preview surfaces the same underlying `update` refusal before apply.\n\n## Expected\n\nGive GitHub-owned writes to an existing closed mirror a distinct SDK policy operation, or an equivalent provider-origin selector honored by the host. `buildAtomicImportMutations` sends the new labels through a native `update` row before the source `finalize` row. The current policy subject can match exact operation names and positive exact tags, but it has no source or actor filter for `require_fields`. Consequently a tracker cannot use the existing selectors to exempt only the provider-owned update while continuing to guard ordinary edits to closed items.\n\nCover a label change on an already closed mirror, a no-op repeat, and a native close or evidence-removing edit that still fails policy. Preserve the source timestamps and genuine evidence fields.\n\nDownstream alert: unbraind/pm-ops#328. Related preview work: #291."

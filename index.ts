@@ -41,7 +41,7 @@ export { compileIssueForm, completeIssueForm, readRepositoryIssueForm } from "./
 export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormReport, IssueFormCompletion, IssueFormRefusalCode, FormField, FormRepair, IssueFormReader } from "./issue-forms.ts";
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
-  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity,
+  canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity, type ClosedMirrorLabelFields,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -1371,7 +1371,7 @@ const sdkOwnsFinalization = Number(sdkVersionDate) >= 20261122;
 interface GithubFinalizeMutation {
   op: "finalize";
   id: string;
-  set: Record<string, string | number | boolean>;
+  set: Record<string, string | number | boolean | string[]>;
   unset: string[];
 }
 
@@ -2167,7 +2167,7 @@ async function closureHistoryHead(pmRoot: string, id: string, journalOwns?: Gith
 }
 
 /** Associate a locked read's history head with that exact item snapshot. */
-const importSnapshotHeads = new WeakMap<PmItem, string>();
+const importSnapshots = new WeakMap<PmItem, { head: string; hash: string }>();
 
 /** Refuse a closure write when its original item generation is no longer current. */
 function closureEvidenceChanged(id: string) {
@@ -2186,7 +2186,7 @@ async function captureGithubImportMatch(id: string, workspace: Awaited<ReturnTyp
     return await lease.fence(async () => {
       const { document } = await readLocatedItem(located, { schema: settings.schema });
       const match = { ...document.metadata, body: document.body };
-      importSnapshotHeads.set(match, await closureHistoryHead(pmRoot, located.id));
+      importSnapshots.set(match, { head: await closureHistoryHead(pmRoot, located.id), hash: sdkHashDocument(document) });
       return match;
     });
   } finally {
@@ -2246,7 +2246,7 @@ function closureEvidenceTargets(mutations: readonly GithubImportMutation[], lega
   return mutations.flatMap(row => {
     if (row.op !== "finalize") return [];
     const touchesClosure = legacy ? row.unset?.includes("resolution")
-      : Object.keys({ ...row.set }).some(field => githubClosureFields.has(field)) ||
+      : Object.hasOwn(row.set ?? {}, "tags") || Object.keys({ ...row.set }).some(field => githubClosureFields.has(field)) ||
         row.unset?.some(field => githubClosureFields.has(field));
     return touchesClosure ? [row.id] : [];
   });
@@ -2352,9 +2352,17 @@ function buildGithubAtomicRows(
   // The transaction journal fingerprints the ordered step plan. Canonicalize
   // by the stable GitHub issue number so a retry whose API page/order changed
   // supplies the exact same plan as well as the same transaction id.
+  const types = new Map(Object.entries(workspace.types.alias_to_type));
   for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
     if (isImportSideWriteOnly(entry) && entry.match?.id) {
       itemIds.set(entry.issueNumber, entry.match.id);
+      continue;
+    }
+    const labels = sdkOwnsFinalization && closedMirrorLabelFields(entry, types, workspace.statuses, updateOnly ? "refresh" : "atomic");
+    if (labels) {
+      const id = entry.match!.id!;
+      itemIds.set(entry.issueNumber, id);
+      mutations.push({ op: "finalize", id, set: labels, unset: [] });
       continue;
     }
     const planned = buildAtomicImportMutations(repo, entry, idPrefix, normalizeItemId, updateOnly, workspace.statuses,
@@ -2457,7 +2465,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   for (const [index, entry] of snapshots.entries()) {
     // Direct SDK callers may supply a match from a list or get. Build their
     // finalize projection from a fresh paired snapshot in that case.
-    if (sdkOwnsFinalization && entry.fidelity && entry.match?.id && !isImportSideWriteOnly(entry) && !importSnapshotHeads.has(entry.match)) {
+    if (sdkOwnsFinalization && entry.fidelity && entry.match?.id && !isImportSideWriteOnly(entry) && !importSnapshots.has(entry.match)) {
       submittedMatches.push(recoveryEntry(entry).match!);
       snapshots[index] = { ...entry, match: await captureGithubImportMatch(entry.match.id, workspace) };
     }
@@ -2478,7 +2486,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   const contextVersions = await importContextVersions(pmRoot, snapshots, workspace.statuses);
   const closureHeads = new Map(closureEvidenceTargets(mutations).map(id => {
     const match = matches.get(id);
-    const head = match ? importSnapshotHeads.get(match)! : hashClosureHistoryHead();
+    const head = match ? importSnapshots.get(match)!.head : hashClosureHistoryHead();
     contextVersions.push(`closure:${id}:${head}`);
     return [id, head] as const;
   }));
@@ -4171,9 +4179,35 @@ export async function prepareGithubImport(
 export function importEntryUnchanged(entry: PreparedGithubImport, types?: ReadonlyMap<string, string>, statuses?: GithubStatusRegistry, compareType = true): boolean {
   if (!entry.match?.id || !entry.fidelity || refreshChanges(entry, statuses).length !== 0) return false;
   if (entry.linkOnly || entry.preserveContent) return true;
-  const fields: Record<string, unknown> = { ...(compareType ? { type: entry.itemType } : {}), description: entry.description, body: entry.body,
+  return matchesImportContent(entry, { ...importContentFields(entry, compareType), description: entry.description }, types, statuses);
+}
+
+/** Native content fields that the full importer may replace on an owned mirror. */
+function importContentFields(entry: PreparedGithubImport, compareType: boolean): Record<string, unknown> {
+  return { ...(compareType ? { type: entry.itemType } : {}), body: entry.body,
     ...(entry.assignee !== undefined ? { assignee: entry.assignee } : {}), ...(entry.milestone ? { sprint: entry.milestone } : {}) };
+}
+
+/** Compare content through the same normalization used to recognize an unchanged import. */
+function matchesImportContent(entry: PreparedGithubImport, fields: Record<string, unknown>, types?: ReadonlyMap<string, string>, statuses?: GithubStatusRegistry): boolean {
   return Object.entries(fields).every(([field, value]) => normalizeImportValue(field, ownValue(entry.match, field) ?? "", types, statuses) === normalizeImportValue(field, value, types, statuses));
+}
+
+/** Project labels and their source bookkeeping for a proven mirror of the same closed issue. */
+function closedMirrorLabelFields(entry: PreparedGithubImport, types: ReadonlyMap<string, string>, statuses: GithubStatusRegistry,
+  mode: "atomic" | "plain" | "refresh"): ClosedMirrorLabelFields | undefined {
+  const { match, fidelity } = entry;
+  if (!fidelity || !match?.id || entry.linkOnly || entry.preserveContent ||
+      !importerCreatedItem(match, "", entry.issueNumber) || match.github_state !== "closed" ||
+      canonicalGithubStatus(match.status, statuses) !== canonicalGithubStatus("closed", statuses)) return;
+  const changes = refreshChanges(entry, statuses);
+  if (!changes.some(change => change.field === "tags") ||
+      changes.some(change => change.field !== "tags" && change.field !== "github_updated_at")) return;
+  const fields = { tags: importTagValues(entry),
+    ...(changes.some(change => change.field === "github_updated_at") ? { github_updated_at: fidelity.github_updated_at } : {}) };
+  if (mode === "refresh") return fields;
+  if (!matchesImportContent(entry, importContentFields(entry, mode === "atomic"), types, statuses)) return;
+  return { ...fields, description: entry.description };
 }
 
 /** Receipts from the gated import's completeness check. */
@@ -4856,6 +4890,24 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
   const owner = githubImportTarget(repo, entry, id, !match?.id, preview ? workspace.pmRoot : pmRoot);
   const target = moves ? guardGithubImportFileMove(pmRoot, owner, moves) : owner;
   return withCurrentImportBindings(pmRoot, repo, [target], async () => {
+    const types = new Map(Object.entries(workspace.types.alias_to_type));
+    if (match?.id && closedMirrorLabelFields(entry, types, workspace.statuses, "plain")) {
+      const current = await captureGithubImportMatch(id, { ...workspace, pmRoot });
+      const fields = closedMirrorLabelFields({ ...entry, match: current }, types, workspace.statuses, "plain");
+      if (!fields) throw closureEvidenceChanged(id);
+      const { head, hash: expectedHash } = importSnapshots.get(current)!;
+      try {
+        await persistImportFidelity(pmRoot, id, fidelity!, false, false, undefined, false, { ...target, expectedHash }, {
+          fields, verify: async () => {
+            if (await closureHistoryHead(pmRoot, id) !== head) throw closureEvidenceChanged(id);
+          },
+        });
+      } catch (error) {
+        const diagnostic = preview && isGithubMutationGuardRefusal(error) ? "GitHub import: 1 planned write(s) failed during preflight." : undefined;
+        throwImportError(error, { preview, diagnostic });
+      }
+      return id;
+    }
     const linked = entry.linkOnly || entry.preserveContent;
     const content = { title: entry.title, description: entry.description, body: entry.body, ...importTagOptions(entry),
       ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}) };
@@ -5310,7 +5362,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
       const validate = async (root: string) => {
         if (transaction.length) {
           const missingHistory = opts.dryRun && transaction.find(entry => entry.match && !isImportSideWriteOnly(entry) &&
-            importSnapshotHeads.get(entry.match) === hashClosureHistoryHead());
+            importSnapshots.get(entry.match)?.head === hashClosureHistoryHead());
           if (missingHistory && !strictCreatePreflight) {
             // The real SDK requires history for a restorable update. Keep the
             // read-only projection available for legacy items without it.

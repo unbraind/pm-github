@@ -376,6 +376,12 @@ history-stream and transactional extension guards now apply to these writes too;
 a refusal leaves the item and history unchanged. The SDK supplies missing-item
 diagnostics (not-found exit code 3), maintains its derived index, and uses its
 native TOON storage format when updating legacy documents.
+For an existing GitHub-owned mirror that remains closed, a label-only refresh
+uses the SDK's `import` policy operation, including the source update timestamp
+and generated import description. Atomic imports use native transaction
+finalization on PM CLI 2026.11.22 and newer. Workflow policies can still require
+closure evidence for native edits and can explicitly scope rules to `import`.
+A source body or item type change still requires a native update.
 See [SDK adoption evidence](docs/sdk-adoption-1025.md).
 
 ## Revalidate GitHub blockers
@@ -515,7 +521,9 @@ A request-wide failure aborts before new refresh writes. Recovery of unfinished
 transactions happens first and may already have committed earlier writes when
 a subsequent request fails.
 
-Each changed item receives an audit comment. `--atomic` applies the batch in one
+A label-only refresh of an existing closed GitHub-owned mirror records an
+`import` history event with the changed tags and source update time on PM CLI
+2026.11.22 and newer. Other refreshes add an audit comment. `--atomic` applies the batch in one
 SDK workspace writer transaction with rollback; otherwise each changed item gets
 its own transaction. Every update transaction persists its exact plan beside the
 SDK journal before writing. If a run dies mid-transaction, the next refresh
