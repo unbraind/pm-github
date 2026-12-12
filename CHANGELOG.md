@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Atomic label refresh of a closed GitHub mirror uses the native update policy operation ([pm-github-github-ee4d59c27b67-392](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-392.toon))
+
 ### Dependencies
 
 - Bump unbraind/pm-ops/.github/workflows/daily-release.yml from 2026.12.06 to 2026.12.07 ([#390](https://github.com/unbraind/pm-github/pull/390))
