@@ -2,12 +2,17 @@ id: pm-github-github-db3225403a4b-465
 title: Adopt the release-gate action in pm-github and pm-changelog after the pilot
 description: "GH issue #465: https://github.com/unbraind/pm-ops/issues/465 · author @unbraind · created 2026-12-13T10:00:25Z · updated 2026-12-13T10:00:25Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-ops#465","github_author:unbraind"
 created_at: "2026-12-13T10:00:25Z"
-updated_at: "2026-12-13T13:31:11.851Z"
+updated_at: "2026-12-13T17:14:07.804Z"
+closed_at: "2026-12-13T17:14:07.791Z"
+completed_at: "2026-12-13T17:14:07.791Z"
 author: pm-github
+resolution: Implemented and merged in #397 (27e18c4).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #397 as 27e18c4; checks successful at head 7ab4f7b: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[6]{created_at,author,text}:
   "2026-12-13T12:58:31.835Z",codex-agent,"Reproduced all four direct workflow gate invocations in disposable npm and Bun packages. Both exit 0 and 42 left witnesses in inherited temp, npm cache and Bun cache, retained build and coverage, and emitted no storage summary (8/8 baseline cases). Plan: apply the merged pilot pin to both Quick halves and both Deep legs, preserving the three-shard merge and timing summary. pm-changelog is tracked by the parent issue and remains outside this PR."
   "2026-12-13T13:02:55.322Z",codex-agent,"Both Quick halves and both Deep legs now use the exact pilot SHA and unchanged commands. The Quick merge still restores the original three receipt archives, verifies each checkout and runtime context, merges report-only, and reports the original timing stages. The fixture verifies isolation, cleanup and evidence retention for all four gate commands at exits 0 and 42."
@@ -25,6 +30,7 @@ tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node test/ci-release-gate.proof.ts \"$PM_RELEASE_GATE_ACTION_DIR\"",project,codex-agent,"2026-12-13T13:02:51.301Z",local_mutation,ci/release-gate-action-1213
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Delivered by #397 \"Adopt the isolated release gate in Quick and Deep CI\" (merged as 27e18c4). Checks successful at the PR head 7ab4f7b: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-13T10:00:25Z"
