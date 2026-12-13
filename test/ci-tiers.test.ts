@@ -1,6 +1,6 @@
 /** Exercise the required CI jobs, including the scope detector and shard receipt guard. */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import { workflowCorpus } from "./support/corpus.ts";
 type Step = {
   id?: string; name?: string; uses?: string; if?: string; run?: string;
   "continue-on-error"?: boolean;
+  shell?: string;
   env?: Record<string, string>;
   with?: Record<string, string | number>;
 };
@@ -20,7 +21,13 @@ type Job = {
   strategy?: { matrix: { shard: number[] } }; steps: Step[];
 };
 type Workflow = { jobs: Record<"scope" | "test" | "coverage" | "release", Job> };
-const workflow = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as Workflow;
+const quickSource = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+const deepSource = readFileSync(new URL("../.github/workflows/ci-deep.yml", import.meta.url), "utf8");
+const workflow = parse(quickSource) as Workflow;
+const deep = parse(deepSource) as {
+  on: Record<string, unknown>;
+  jobs: { deep: Job & { strategy: { matrix: { "node-version": number[]; runner: string[] } } } };
+};
 const detector = workflow.jobs.scope.steps.find(step => step.id === "changes")!.run!;
 
 test("PR detector keeps docs cheap and source deletions, renames and unusual names gated", () => {
@@ -127,7 +134,11 @@ test("docs and tracker changes retain privacy without running product tests", ()
   assert.equal(coverage.if, "needs.scope.outputs.code == 'true'");
   assert.deepEqual(coverage.strategy?.matrix.shard, [1, 2, 3]);
   assert.match(floor.steps.find(step => step.name === "Engines floor build and tests")!.if!, /code == 'true'/);
-  for (const name of ["Download V8 receipts", "Require all shard receipts", "Quick npm release gate", "Bun install and bunx smoke"]) {
+  for (const name of [
+    "Download V8 receipts", "Require all shard receipts", "Start Quick npm release gate summary",
+    "Quick npm release gate before coverage", "Merge V8 shard coverage", "Quick npm release gate after coverage",
+    "Finish Quick npm release gate summary", "Bun install and bunx smoke",
+  ]) {
     assert.match(release.steps.find(step => step.name === name)!.if!, /code == 'true'/);
   }
 
@@ -223,4 +234,140 @@ test("CI runs the duration-packed file list and records per-file timings", () =>
   assert.match(collect, /node \.github\/scripts\/node26-shards\.ts "\$SHARD" "\$SHARD_TOTAL"/);
   assert.match(collect, /--test-reporter=\.\/\.github\/scripts\/node26-timing-reporter\.ts/);
   assert.doesNotMatch(collect, /--test-shard/);
+});
+
+const action = "unbraind/pm-ops/.github/actions/release-gate@601ada0ad65556fd0ae4d74d71f5cc43d84f9d35";
+const codeChanged = "needs.scope.outputs.code == 'true'";
+
+/** Count both isolated and direct gates so an extra direct invocation fails the wiring test. */
+function releaseGates(jobs: Record<string, Job>): Step[] {
+  return Object.values(jobs).flatMap(job => job.steps.filter(step =>
+    step.uses?.startsWith("unbraind/pm-ops/.github/actions/release-gate@") ||
+    /\b(?:npm|bun) run release:check\b/u.test(step.run ?? "")));
+}
+
+/** Require the exact pilot pin, original command and a preceding unconditional Node setup. */
+function assertIsolatedGate(steps: Step[], gate: Step, condition: string, command: string): void {
+  assert.ok(steps.includes(gate), `${command} belongs to the release job`);
+  assert.equal(gate.uses, action);
+  assert.equal(gate.run, undefined);
+  assert.equal(gate.if, condition);
+  assert.equal(gate["continue-on-error"], undefined);
+  assert.deepEqual(gate.with, { command });
+  const node = steps.find(step => step.uses?.startsWith("actions/setup-node@"));
+  assert.ok(node && steps.indexOf(node) < steps.indexOf(gate), `Node setup precedes ${command}`);
+  assert.equal(node.if, undefined);
+}
+
+test("Quick CI isolates both original npm halves on either side of the report-only shard merge", () => {
+  const { steps } = workflow.jobs.release;
+  const gates = releaseGates(workflow.jobs);
+  assert.equal(gates.length, 2);
+  assert.equal(quickSource.split(`${action} # pm-ops main #466`).length - 1, 2);
+  const [before, after] = gates;
+  assertIsolatedGate(steps, before, codeChanged, "npm run release:check:before-coverage");
+  assertIsolatedGate(steps, after, codeChanged, "npm run release:check:after-coverage");
+  const start = steps.findIndex(step => step.id === "quick-start");
+  const merge = steps.findIndex(step => step.id === "merge-coverage");
+  const finish = steps.findIndex(step => step.name === "Finish Quick npm release gate summary");
+  assert.ok(start >= 0);
+  assert.equal(steps.indexOf(before), start + 1);
+  assert.equal(merge, start + 2);
+  assert.equal(steps.indexOf(after), start + 3);
+  assert.equal(finish, start + 4);
+  assert.match(steps[start].run ?? "", /### Quick npm release gate \(Node 26\)/u);
+  assert.match(steps[start].run ?? "", />> "\$GITHUB_OUTPUT"/u);
+  assert.equal(steps[merge].env?.GATE_STARTED, "${{ steps.quick-start.outputs.started }}");
+  assert.equal(steps[finish].env?.GATE_STARTED, "${{ steps.merge-coverage.outputs.started }}");
+  assert.match(steps[finish].run ?? "", /Production audit, pack, changelog and publish attestation:.*\$GITHUB_STEP_SUMMARY/u);
+});
+
+test("Deep CI isolates both original release commands after Node setup on all four matrix legs", () => {
+  const { steps, strategy } = deep.jobs.deep;
+  assert.deepEqual(strategy.matrix, { "node-version": [22, 26], runner: ["npm", "bun"] });
+  assert.deepEqual(deep.on, { push: { branches: ["main"] }, schedule: [{ cron: "11 2 * * *" }], workflow_dispatch: null });
+  assert.equal(steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"], "${{ matrix.node-version }}");
+  const gates = releaseGates(deep.jobs);
+  assert.equal(gates.length, 2);
+  assert.equal(deepSource.split(`${action} # pm-ops main #466`).length - 1, 2);
+  for (const [index, manager] of ["npm", "bun"].entries()) {
+    assertIsolatedGate(steps, gates[index], `matrix.runner == '${manager}'`, `${manager} run release:check`);
+  }
+});
+
+test("release gates retain four exact 100 percent thresholds across the complete source inventory", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    coverageGate: Record<string, unknown>;
+  };
+  assert.deepEqual(manifest.coverageGate, {
+    sources: ["."],
+    tests: ["test/*.test.ts"],
+    thresholds: { lines: 100, statements: 100, branches: 100, functions: 100 },
+    ignore: [],
+  });
+});
+
+test("Quick coverage merge consumes all three archived receipts and keeps the timing summary", {
+  skip: process.platform === "win32" && "The workflow shell runs in Ubuntu Bash",
+}, t => {
+  const merge = workflow.jobs.release.steps.find(step => step.id === "merge-coverage");
+  assert.equal(merge?.shell, "bash");
+  assert.ok(merge?.run);
+  for (const scenario of ["success", "coverage failure", "context mismatch"] as const) {
+    const root = mkdtempSync(join(tmpdir(), "pm-ci-merge-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const context = ["fixture-head", execFileSync("pwd", ["-P"], { cwd: root, encoding: "utf8" }).trim(), "v26.14.0"];
+    const summary = join(root, "summary");
+    const output = join(root, "output");
+    mkdirSync(join(root, "coverage"));
+    for (const shard of [1, 2, 3]) {
+      const fixture = join(root, `fixture-${shard}`);
+      const download = join(root, "node26-coverage", `node26-coverage-${shard}`);
+      mkdirSync(fixture);
+      mkdirSync(download, { recursive: true });
+      const receipt = scenario === "context mismatch" && shard === 3 ? ["wrong-head", ...context.slice(1)] : context;
+      writeFileSync(join(fixture, "context"), receipt.join("\n") + "\n");
+      writeFileSync(join(fixture, "test-count"), `${shard}\n`);
+      writeFileSync(join(fixture, "v8.json"), `shard ${shard}\n`);
+      execFileSync("tar", ["-czf", join(download, "coverage.tar.gz"), "-C", fixture, "."]);
+    }
+    const stubs = `
+      git() { [[ "$*" == "rev-parse HEAD" ]] && echo fixture-head; }
+      node() {
+        case "$*" in
+          --version) echo v26.14.0 ;;
+          'scripts/coverage-gate.ts --report-only') echo report-only > coverage/report; return "$COVERAGE_STATUS" ;;
+          *) return 99 ;;
+        esac
+      }
+    `;
+    const result: SpawnSyncReturns<string> = spawnSync("bash", ["-eo", "pipefail", "-c", stubs + merge.run], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env, RUNNER_TEMP: root, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output,
+        GATE_STARTED: String(Math.floor(Date.now() / 1000)), COVERAGE_STATUS: scenario === "coverage failure" ? "42" : "0",
+      },
+    });
+    if (scenario === "context mismatch") {
+      assert.equal(result.status, 1, result.stderr);
+      assert.doesNotMatch(result.stdout, /coverage collected/u);
+      continue;
+    }
+    assert.equal(result.status, scenario === "success" ? 0 : 42, result.stderr);
+    assert.match(result.stdout, /coverage collected from 6 tests across all three shards/u);
+    for (const shard of [1, 2, 3]) {
+      assert.equal(readFileSync(join(root, "coverage/v8", `${shard}-v8.json`), "utf8"), `shard ${shard}\n`);
+    }
+    assert.equal(readFileSync(join(root, "coverage/report"), "utf8"), "report-only\n");
+    const timings = readFileSync(summary, "utf8");
+    assert.match(timings, /Typecheck, build, docstrings, lint, duplication and privacy: \d+s/u);
+    assert.match(timings, /Unpack receipts from 6 tests: \d+s/u);
+    if (scenario === "success") {
+      assert.match(timings, /Exact all-source coverage merge: \d+s/u);
+      assert.match(readFileSync(output, "utf8"), /^started=\d+\n$/u);
+    } else {
+      assert.doesNotMatch(timings, /Exact all-source coverage merge/u);
+    }
+  }
 });

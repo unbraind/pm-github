@@ -81,6 +81,23 @@ isolation as well as project isolation. The explicit clone/worktree
 packing regression remains uncached and checks those independent paths. The
 shared tarball is disposable and removed by the test lifetime hook.
 
+Quick runs `npm run release:check:before-coverage` and
+`npm run release:check:after-coverage` on either side of the three-shard merge.
+Deep runs `npm run release:check` and `bun run release:check` in their respective
+matrix legs. All four workflow steps use the SHA-pinned pm-ops `release-gate`
+composite action after Node setup. Each invocation gets its own temp, npm cache,
+and Bun cache directories. The action reclaims them on success and failure,
+reports bounded byte and inode counts, and preserves the gate status and the
+checkout's build and coverage files. The Quick job reports timing for both
+gates and the intervening coverage merge.
+
+To exercise all four commands against disposable npm and Bun packages, run
+`node test/ci-release-gate.proof.ts <release-gate-directory>` with Bash, Node,
+npm, Bun, and GNU coreutils available. Supply the action directory from the
+pm-ops commit pinned in the workflows. The proof covers exit 0 and 42,
+scratch isolation and cleanup, the storage summary, and retained build and
+coverage receipts.
+
 The original native Bun suite is a separate contract: `bun run release:check`
 executes the gate's Node scripts, so it cannot replace `test:bun`. The quick gate's
 packed tests exercise npm-installed and native Bun consumers in JSON and TOON.
