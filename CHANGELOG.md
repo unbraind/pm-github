@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Adopt the release-gate action in pm-github and pm-changelog after the pilot ([pm-github-github-db3225403a4b-465](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-db3225403a4b-465.toon))
+- Run the release gates through the pinned pm-ops release-gate action ([pm-github-github-db3225403a4b-465](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-db3225403a4b-465.toon))
 
 ## 2026.12.13 - 2026-12-13
 
