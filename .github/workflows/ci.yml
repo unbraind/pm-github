@@ -309,14 +309,28 @@ jobs:
           npm run pack:dry-run
           npm run verify:release-publish-attestation
 
-      - name: Quick npm release gate
+      - name: Start Quick npm release gate summary
+        id: quick-start
         if: needs.scope.outputs.code == 'true'
         shell: bash
         run: |
           echo "### Quick npm release gate (Node 26)" >> "$GITHUB_STEP_SUMMARY"
-          started=$SECONDS
-          npm run release:check:before-coverage
-          echo "- Typecheck, build, docstrings, lint, duplication and privacy: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Quick npm release gate before coverage
+        if: needs.scope.outputs.code == 'true'
+        uses: unbraind/pm-ops/.github/actions/release-gate@601ada0ad65556fd0ae4d74d71f5cc43d84f9d35 # pm-ops main #466
+        with:
+          command: npm run release:check:before-coverage
+
+      - name: Merge V8 shard coverage
+        id: merge-coverage
+        if: needs.scope.outputs.code == 'true'
+        shell: bash
+        env:
+          GATE_STARTED: ${{ steps.quick-start.outputs.started }}
+        run: |
+          echo "- Typecheck, build, docstrings, lint, duplication and privacy: $(($(date +%s) - GATE_STARTED))s" >> "$GITHUB_STEP_SUMMARY"
 
           started=$SECONDS
           mkdir coverage/v8
@@ -339,9 +353,21 @@ jobs:
           started=$SECONDS
           node scripts/coverage-gate.ts --report-only
           echo "- Exact all-source coverage merge: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
-          started=$SECONDS
-          npm run release:check:after-coverage
-          echo "- Production audit, pack, changelog and publish attestation: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Quick npm release gate after coverage
+        if: needs.scope.outputs.code == 'true'
+        uses: unbraind/pm-ops/.github/actions/release-gate@601ada0ad65556fd0ae4d74d71f5cc43d84f9d35 # pm-ops main #466
+        with:
+          command: npm run release:check:after-coverage
+
+      - name: Finish Quick npm release gate summary
+        if: needs.scope.outputs.code == 'true'
+        shell: bash
+        env:
+          GATE_STARTED: ${{ steps.merge-coverage.outputs.started }}
+        run: |
+          echo "- Production audit, pack, changelog and publish attestation: $(($(date +%s) - GATE_STARTED))s" >> "$GITHUB_STEP_SUMMARY"
 
       # The gate's packed tests prove npm and native Bun consumers. They do not
       # prove bunx, so exercise that launcher explicitly instead of another gate.

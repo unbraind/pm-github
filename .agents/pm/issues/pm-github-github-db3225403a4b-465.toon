@@ -1,0 +1,38 @@
+id: pm-github-github-db3225403a4b-465
+title: Adopt the release-gate action in pm-github and pm-changelog after the pilot
+description: "GH issue #465: https://github.com/unbraind/pm-ops/issues/465 · author @unbraind · created 2026-12-13T10:00:25Z · updated 2026-12-13T10:00:25Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-ops#465","github_author:unbraind"
+created_at: "2026-12-13T10:00:25Z"
+updated_at: "2026-12-13T13:31:11.851Z"
+author: pm-github
+comments[6]{created_at,author,text}:
+  "2026-12-13T12:58:31.835Z",codex-agent,"Reproduced all four direct workflow gate invocations in disposable npm and Bun packages. Both exit 0 and 42 left witnesses in inherited temp, npm cache and Bun cache, retained build and coverage, and emitted no storage summary (8/8 baseline cases). Plan: apply the merged pilot pin to both Quick halves and both Deep legs, preserving the three-shard merge and timing summary. pm-changelog is tracked by the parent issue and remains outside this PR."
+  "2026-12-13T13:02:55.322Z",codex-agent,"Both Quick halves and both Deep legs now use the exact pilot SHA and unchanged commands. The Quick merge still restores the original three receipt archives, verifies each checkout and runtime context, merges report-only, and reports the original timing stages. The fixture verifies isolation, cleanup and evidence retention for all four gate commands at exits 0 and 42."
+  "2026-12-13T13:07:12.551Z",codex-agent,"Revert proof in disposable copies: 24/24 workflow and coverage mutations were rejected. Each gate independently failed on a direct invocation, an altered command, or a floating ref. Conditional or late Node setup failed in both workflows. Omitting shard three, the report-only flag, context verification, the merge timing line, or reducing any one of the four thresholds also failed. All eight action mutations were rejected: skipping cleanup at either exit failed 4/8 each, direct execution failed 8/8, forcing exit 0 failed the four intentional failures, and removing or unbounding the summary or removing build or coverage evidence failed 8/8 each. The pristine proof passed 8/8 after the mutations."
+  "2026-12-13T13:07:18.429Z",codex-agent,"Node 22.18.0 and 26.13.0 each passed 12 workflow tests and eight disposable action cases. Native Bun 1.4.5 passed 12 workflow tests. The pinned pm test command ran both linked tests in a disposable tracker (12 workflow and eight fixture cases). A parsed baseline comparison confirmed all four original command strings, unchanged workflow events, and byte-identical Quick receipt collection and report-only merge instructions."
+  "2026-12-13T13:18:27.352Z",codex-agent,The repository privacy gate reported seven identity findings on four objects outside the main ancestry and published tags in the shared local object store. The isolated published-history clone passed 26/26 privacy tests. Strict tracker health with required merge drivers passed using a clean user profile; the ordinary profile exposed unrelated host extension version skew. The PR will reference pm-ops#465 and leaves its existing pm-changelog rollout open.
+  "2026-12-13T13:31:09.117Z",codex-agent,"Targeted Node batch ran 416 tests across the workflow tier, routing, docs, retry, bot workflow, CI handoff, import gate and privacy files. All 390 non-privacy tests passed. The two shared-store identity failures account for the difference between 414/416 in that batch and 26/26 privacy tests in the isolated clone. Typecheck, build, test typecheck and lint passed. The PR workflow will certify the complete Quick gate and its exact coverage thresholds. Deep npm and Bun run on the existing main, scheduled or manual events."
+files[4]{path,scope}:
+  .github/workflows/ci-deep.yml,project
+  .github/workflows/ci.yml,project
+  test/ci-release-gate.proof.ts,project
+  test/ci-tiers.test.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/ci-tiers.test.ts,project,codex-agent,"2026-12-13T13:02:51.301Z",local_mutation,ci/release-gate-action-1213
+  "node test/ci-release-gate.proof.ts \"$PM_RELEASE_GATE_ACTION_DIR\"",project,codex-agent,"2026-12-13T13:02:51.301Z",local_mutation,ci/release-gate-action-1213
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-13T10:00:25Z"
+github_link_only: false
+github_number: 465
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-13T10:00:25Z"
+github_url: "https://github.com/unbraind/pm-ops/issues/465"
+body: "Refs #462\n\nAdopt the pm-ops release-gate composite action in pm-github and pm-changelog after the pm-context pilot. Pin the action using a full merged pm-ops SHA and a version comment. Both jobs need Node setup before the action, including the Bun matrix leg.\n\n- pm-github Quick calls `npm run release:check:before-coverage` and `npm run release:check:after-coverage` around its three-shard merge. Wrap each script while preserving the shard receipts, merge, summary, and coverage thresholds. Deep has direct npm and Bun release gates.\n- pm-changelog Quick has a direct npm gate, and Deep has direct npm and Bun gates. Coordinate the Quick workflow edit with [pm-changelog PR #481](https://github.com/unbraind/pm-changelog/pull/481).\n- In each package, exercise success and failure and verify the exit status, scratch cleanup, bounded byte and inode summary, and retained build and coverage evidence."
