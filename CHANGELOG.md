@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Bump @types/node
+
 ## 2026.12.14 - 2026-12-14
 
 ### Fixed
