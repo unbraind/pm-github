@@ -2,13 +2,18 @@ id: pm-github-5urp
 title: Render date verifier probes on initialized empty trackers
 description: "Downstream implementation for https://github.com/unbraind/pm-ops/issues/501. Mirror the shared verifier by enabling empty changelog sections in the local date probes and verify the actual consumer generator."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-ops#501"
 created_at: "2026-12-15T14:28:27.771Z"
-updated_at: "2026-12-15T14:41:39.110Z"
+updated_at: "2026-12-15T15:11:03.052Z"
+closed_at: "2026-12-15T15:11:03.038Z"
+completed_at: "2026-12-15T15:11:03.038Z"
 author: codex-agent
 acceptance_criteria: "Run the local verifier against an initialized tracker with zero items and assert distinct version-derived and pinned fallback headings from the real generator.; Keep heading comparisons, generator failure handling and the release-hook audit intact."
+resolution: Implemented and merged in #405 (b655eda).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #405 as b655eda; checks successful at head 80cde3a: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[4]{created_at,author,text}:
   "2026-12-15T14:29:13.511Z",codex-agent,Confirmed that the shared verifier adds --include-empty to its common behavioral argv. The downstream change is scoped to the equivalent local probe argv. A real-generator regression uses pinned PM to initialize and count a zero-item tracker.
   "2026-12-15T14:30:17.263Z",codex-agent,"Reproduced on the original shell verifier with the pinned pm-changelog 2026.12.5: the hook audit accepted two hooks without --include-empty, then all four real-generator calls failed with MISSING_REQUESTED_RELEASE."
@@ -21,4 +26,5 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/changelog-date.test.ts,project,codex-agent,"2026-12-15T14:31:08.071Z",local_mutation,fix/verifier-include-empty-1215
 docs[1]{path,scope,note}:
   README.md,project,Repository release verification contract
+close_reason: "Delivered by #405 \"Fix release date verification for initialized empty trackers\" (merged as b655eda). Checks successful at the PR head 80cde3a: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 body: ""

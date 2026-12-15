@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Render date verifier probes on initialized empty trackers ([pm-github-5urp](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-5urp.toon))
+
 ## 2026.12.14 - 2026-12-14
 
 ### Fixed
