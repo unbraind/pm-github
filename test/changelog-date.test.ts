@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -138,5 +138,40 @@ test("the real generator honors both pinned spellings and the version-derived da
   const pin = new Date().toISOString().slice(0, 10) === "2000-02-29" ? "2004-02-29" : "2000-02-29";
   for (const delimiter of [" ", "="]) {
     assert.ok(run.stdout.includes(`--date-fallback${delimiter}${pin} the heading uses the pinned day: ## 2026.1.2 - ${pin}`), run.stdout);
+  }
+});
+
+test("the real verifier derives and pins the dates with an initialized zero-item tracker", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pm-github-empty-date-"));
+  t.after(() => rmSync(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 50 }));
+  const checkout = resolve(import.meta.dirname, "..");
+  const env = {
+    ...process.env, PM_PATH: join(root, ".agents/pm"), PM_GLOBAL_PATH: join(root, "global"),
+    PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1",
+    GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", NPM_CONFIG_USERCONFIG: devNull,
+  };
+  const options = { cwd: root, env, encoding: "utf8" } as const;
+  execFileSync("git", ["init", "--quiet"], options);
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(script, join(root, "scripts/verify-release-changelog-date.sh"));
+  copyFileSync(join(checkout, "scripts", scanner), join(root, "scripts", scanner));
+  symlinkSync(join(checkout, "node_modules"), join(root, "node_modules"), "junction");
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    scripts: { notes: `${generator} ${versionDate}`, publishNotes: `${generator} --date-fallback 2026-01-03` },
+  }));
+  execFileSync("git", ["add", "--", "package.json"], options);
+  /** Run the fixture's pinned PM CLI. */
+  const pm = (...args: string[]) => execFileSync("npx", ["--no-install", "pm", ...args], options);
+  pm("init", "--defaults", "--agent-guidance", "skip", "--prefix", "fixture", "--json");
+  assert.deepEqual(JSON.parse(pm("list", "--all", "--json")).items, []);
+
+  const run = spawnSync("bash", ["scripts/verify-release-changelog-date.sh"], options);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^ok - 2 generator invocation\(s\), each with/m);
+  assert.match(run.stdout, /^ok - with the flag the heading is version-derived: ## 2026\.1\.2 - 2026-01-02$/m);
+  const pin = new Date().toISOString().slice(0, 10) === "2000-02-29" ? "2004-02-29" : "2000-02-29";
+  for (const delimiter of [" ", "="]) {
+    const heading = `ok - with --date-fallback${delimiter}${pin} the heading uses the pinned day: ## 2026.1.2 - ${pin}`;
+    assert.ok(run.stdout.split("\n").includes(heading), run.stdout);
   }
 });

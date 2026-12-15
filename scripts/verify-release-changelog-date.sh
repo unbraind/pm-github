@@ -77,7 +77,8 @@ run_changelog() {
 # The generator refuses a truncated workspace read rather than silently
 # omitting entries, so the unbounded controls the real scripts pass are
 # required here too.
-common=(--pm-root .agents/pm --stdout --pm-bin ./node_modules/.bin/pm
+# Every probe needs a heading even when the tracker has no visible items.
+common=(--pm-root .agents/pm --stdout --include-empty --pm-bin ./node_modules/.bin/pm
         --pm-arg=--output-budget --pm-arg=unbounded
         --pm-arg=--output-limit --pm-arg=unbounded
         --release-version "$probe")
