@@ -1,0 +1,24 @@
+id: pm-github-5urp
+title: Render date verifier probes on initialized empty trackers
+description: "Downstream implementation for https://github.com/unbraind/pm-ops/issues/501. Mirror the shared verifier by enabling empty changelog sections in the local date probes and verify the actual consumer generator."
+type: Issue
+status: open
+priority: 2
+tags[1]: "gh:unbraind/pm-ops#501"
+created_at: "2026-12-15T14:28:27.771Z"
+updated_at: "2026-12-15T14:41:39.110Z"
+author: codex-agent
+acceptance_criteria: "Run the local verifier against an initialized tracker with zero items and assert distinct version-derived and pinned fallback headings from the real generator.; Keep heading comparisons, generator failure handling and the release-hook audit intact."
+comments[4]{created_at,author,text}:
+  "2026-12-15T14:29:13.511Z",codex-agent,Confirmed that the shared verifier adds --include-empty to its common behavioral argv. The downstream change is scoped to the equivalent local probe argv. A real-generator regression uses pinned PM to initialize and count a zero-item tracker.
+  "2026-12-15T14:30:17.263Z",codex-agent,"Reproduced on the original shell verifier with the pinned pm-changelog 2026.12.5: the hook audit accepted two hooks without --include-empty, then all four real-generator calls failed with MISSING_REQUESTED_RELEASE."
+  "2026-12-15T14:41:31.952Z",codex-agent,"Revert proof in a disposable copy: the current test with the original verifier failed 1 of 1 after all four probes returned MISSING_REQUESTED_RELEASE. Restoring the fixed verifier passed 1 of 1. The installed generator rendered 2026-01-02 with --date-from-version and 2000-02-29 with both --date-fallback spellings. PM-linked verifier file: 26 passed. Release workflow and effective argv tests: 9 passed. Bun zero-item smoke: 1 passed. Bash heading matrix: 14 passed. The shared Git object store has pre-existing identity findings outside the task branch, origin refs and release tags. Verify privacy in a clean clone of the committed head."
+  "2026-12-15T14:41:34.416Z",codex-agent,"The shared launcher pins are tracked in https://github.com/unbraind/pm-ops/issues/504. No other local date-probe loader or output format needs the flag. CI owns coverage and the full release checks at the existing thresholds."
+files[2]{path,scope}:
+  scripts/verify-release-changelog-date.sh,project
+  test/changelog-date.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/changelog-date.test.ts,project,codex-agent,"2026-12-15T14:31:08.071Z",local_mutation,fix/verifier-include-empty-1215
+docs[1]{path,scope,note}:
+  README.md,project,Repository release verification contract
+body: ""
