@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- CI Deep fails in Bun's native test runner: test/closeout.test.ts nests t.test(), which Bun's node:test does not implement ([pm-github-github-ee4d59c27b67-408](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-408.toon))
+
 ## 2026.12.15 - 2026-12-15
 
 ### Fixed
