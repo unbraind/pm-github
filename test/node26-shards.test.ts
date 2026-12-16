@@ -65,7 +65,7 @@ test("the Node reporter yields one reusable receipt per file, including imported
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
-test("the duration refresh refuses one or two shards and accepts all three", async t => {
+test("the duration refresh refuses one or two shards and accepts all three", () => {
   const shards = packShards(globSync(pkg.coverageGate.tests, { cwd: root }), durations, 3);
   assert.ok(shards.every(shard => shard.length > 0));
   const measured = Object.fromEntries(shards.flat().sort().map((file, index) => [file, index + 1]));
@@ -76,14 +76,12 @@ test("the duration refresh refuses one or two shards and accepts all three", asy
   });
 
   for (const count of [1, 2]) {
-    await t.test(`rejects ${count} of 3 shards`, () => {
-      const partial = refresh(logs.slice(0, count).join(""));
-      assert.equal(partial.status, 1, `refresh with ${count} of 3 shards must fail`);
-      assert.equal(partial.stdout, "");
-      assert.match(partial.stderr, /Missing Node 26 file timing receipts/);
-      const missing = partial.stderr.match(/^test\/[^\n]+\.test\.ts$/gm);
-      assert.deepEqual(missing, shards.slice(count).flat().sort());
-    });
+    const partial = refresh(logs.slice(0, count).join(""));
+    assert.equal(partial.status, 1, `refresh with ${count} of 3 shards must fail`);
+    assert.equal(partial.stdout, "");
+    assert.match(partial.stderr, /Missing Node 26 file timing receipts/);
+    const missing = partial.stderr.match(/^test\/[^\n]+\.test\.ts$/gm);
+    assert.deepEqual(missing, shards.slice(count).flat().sort());
   }
 
   const complete = refresh(logs.join(""));

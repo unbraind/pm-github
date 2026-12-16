@@ -1,0 +1,42 @@
+id: pm-github-github-ee4d59c27b67-408
+title: "CI Deep fails in Bun's native test runner: test/closeout.test.ts nests t.test(), which Bun's node:test does not implement"
+description: "GH issue #408: https://github.com/unbraind/pm-github/issues/408 · author @unbraind · created 2026-12-16T11:45:21Z · updated 2026-12-16T11:45:21Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#408","github_author:unbraind"
+created_at: "2026-12-16T11:45:21Z"
+updated_at: "2026-12-16T12:39:56.281Z"
+author: pm-github
+comments[7]{created_at,author,text}:
+  "2026-12-16T11:51:11.736Z",codex-agent,"Reproduced ERR_NOT_IMPLEMENTED on clean main in the packed selector and retry acceptance with CI Deep's pinned Bun 1.3.14. GitHub lists Bun 1.4.5 as current, and it accepts a minimal nested node:test case. The CI Deep glob also contains nested cases in the GitHub HTTP refusal, import gate and Node 26 shard suites. Flatten their case bodies while preserving setup, inputs, order and assertions, and add a cheap PR lint guard for node:test contexts."
+  "2026-12-16T11:56:38.184Z",codex-agent,"Revert controls: clean main on the CI Deep Bun pin (1.3.14) fails all three focused packed closeout tests with ERR_NOT_IMPLEMENTED, before either retry format or any of the eight SDK, runner and format conflict cases can run. Feeding each of the four original files to the new PR lint policy fails with five diagnostics in total (closeout 2, HTTP refusal 1, import gate 1, shard receipts 1). Restoring only the old ESLint configuration in a disposable copy makes the new lint-policy regression fail because it gets zero errors instead of one; both lint-policy tests pass with the guard restored on Node 22.18 and Node 24.19. All 32 original case bodies and their assertions are retained."
+  "2026-12-16T11:57:34.122Z",codex-agent,"Coverage-policy control: reducing only the branch threshold to 99 in a disposable copy makes the existing CI tiers threshold test fail on the branch counter. The repository still requires 100 for all four coverage dimensions. Coverage itself is assigned to CI as instructed."
+  "2026-12-16T12:25:34.323Z",codex-agent,"The pinned pm linked Node run reached its 1800-second harness timeout partway through the full import-gate corpus after 178 verified passes and zero assertion failures. The separately linked CI tiers suite passed all 12 tests. Resuming at full depth by skipping exactly the previously passing test names in the interrupted import-gate file, then running the other linked files that had not started."
+  "2026-12-16T12:35:24.534Z",codex-agent,"Node targeted verification completed at full depth with 235 passes, zero assertion failures: 178 before the harness timeout, 34 remaining import-gate cases after resuming, 11 in the remaining four linked files and 12 in CI tiers. The resume skipped precisely the names already passed in the interrupted import-gate file and the subsequent test commands exited zero. Typecheck, test compilation and npm run lint also passed."
+  "2026-12-16T12:36:11.015Z",codex-agent,"Independent native Bun blocker [#409](https://github.com/unbraind/pm-github/issues/409). Running the same native timeout on unmodified main with current Bun 1.4.5 reproduced 15 passes and six failures in test/durable-recovery.test.ts. A minimal named node:fs/promises binding probe confirms the filesystem injection assumption fails on both Bun versions and passes on Node. The 1.3.14 context mock gap in other suites is also tracked there. The delivery PR will use Refs #408 because the full native acceptance is blocked independently of the nested cases."
+  "2026-12-16T12:39:53.095Z",codex-agent,"All six affected top-level tests pass on CI Deep's pinned Bun 1.3.14 and on Bun 1.4.5, verified as the current release. The filtered native tests covered the two retry formats, eight packed revision-conflict combinations, 18 HTTP refusal rows, two sync-review refusal cases and two shard refusal cases. Results restore the three packed closeout tests that failed on the pin before the change. The full current-version native loop is in progress and its exit-zero acceptance remains blocked by the six baseline durable-recovery failures tracked in #409."
+files[7]{path,scope}:
+  eslint.config.js,project
+  test/closeout.test.ts,project
+  test/github-http-refusal.test.ts,project
+  test/import-gate.test.ts,project
+  test/lint-policy.test.ts,project
+  test/node26-shards.test.ts,project
+  test/support/no-nested-node-tests.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=1 test/closeout.test.ts test/github-http-refusal.test.ts test/import-gate.test.ts test/node26-shards.test.ts test/lint-policy.test.ts test/minimum-sdk-consumer.test.ts test/review-round1.test.ts,project,codex-agent,"2026-12-16T11:53:26.121Z",local_mutation,fix/bun-native-nested-tests-1216
+  node --test --test-concurrency=1 test/ci-tiers.test.ts,project,codex-agent,"2026-12-16T11:54:13.473Z",local_mutation,fix/bun-native-nested-tests-1216
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T11:45:21Z"
+github_link_only: false
+github_number: 408
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T11:45:21Z"
+github_url: "https://github.com/unbraind/pm-github/issues/408"
+body: "The scheduled CI Deep run on 2026-12-15 failed in the **Exhaustive native Bun extension behavior** step on both Node legs: https://github.com/unbraind/pm-github/actions/runs/49652794993\n\n```\ntest/closeout.test.ts:670  for (const format of [\"json\", \"toon\"]) await t.test(`--since retry adds new attribution in ${format}`, ...)\ntest/closeout.test.ts:725  for (const runner of [\"npm\", \"bun\"]) for (const format of [\"json\", \"toon\"]) await t.test(`${runner}/${format}`, ...)\nNotImplementedError: test() inside another test() is not yet implemented in Bun (code ERR_NOT_IMPLEMENTED)\n```\n\nFailing tests include \"packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply\" and \"packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK 2026.10.23\". PR CI does not run the Bun native step, so the nesting merged green and only CI Deep fails, on every run.\n\nExpected:\n- Restructure the nested subtests (top-level `test()` per case, or plain loops inside one test) so the file passes under Node's runner and Bun's native `node:test`.\n- Keep every case and the 100% coverage gate.\n- Add a cheap guard that keeps nested `t.test()` out of files the Bun native step runs, or run that step's file set under Bun in PR CI, so this class cannot merge green again.\n- Prove the Bun native step passes locally with the current Bun release."

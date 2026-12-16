@@ -614,7 +614,7 @@ test("since stops paging once a row was last updated before the cutoff", async (
   });
 }));
 
-test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply", async t => tracker(async (root, ids) => {
+test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply", async () => tracker(async (root, ids) => {
   for (const id of ids) await update(id, { tags: `delivery-pr:https://github.com/${repo}/pull/43` }, { pmRoot: root, noExtensions: true });
   const packageRoot = join(import.meta.dirname, "..");
   const packed = await boundedCli("npm", ["pack", "--ignore-scripts", "--foreground-scripts=false", "--json", "--pack-destination", root], packageRoot,
@@ -667,7 +667,7 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
     assert.equal(snapshot(root), after);
   }));
 
-  for (const format of ["json", "toon"]) await t.test(`--since retry adds new attribution in ${format}`, async () => {
+  for (const format of ["json", "toon"]) {
     const sdk = { pmRoot: root, noExtensions: true };
     const { item } = await create({ title: "Retry delivery", type: "Task", status: "in_progress",
       tags: `delivery-pr:https://github.com/${repo}/pull/42` }, sdk);
@@ -699,12 +699,12 @@ test("packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply
         { pr: 43, pull_request: "read", commits: "read" },
       ]);
     }));
-  });
+  }
 }));
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8")) as { pm_min_version: string };
 const development = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { devDependencies: Record<string, string> };
-for (const sdkVersion of [manifest.pm_min_version, development.devDependencies["@unbrained/pm-cli"]!]) test(`packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK ${sdkVersion}`, { timeout: 600_000 }, async t => {
+for (const sdkVersion of [manifest.pm_min_version, development.devDependencies["@unbrained/pm-cli"]!]) test(`packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK ${sdkVersion}`, { timeout: 600_000 }, async () => {
   const base = mkdtempSync(join(tmpdir(), "packed-closeout-revision-"));
   await withPackedFixture(base, async ({ root, env }) => {
     const pmRoot = join(root, ".agents/pm");
@@ -722,7 +722,7 @@ for (const sdkVersion of [manifest.pm_min_version, development.devDependencies["
     await execute("node", [host, "--path", pmRoot, "init", "fixture", "--defaults"]);
     await execute("node", [host, "--path", pmRoot, "package", "install", join(base, packed.filename), "--project"]);
     let pr = 41;
-    for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) await t.test(`${runner}/${format}`, async () => {
+    for (const runner of ["npm", "bun"]) for (const format of ["json", "toon"]) {
       pr++;
       const id = `fixture-${runner}-${format}`;
       await execute("node", [host, "--path", pmRoot, "create", "--type", "Task", "--title", "Packed closeout", "--id", id, "--status", "in_progress",
@@ -751,7 +751,7 @@ for (const sdkVersion of [manifest.pm_min_version, development.devDependencies["
       assert.ok(history().startsWith(before));
       const added = history().slice(before.length).trim().split("\n").map(line => JSON.parse(line) as { op: string });
       assert.deepEqual(added.map(entry => entry.op), ["update", "update"]);
-    });
+    }
   });
 });
 
