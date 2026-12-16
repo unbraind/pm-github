@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Nested node:test lint guard flags RegExp.test inside mock.fn callbacks ([pm-github-github-ee4d59c27b67-412](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-412.toon))
+- CI Deep test harness assumes Node built-ins under native Bun ([pm-github-github-ee4d59c27b67-411](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-411.toon))
+
 ## 2026.12.16 - 2026-12-16
 
 ### Fixed
