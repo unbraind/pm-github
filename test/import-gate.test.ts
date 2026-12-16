@@ -1672,7 +1672,7 @@ test("secret present only in sync review text stops both inline and overflow pub
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
-test("sync refuses changed report bytes and caller edits to the prepared review", async t => {
+test("sync refuses changed report bytes and caller edits to the prepared review", async () => {
   const { root, base, bare, git } = initSyncRepo();
   try {
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { "changelog:check": "node review-check.cjs" } }));
@@ -1690,18 +1690,16 @@ test("sync refuses changed report bytes and caller edits to the prepared review"
       ["Git clean filter changes the report before staging", 138, "false", /review report could not be staged byte-for-byte/],
       ["caller changelog check changes only the rendered PR body", 4, "true", /Caller changelog policy modified.*review evidence/],
     ] as const) {
-      await t.test(name, async () => {
-        assert.equal(git(["reset", "--hard", baseline]).status, 0);
-        assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
-        assert.equal(git(["config", "filter.sync-review-fixture.clean", "sed '1s/Automated/Converted/'"]).status, 0);
-        syntheticSyncReview(root, env, count);
-        const result = await executeWorkflow(workflowShell(syncPublication), root, { ...env, EDIT_SYNC_REVIEW: edit });
-        assert.notEqual(result.code, 0, result.stdout + result.stderr);
-        assert.match(result.stdout, reason);
-        assert.equal(git(["rev-parse", "HEAD"]).stdout.trim(), baseline, "must refuse before committing the proposal");
-        assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
-        assert.equal(fs.existsSync(env.REVIEW_RECEIPT!), false);
-      });
+      assert.equal(git(["reset", "--hard", baseline]).status, 0);
+      assert.equal(git(["switch", "-C", SYNC_BRANCH, baseline]).status, 0);
+      assert.equal(git(["config", "filter.sync-review-fixture.clean", "sed '1s/Automated/Converted/'"]).status, 0);
+      syntheticSyncReview(root, env, count);
+      const result = await executeWorkflow(workflowShell(syncPublication), root, { ...env, EDIT_SYNC_REVIEW: edit });
+      assert.notEqual(result.code, 0, name + "\n" + result.stdout + result.stderr);
+      assert.match(result.stdout, reason);
+      assert.equal(git(["rev-parse", "HEAD"]).stdout.trim(), baseline, "must refuse before committing the proposal");
+      assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
+      assert.equal(fs.existsSync(env.REVIEW_RECEIPT!), false);
     }
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });

@@ -107,6 +107,10 @@ proves the installed launcher, not an ephemeral registry download. The opt-in
 `test/discussion-packed-acceptance.ts` additionally covers global Bun and bunx;
 it was not part of the old CI gate and remains opt-in.
 
+PR lint rejects `node:test` context subtests for compatibility with the Bun
+version pinned in CI Deep. Register cases at the top level or use a sequential
+loop.
+
 Latency regression assertions and child watchdog defaults accept
 `PM_TEST_TIME_SCALE` (finite positive values, default 1), rounded up to integer milliseconds and rejected before spawning when invalid. Positive factors below one retain the original baseline so fixed product deadlines still fit inside the harness. This scales test allowances,
 not the production HTTP timeout, lock wait, or dispatch deadline. Lower-bound

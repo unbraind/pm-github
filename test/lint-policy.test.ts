@@ -15,3 +15,19 @@ test("canonical ESLint configuration rejects any, inline imports, and non-erasab
   const [valid] = await eslint.lintText("export const source: string = 'checked';", { filePath: "policy-fixture.ts" });
   assert.equal(valid!.errorCount, 0);
 });
+
+test("PR lint rejects nested node:test cases and permits sequential cases", async () => {
+  const eslint = new ESLint({ overrideConfigFile: true, overrideConfig: config });
+  const fixtures = [
+    ['import test from "node:test"; test("outer", async t => { await t.test("inner", () => {}); });', 1],
+    ['import { test as check } from "node:test"; check("outer", ctx => { void ctx["test"]("inner", () => {}); });', 1],
+    ['import * as tests from "node:test"; tests.test("outer", ctx => { void ctx.test("inner", () => {}); });', 1],
+    ['import test from "node:test"; test("outer", t => { t.after(() => {}); for (const t of [/ok/]) t.test("ok"); });', 0],
+    ['import test from "node:test"; for (const name of ["json", "toon"]) test(name, () => {});', 0],
+  ] as const;
+  for (const [source, expected] of fixtures) {
+    const [result] = await eslint.lintText(source, { filePath: "test/policy-fixture.test.ts" });
+    assert.equal(result!.errorCount, expected, source);
+    assert.ok(result!.messages.every(message => message.ruleId === "pm-github/no-nested-node-tests"), source);
+  }
+});
