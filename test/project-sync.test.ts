@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1153,9 +1152,8 @@ for (const observed of ["matching", "divergent", "wrong proof", "duplicate marke
   });
 }
 
-const rebindProjectsFsTest = process.versions.bun || process.platform === "win32" ? test.skip : test;
 for (const cleanupFails of [false, true]) {
-  rebindProjectsFsTest(`Projects pre-dispatch reservation flush failure is fenced (cleanup fails=${cleanupFails})`, async t => {
+  test(`Projects pre-dispatch reservation flush failure is fenced (cleanup fails=${cleanupFails})`, { skip: process.platform === "win32" }, async t => {
     const { journal, run } = await journalFixture(t, "Unsent draft");
     const open = fs.promises.open;
     const remove = fs.promises.rm;
@@ -1171,7 +1169,6 @@ for (const cleanupFails of [false, true]) {
       if (cleanupFails && target === journal) throw new Error("Unsent reservation could not be removed");
       return remove(target, options);
     };
-    syncBuiltinESMExports();
     try {
       await withMockGithub(board([], (_req, res) => {
         jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
@@ -1190,11 +1187,11 @@ for (const cleanupFails of [false, true]) {
           assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
         }
       });
-    } finally { Object.assign(fs.promises, { open, rm: remove }); syncBuiltinESMExports(); }
+    } finally { Object.assign(fs.promises, { open, rm: remove }); }
   });
 }
 
-rebindProjectsFsTest("Projects permits a fresh push after a reservation failed before publication", async t => {
+test("Projects permits a fresh push after a reservation failed before publication", { skip: process.platform === "win32" }, async t => {
   const { journal, run } = await journalFixture(t, "Failed before publish");
   const link = fs.promises.link;
   let fault = true;
@@ -1205,7 +1202,6 @@ rebindProjectsFsTest("Projects permits a fresh push after a reservation failed b
     }
     await link(source, target);
   };
-  syncBuiltinESMExports();
   try {
     await withMockGithub(board([], (_req, res) => {
       jsonResponse(res, 200, { data: { addProjectV2DraftIssue: { projectItem: { id: "created" } } } });
@@ -1217,7 +1213,7 @@ rebindProjectsFsTest("Projects permits a fresh push after a reservation failed b
       assert.equal(((await run()).result as { pushed: number }).pushed, 1);
       assert.equal(server.requests.filter(request => request.body.includes("addProjectV2DraftIssue")).length, 1);
     });
-  } finally { Object.assign(fs.promises, { link }); syncBuiltinESMExports(); }
+  } finally { Object.assign(fs.promises, { link }); }
 });
 
 for (const live of ["stable", "removed", "reassigned"] as const) {

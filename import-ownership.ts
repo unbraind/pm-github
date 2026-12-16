@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import fs from "node:fs/promises";
 import { join } from "node:path";
 /** Positive ownership checks at planning and the SDK's locked mutation boundary. */
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
@@ -311,7 +311,7 @@ export async function withGithubOwnershipLock<T>(pmRoot: string, run: (root: str
 
 /** Confirm that the native cleanup already preserves every visible plan in this namespace. */
 async function allVisiblePlansHavePendingJournals(root: string): Promise<boolean> {
-  const names = await readdir(join(root, "transactions", "pm-github")).catch((error: NodeJS.ErrnoException) => {
+  const names = await fs.readdir(join(root, "transactions", "pm-github")).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });

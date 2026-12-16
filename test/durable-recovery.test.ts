@@ -1,7 +1,6 @@
 /** Recovery publication failures use native filesystem faults and real SDK trackers. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { syncBuiltinESMExports } from "node:module";
 import fs, { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname, delimiter } from "node:path";
 import { tmpdir } from "node:os";
@@ -229,7 +228,6 @@ test("every retained plan is durable before a peer starts its SDK journal", { sk
         }
         return handle;
       };
-      syncBuiltinESMExports();
       try {
         await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()], {
           onTransition: ({ transition }) => {
@@ -240,7 +238,6 @@ test("every retained plan is durable before a peer starts its SDK journal", { sk
         assert.equal((await listUnfinishedGithubImports(root))[0]?.status, "applying");
       } finally {
         Object.assign(fs.promises, { open });
-        syncBuiltinESMExports();
       }
       throw flushError;
     },
@@ -270,16 +267,16 @@ test("a replay directory sync failure leaves the existing journal and item histo
   const journalFile = join(root, "transactions", "sdk", `${journal.transactionId}.json`);
   const before = [nativeBytes(root), readFileSync(file, "utf8"), readFileSync(journalFile, "utf8")];
   const open = fs.promises.open;
+  const fault = Object.assign(new Error("Cannot flush retained plan directory"), { code: "EIO" });
   fs.promises.open = (target, flags, mode) => {
-    if (target === directory) return Promise.reject(Object.assign(new Error("Cannot flush retained plan directory"), { code: "EIO" }));
+    if (target === directory) return Promise.reject(fault);
     return open(target, flags, mode);
   };
-  syncBuiltinESMExports();
-  try { await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()]), /Cannot flush retained plan directory/); }
-  finally {
-    Object.assign(fs.promises, { open });
-    syncBuiltinESMExports();
-  }
+  try {
+    await assert.rejects(importGithubAtomic(root, "fixture/repo", [entry()]), error =>
+      error instanceof Error && error.cause === fault && /Cannot flush retained plan directory/.test(error.message));
+  } finally { Object.assign(fs.promises, { open }); }
+
   assert.deepEqual([nativeBytes(root), readFileSync(file, "utf8"), readFileSync(journalFile, "utf8")], before);
   await importGithubAtomic(root, "fixture/repo", [entry()]);
   assert.deepEqual(await listUnfinishedGithubImports(root), []);
@@ -299,6 +296,7 @@ for (const level of ["plan directory", "transactions", "tracker", "unreadable di
     const target = level === "tracker" ? root : level === "transactions" ? join(root, "transactions") : dirname(file);
     const { open, readdir } = fs.promises;
     let syncFailed = false;
+    let discoveryFailed = false;
     fs.promises.open = (path, flags, mode) => {
       if (path === target) {
         syncFailed = true;
@@ -308,17 +306,18 @@ for (const level of ["plan directory", "transactions", "tracker", "unreadable di
     };
     fs.promises.readdir = new Proxy(readdir, { apply(read, receiver, args) {
       if (syncFailed && level === "unreadable discovery" && args[0] === dirname(file)) {
+        discoveryFailed = true;
         return Promise.reject(Object.assign(new Error("Cannot inspect retained plan names"), { code: "EIO" }));
       }
       return Reflect.apply(read, receiver, args);
     } });
-    syncBuiltinESMExports();
     const changed = { ...entry(), title: "Changed upstream issue", body: "Changed upstream body" };
     try { await assert.rejects(importGithubAtomic(root, "fixture/repo", [changed])); }
     finally {
       Object.assign(fs.promises, { open, readdir });
-      syncBuiltinESMExports();
     }
+    assert.equal(syncFailed, true, "the requested directory open must fail");
+    assert.equal(discoveryFailed, level === "unreadable discovery", "cleanup must observe the requested discovery fault");
     const retained = existsSync(file) ? readFileSync(file, "utf8") : undefined;
     assert.deepEqual(nativeBytes(root), before);
     assert.deepEqual(await listUnfinishedGithubImports(root), []);

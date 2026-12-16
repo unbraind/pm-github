@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-411
+title: CI Deep test harness assumes Node built-ins under native Bun
+description: "GH issue #411: https://github.com/unbraind/pm-github/issues/411 · author @unbraind · created 2026-12-16T13:21:19Z · updated 2026-12-16T13:47:25Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#411","github_author:unbraind"
+created_at: "2026-12-16T13:21:19Z"
+updated_at: "2026-12-16T13:47:28.617Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T13:21:19Z"
+github_link_only: false
+github_number: 411
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T13:47:25Z"
+github_url: "https://github.com/unbraind/pm-github/issues/411"
+body: "Two test harness boundaries outside the durable-state and context mock work in #409 still assume Node-specific behavior under native Bun 1.4.5.\n\n- The minimum-SDK consumer test exercises the installed artifact, then launches a replay child with `process.execPath`, a Node-specific `registerHooks` import, and Node test flags. Under `bun test test/minimum-sdk-consumer.test.ts`, the child is Bun and exits before the replay with `Export named 'registerHooks' not found in module 'node:module'`. The Node tooling executable is already resolved earlier in this test. Preserve the native installed-artifact probe and exercise the real minimum SDK with the appropriate runtime for the Node-specific replay.\n- The CI timing harness test in `test/ci-time.test.ts` patches the default `node:child_process` object's `spawn` property, then calls `syncBuiltinESMExports()`. The function under test, `boundedCli` in `test/helpers/bounded-cli.ts`, imports `spawn` by name. A direct binding check on Node 24.19.0 sees the replacement. Bun 1.4.5 retains the original named function. The invalid-input assertions still run, but Bun's no-spawn assertion cannot observe a launch through that binding. Verify the spy boundary with a positive control that observes a spawn attempt without launching a process.\n\nKeep the existing test cases and coverage thresholds while fixing each harness boundary."

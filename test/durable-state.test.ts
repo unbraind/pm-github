@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, readFile, rm, unlink, writeFile, readdir, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -36,7 +35,7 @@ for (const platform of ["win32", "linux", "darwin"] as const) test(`durable stat
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("Windows file-only publication fsyncs a writable file before exposing it", { skip: Boolean(process.versions.bun) }, async () => {
+test("Windows file-only publication fsyncs a writable file before exposing it", async () => {
   const root = await mkdtemp(join(tmpdir(), "github-win32-sync-"));
   const file = join(root, "subdirectory/state.json");
   const open = fs.promises.open;
@@ -48,7 +47,6 @@ test("Windows file-only publication fsyncs a writable file before exposing it", 
     handle.sync = async () => { await sync(); flushes++; };
     return handle;
   };
-  syncBuiltinESMExports();
   try {
     await writeGithubStateAtomic(file, "candidate", {
       platform: () => "win32", syncParent: true,
@@ -58,7 +56,6 @@ test("Windows file-only publication fsyncs a writable file before exposing it", 
     assert.equal(flushes, 1);
   } finally {
     Object.assign(fs.promises, { open });
-    syncBuiltinESMExports();
     await rm(root, { recursive: true, force: true });
   }
 });
