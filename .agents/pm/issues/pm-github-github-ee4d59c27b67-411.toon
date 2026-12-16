@@ -2,12 +2,17 @@ id: pm-github-github-ee4d59c27b67-411
 title: CI Deep test harness assumes Node built-ins under native Bun
 description: "GH issue #411: https://github.com/unbraind/pm-github/issues/411 · author @unbraind · created 2026-12-16T13:21:19Z · updated 2026-12-16T13:47:25Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#411","github_author:unbraind"
 created_at: "2026-12-16T13:21:19Z"
-updated_at: "2026-12-16T21:07:02.792Z"
+updated_at: "2026-12-16T21:49:23.834Z"
+closed_at: "2026-12-16T21:49:23.820Z"
+completed_at: "2026-12-16T21:49:23.820Z"
 author: pm-github
+resolution: Implemented and merged in #419 (8ce6446).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #419 as 8ce6446; checks successful at head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[4]{created_at,author,text}:
   "2026-12-16T18:50:54.057Z",codex-agent,"Rebased onto main containing GitHub #414 and reused its imported issue item. The baseline minimum-SDK test exercised the installed extension under Bun and failed at the later Node-only replay with the missing registerHooks export. The fixed fixture retains both native artifact probes, asserts the exercising process's runtime, and routes the existing four floor-SDK cases through the resolved Node tooling executable. The timing spy dispatches through the shared child-process object and intercepts the positive control without launching a process. Reverting only the replay launcher restores the missing export failure. Routing just the installed-artifact probe through the absolute Node executable fails the runtime assertion. Reverting only the bounded CLI's named-spawn binding change prevents the positive control from seeing its sentinel. Shared verification and the lint regression are recorded in pm-github-github-ee4d59c27b67-412. The exact full native rerun is launched on the updated base."
   "2026-12-16T18:56:49.813Z",codex-agent,"Rebased verification: 200 Node 24.19.0 cases passed across eight files, including timing, bounded CLI, lint policy, minimum SDK, durable recovery, durable state, export creation, and Projects sync. Typecheck, test compilation and lint passed. The previously blocked publication-retry case passed with the Git guard explicitly using its real executable. The exact all-file loop continues on this base."
@@ -35,6 +40,7 @@ tests[2]:
       source_ref: fix/bun-deep-harness-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Delivered by #419 \"Fix native Bun harness boundaries and nested test lint\" (merged as 8ce6446). Checks successful at the PR head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T13:21:19Z"

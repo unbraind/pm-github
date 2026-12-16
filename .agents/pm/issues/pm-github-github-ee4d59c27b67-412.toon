@@ -2,12 +2,17 @@ id: pm-github-github-ee4d59c27b67-412
 title: "Nested node:test lint guard flags RegExp.test inside mock.fn callbacks"
 description: "GH issue #412: https://github.com/unbraind/pm-github/issues/412 · author @unbraind · created 2026-12-16T13:38:10Z · updated 2026-12-16T13:38:10Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#412","github_author:unbraind"
 created_at: "2026-12-16T13:38:10Z"
-updated_at: "2026-12-16T21:07:06.304Z"
+updated_at: "2026-12-16T21:49:28.782Z"
+closed_at: "2026-12-16T21:49:28.764Z"
+completed_at: "2026-12-16T21:49:28.764Z"
 author: pm-github
+resolution: Implemented and merged in #419 (8ce6446).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #419 as 8ce6446; checks successful at head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[10]{created_at,author,text}:
   "2026-12-16T15:56:07.900Z",codex-agent,"Batch with GitHub #411. Reproduced the mock.fn RegExp.test false positive through the actual lint configuration. Verified Bun 1.4.5 leaves the named spawn binding unchanged after replacing the default object's property and synchronizing built-in exports, while Node 24.19.0 updates it. PR #414 already contains the reserved #411 tracker paths, so this batch records shared evidence here while that PR is open."
   "2026-12-16T15:58:16.316Z",codex-agent,"Unmodified packed consumer: the native Bun probe completed and the child replay failed with SyntaxError: Export named 'registerHooks' not found in module 'node:module'. The harness now retains native artifact dispatch, asserts its runtime, and uses the resolved Node executable for the four floor-SDK replay cases. The bounded CLI dereferences the shared child-process object at dispatch and the positive control intercepts an attempted spawn with a sentinel error. The lint guard now checks registration export, callback argument and its first parameter binding before reporting a test call."
@@ -43,6 +48,7 @@ tests[2]:
       source_ref: fix/bun-deep-harness-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Delivered by #419 \"Fix native Bun harness boundaries and nested test lint\" (merged as 8ce6446). Checks successful at the PR head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T13:38:10Z"
