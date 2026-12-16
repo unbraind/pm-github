@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Bump actions/setup-node from 7.0.0 to 7.1.0
+
 ## 2026.12.15 - 2026-12-15
 
 ### Fixed
