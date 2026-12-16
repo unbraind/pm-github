@@ -1,7 +1,7 @@
 /** Durable, repository-scoped issue identities for outbound REST export. */
 import { createPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import fs, { lstatSync, readFileSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { reserveGithubState, syncGithubStatePath, writeGithubStateAtomic } from "./durable-state.ts";
@@ -49,7 +49,7 @@ export function readExportBinding(root: string, repo: string, id: string): Expor
 export function readExportBindings(root: string, repo: string): Array<ExportBinding & { number: number }> {
   const directory = join(root, "github-exports");
   let files: string[];
-  try { files = readdirSync(directory); }
+  try { files = fs.readdirSync(directory); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(directory, { throwIfNoEntry: false }) === undefined) return [];
     throw new Error("Could not read the GitHub export bindings for " + repo + ".");

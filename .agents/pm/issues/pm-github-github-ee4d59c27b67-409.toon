@@ -6,17 +6,35 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#409","github_author:unbraind"
 created_at: "2026-12-16T12:35:39Z"
-updated_at: "2026-12-16T12:36:09.037Z"
+updated_at: "2026-12-16T14:48:55.292Z"
 author: pm-github
-files[6]{path,scope}:
+comments[8]{created_at,author,text}:
+  "2026-12-16T13:41:16.461Z",codex-agent,"Reproduced main at efcfe794: durable-recovery had 15 passes and six failures on both Bun 1.3.14 and 1.4.5. A context.mock.method probe failed with ERR_NOT_IMPLEMENTED on the CI Deep pin 1.3.14 and passed on 1.4.5 and Node 24.19.0. Use the shared filesystem object at the call sites, verify all directory fault and observation boundaries, and move only CI Deep to the latest stable Bun 1.4.5."
+  "2026-12-16T13:41:38.053Z",codex-agent,"The shared durable-state seam also exercises REST export reservations, Projects draft reservations, and the Windows file-only branch under Bun. Retained import discovery and the export binding scan now resolve the same filesystem methods the tests patch. The separate timing harness spawn spy is tracked in pm-github#411."
+  "2026-12-16T13:41:40.959Z",codex-agent,"Behavioral reverts in a disposable copy kept the strengthened tests. Restoring only the captured open binding failed all six selected recovery cases under Node 24.19.0 and Bun 1.4.5. Restoring only captured import discovery failed the unreadable-discovery observation under both runtimes. Restoring captured export enumeration failed the vanished binding case. Restoring captured link and rm failed the REST plan mutation, Projects cleanup failure and Projects publication failure cases. Selecting Bun 1.3.14 via the reverted CI Deep pin failed the real fenced closure context mock test with ERR_NOT_IMPLEMENTED."
+  "2026-12-16T13:41:44.104Z",codex-agent,Fast-forwarded to main at 890c6cda after pm-github#410 merged. Re-recorded this work through the pinned CLI on top of main’s existing issue history. The native Bun loop was still processing closeout-body-budget and had yet to reach any top-level test file changed by that merge.
+  "2026-12-16T13:46:40.365Z",codex-agent,"Targeted Node 26.13.0 passed 959 tests across the 21 touched, referencing, and ownership-inventory files with zero failures or skips. Pinned pm test ran both linked commands: Node 33 pass and Bun 1.4.5 21 pass. Focused native Bun passed durable state (12), export creation (55), and Projects sync (106), including packed npm/Bun JSON and TOON consumers. Typecheck, test compilation, lint, docstrings, duplication, ownership inventory, changelog, and pinned pm validation passed. The shared object privacy scan reported only four local-only commits that are unreachable from the delivery branch and published refs; verify the delivery branch with an isolated clone."
+  "2026-12-16T13:47:30.227Z",codex-agent,On Bun 1.4.5 the separate minimum-SDK consumer fixture fails because it launches its Node-only registerHooks replay with process.execPath. The direct fixture reproduced the original missing-export error after the durable-state fix. This blocks an exit-zero native loop independently of the #409 filesystem and context mock changes. The test harness follow-up pm-github#411 tracks this runtime-selection failure and the timing spy.
+  "2026-12-16T14:11:13.520Z",codex-agent,"Verified the filesystem seam independently of the CI Deep upgrade: Bun 1.3.14 passed 21 recovery and 12 durable-state cases. The separate PR CI smoke at its existing Bun 1.3.14 pin passed all 11 package metadata and packed fixture cases. On the new Deep pin, Bun 1.4.5 passed the real import-gate context cases (4), workflow-policy context case (1), and Projects status guard file (62). Both linked pm tests also passed again after the fast-forward."
+  "2026-12-16T14:48:45.412Z",codex-agent,"The exact native CI Deep shell loop remains active on Node 26.13.0 and Bun 1.4.5 as the targeted gates finish. A standalone run of its minimum-SDK fixture already fails deterministically at the Node-only registerHooks replay. Deliver the filesystem and context-mock fixes with Refs #409 and track the independent fixture in pm-github#411. PR CI for this branch is available at https://github.com/unbraind/pm-github/actions/workflows/ci.yml?query=branch%3Afix%2Fbun-deep-fault-injection-1216."
+files[11]{path,scope}:
+  .github/workflows/ci-deep.yml,project
   durable-state.ts,project
+  export-binding.ts,project
+  import-ownership.ts,project
   test/durable-recovery.test.ts,project
+  test/durable-state.test.ts,project
+  test/export-creation.test.ts,project
   test/import-gate.test.ts,project
   test/import-workflow-policy.test.ts,project
   test/project-status-guard.test.ts,project
   test/project-sync.test.ts,project
-docs[1]{path,scope}:
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/durable-recovery.test.ts test/durable-state.test.ts,project,codex-agent,"2026-12-16T13:41:34.143Z",local_mutation,fix/bun-deep-fault-injection-1216
+  bun test --timeout 1800000 test/durable-recovery.test.ts,project,codex-agent,"2026-12-16T13:41:34.143Z",local_mutation,fix/bun-deep-fault-injection-1216
+docs[2]{path,scope}:
   docs/ci-tiers.md,project
+  README.md,project
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T12:35:39Z"

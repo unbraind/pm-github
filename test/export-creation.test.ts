@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs, { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { acquireLockLease, runWithActiveExtensions, setActiveExtensionServices, init, create, deleteItem, createPmCliExpectedError, EXIT_CODE, get, getItemPath, getHistoryPath, listAllComplete, update, mutateItem, readSettings } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
@@ -80,20 +79,18 @@ test("the binding scan skips foreign, pending and vanished records and refuses u
   assert.throws(() => readExportBindings(root, repo), /Could not read the GitHub export binding record gone.json/);
   rmSync(gone);
 
-  // Bun does not rebind named built-in exports. Under Node, force the
-  // disappearance immediately after enumeration instead of racing a timer.
-  if (!process.versions.bun) {
-    writeFileSync(gone, "{}");
-    const readDirectory = fs.readdirSync;
-    fs.readdirSync = ((path: string) => {
-      const files = readDirectory(path);
-      if (path === directory) rmSync(gone);
-      return files;
-    }) as typeof fs.readdirSync;
-    syncBuiltinESMExports();
-    try { assert.deepEqual(readExportBindings(root, repo), []); }
-    finally { fs.readdirSync = readDirectory; syncBuiltinESMExports(); }
-  }
+  // Force the disappearance immediately after enumeration instead of racing a timer.
+  writeFileSync(gone, "{}");
+  const readDirectory = fs.readdirSync;
+  fs.readdirSync = ((path: string) => {
+    const files = readDirectory(path);
+    if (path === directory) rmSync(gone);
+    return files;
+  }) as typeof fs.readdirSync;
+  try {
+    assert.deepEqual(readExportBindings(root, repo), []);
+    assert.equal(fs.existsSync(gone), false);
+  } finally { fs.readdirSync = readDirectory; }
   // Every JSON record must identify a valid repository and belong at its canonical path.
   const forged = exportBindingFile(root, repo, "forged");
   for (const invalid of [null, {}, { repo: 1 }, { repo: "" }, { repo: "no-slash" }, { repo: "fixture/.." },
@@ -662,9 +659,7 @@ test("exclusive reservation is visible before the first transport completes", as
   assert.equal(readExportBinding(root, repo, id)?.number, 31);
 }));
 
-// Node can rebind the filesystem's named ESM imports at the exact publication boundary.
-const builtinRebindTest = process.versions.bun ? test.skip : test;
-builtinRebindTest("reserving an export flushes a pre-existing directory and its parent before POST",
+test("reserving an export flushes a pre-existing directory and its parent before POST",
   { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
     const directory = join(root, "github-exports");
     mkdirSync(directory);
@@ -678,7 +673,6 @@ builtinRebindTest("reserving an export flushes a pre-existing directory and its 
       }
       return handle;
     };
-    syncBuiltinESMExports();
     try {
       let beforePost: string[] | undefined;
       const receipt = await createExportIssue(root, repo, id, async () => {
@@ -687,10 +681,10 @@ builtinRebindTest("reserving an export flushes a pre-existing directory and its 
       });
       assert.deepEqual(beforePost, [directory, root]);
       assert.equal(receipt.outcome, "created");
-    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+    } finally { Object.assign(fs.promises, { open }); }
   }));
 
-for (const successor of [false, true]) builtinRebindTest(`a parent flush failure never dispatches POST (successor=${successor})`,
+for (const successor of [false, true]) test(`a parent flush failure never dispatches POST (successor=${successor})`,
   { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
     const file = exportBindingFile(root, repo, id);
     const fault = Object.assign(new Error("Parent directory flush failed"), { code: "EIO" });
@@ -712,7 +706,6 @@ for (const successor of [false, true]) builtinRebindTest(`a parent flush failure
       };
       return handle;
     };
-    syncBuiltinESMExports();
     try {
       await assert.rejects(createExportIssue(root, repo, id, send), error => error === fault);
       assert.equal(posts, 0);
@@ -726,10 +719,10 @@ for (const successor of [false, true]) builtinRebindTest(`a parent flush failure
         assert.equal((await createExportIssue(root, repo, id, send)).outcome, "already_bound");
         assert.equal(posts, 1);
       }
-    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+    } finally { Object.assign(fs.promises, { open }); }
   }));
 
-builtinRebindTest("editing a create plan during reservation cannot dispatch a PATCH", async () => tracker(async (root, id) => {
+test("editing a create plan during reservation cannot dispatch a PATCH", async () => tracker(async (root, id) => {
   const plan = buildExportPlan([{ id }], repo, undefined, undefined, { pmRoot: root });
   const file = exportBindingFile(root, repo, id);
   const link = fs.promises.link;
@@ -738,7 +731,6 @@ builtinRebindTest("editing a create plan during reservation cannot dispatch a PA
     await link(source, target);
     if (target === file) Object.assign(plan[0]!, { action: "update", number: 92 });
   };
-  syncBuiltinESMExports();
   try {
     const result = await applyExportPlan(plan, repo, undefined, async (method, url) => {
       requests.push(`${method} ${new URL(url).pathname}`);
@@ -748,7 +740,7 @@ builtinRebindTest("editing a create plan during reservation cannot dispatch a PA
     assert.deepEqual(requests, [`POST /repos/${repo}/issues`]);
     assert.equal(result.created, 1);
     assert.equal(readExportBinding(root, repo, id)?.number, 93);
-  } finally { Object.assign(fs.promises, { link }); syncBuiltinESMExports(); }
+  } finally { Object.assign(fs.promises, { link }); }
 }));
 
 test("an HTTP refusal survives failure to remove its reservation", async () => tracker(async (root, id) => {
@@ -762,7 +754,7 @@ test("an HTTP refusal survives failure to remove its reservation", async () => t
     message: /HTTP 422.*Could not remove the GitHub export reservation/ });
 }));
 
-builtinRebindTest("an HTTP refusal survives failure to flush reservation removal",
+test("an HTTP refusal survives failure to flush reservation removal",
   { skip: process.platform === "win32" }, async () => tracker(async (root, id) => {
     const refusal = githubHttpRefusal(422, "POST", "/issues", "fixture");
     const directory = join(root, "github-exports");
@@ -773,12 +765,11 @@ builtinRebindTest("an HTTP refusal survives failure to flush reservation removal
           if (target === directory) throw new Error("Directory flush failed");
           return open(target, flags, mode);
         };
-        syncBuiltinESMExports();
         throw refusal;
       }), { code: refusal.code, exitCode: refusal.exitCode, cause: refusal,
         message: /HTTP 422.*Could not flush removal of the GitHub export reservation/ });
       assert.equal(readExportBinding(root, repo, id), undefined);
-    } finally { Object.assign(fs.promises, { open }); syncBuiltinESMExports(); }
+    } finally { Object.assign(fs.promises, { open }); }
   }));
 
 test("only a definitive refusal releases a create reservation", async () => tracker(async (root, id) => {

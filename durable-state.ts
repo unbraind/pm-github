@@ -1,6 +1,7 @@
 /** Durable package-owned state uses the SDK's sibling-file writer before publication. */
 import { writeFileAtomic } from "@unbrained/pm-cli/sdk";
-import { mkdir, open, link, rename, unlink, lstat, readFile, rm } from "node:fs/promises";
+// Resolve each operation at call time so filesystem fault tests work under Node and Bun.
+import fs from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -31,7 +32,7 @@ export function githubStateSyncMode(platform: NodeJS.Platform = process.platform
 /** Flush a complete file, or a directory only where the platform supports it. */
 export async function syncGithubStatePath(target: string, directory: boolean, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (directory && githubStateSyncMode(platform) === "file-only") return;
-  const handle = await open(target, directory ? "r" : "r+");
+  const handle = await fs.open(target, directory ? "r" : "r+");
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
@@ -54,7 +55,7 @@ async function finishGithubState(staged: string, created: string | undefined, sy
   syncDirectory: GithubStateWriteOptions["syncDirectory"]): Promise<void> {
   const directory = dirname(staged);
   try {
-    await unlink(staged).catch((error: NodeJS.ErrnoException) => {
+    await fs.unlink(staged).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
   } finally {
@@ -71,7 +72,7 @@ async function finishGithubState(staged: string, created: string | undefined, sy
 export async function writeGithubStateAtomic(file: string, contents: string, options: GithubStateWriteOptions = {}): Promise<void> {
   const platform = (options.platform ?? (() => process.platform))();
   const directory = dirname(file);
-  const created = await mkdir(directory, { recursive: true });
+  const created = await fs.mkdir(directory, { recursive: true });
   const staged = join(directory, `.${basename(file)}.${randomUUID()}.stage`);
   let publishedLease = false;
   let exclusiveRefused = false;
@@ -79,7 +80,7 @@ export async function writeGithubStateAtomic(file: string, contents: string, opt
     if (options.exclusive) {
       // Preserve O_EXCL semantics even when an existing owner's directory is read-only.
       // The early check is a hint. link() remains the race-safe authority.
-      const exists = await lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
+      const exists = await fs.lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return false;
         throw error;
       });
@@ -89,11 +90,11 @@ export async function writeGithubStateAtomic(file: string, contents: string, opt
     await syncGithubStatePath(staged, false, platform);
     await options.onStaged?.({ file, staged });
     if (options.exclusive) {
-      await link(staged, file);
+      await fs.link(staged, file);
       // Comment-sync leases coordinate live processes. Their caller must receive
       // the release handle after link succeeds, even if directory flushing fails.
       publishedLease = basename(directory) === "locks" && /^pm-github\.comment-sync\..*\.lock(?:\.break)?$/.test(basename(file));
-    } else await rename(staged, file);
+    } else await fs.rename(staged, file);
   } catch (error: unknown) {
     exclusiveRefused = options.exclusive === true;
     throw error;
@@ -118,12 +119,12 @@ export async function reserveGithubState(file: string, candidate: string, option
     try {
       // A failure after publication may leave the name visible. The exact
       // record (including attempt proof) distinguishes it from a peer's state.
-      const published = await readFile(file, "utf8").catch((readError: NodeJS.ErrnoException) => {
+      const published = await fs.readFile(file, "utf8").catch((readError: NodeJS.ErrnoException) => {
         if (readError.code !== "ENOENT") throw readError;
         return undefined;
       });
       if (published === candidate) {
-        await rm(file, { force: true });
+        await fs.rm(file, { force: true });
         await syncGithubStatePath(dirname(file), true);
       }
     } catch (cleanup) {
