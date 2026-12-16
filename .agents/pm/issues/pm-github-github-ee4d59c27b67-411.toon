@@ -6,8 +6,35 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#411","github_author:unbraind"
 created_at: "2026-12-16T13:21:19Z"
-updated_at: "2026-12-16T13:47:28.617Z"
+updated_at: "2026-12-16T21:07:02.792Z"
 author: pm-github
+comments[4]{created_at,author,text}:
+  "2026-12-16T18:50:54.057Z",codex-agent,"Rebased onto main containing GitHub #414 and reused its imported issue item. The baseline minimum-SDK test exercised the installed extension under Bun and failed at the later Node-only replay with the missing registerHooks export. The fixed fixture retains both native artifact probes, asserts the exercising process's runtime, and routes the existing four floor-SDK cases through the resolved Node tooling executable. The timing spy dispatches through the shared child-process object and intercepts the positive control without launching a process. Reverting only the replay launcher restores the missing export failure. Routing just the installed-artifact probe through the absolute Node executable fails the runtime assertion. Reverting only the bounded CLI's named-spawn binding change prevents the positive control from seeing its sentinel. Shared verification and the lint regression are recorded in pm-github-github-ee4d59c27b67-412. The exact full native rerun is launched on the updated base."
+  "2026-12-16T18:56:49.813Z",codex-agent,"Rebased verification: 200 Node 24.19.0 cases passed across eight files, including timing, bounded CLI, lint policy, minimum SDK, durable recovery, durable state, export creation, and Projects sync. Typecheck, test compilation and lint passed. The previously blocked publication-retry case passed with the Git guard explicitly using its real executable. The exact all-file loop continues on this base."
+  "2026-12-16T20:57:28.885Z",codex-agent,The rebased exhaustive run found two additional failures in the privacy success fixtures caused by shared-worktree Git objects. The audit returned seven identity findings for four commits outside both the branch and main ancestry; the CLI success assertion consequently saw exit 1 instead of 0. Both instances are tracked together as GitHub #418. The production gate's object-store coverage remains required.
+  "2026-12-16T21:06:58.546Z",codex-agent,"The exact CI Deep Exhaustive native Bun extension behavior shell completed on the rebased branch with Bun 1.4.5, full depth and scale 3. All 112 files ran: 3254 passed, 3 failed, zero skipped; exit 1. The #417 environment case still sees undefined instead of own-test-value. Two #418 linked-worktree privacy cases saw identity findings and exit 1 rather than 0; all 26 privacy tests passed in a clean clone. The blocker case from #415 passed with clean GitHub CLI configuration. All 21 durable-recovery and 12 durable-state cases passed. Keep GitHub #409 open. Both PM-linked #411 commands passed. Tracker validation passed and strict tracker health passed with an isolated home."
+files[3]{path,scope}:
+  test/ci-time.test.ts,project
+  test/helpers/bounded-cli.ts,project
+  test/minimum-sdk-consumer.test.ts,project
+tests[2]:
+  - command: bun test test/ci-time.test.ts test/bounded-cli.test.ts
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-16T18:50:49.874Z"
+      source_kind: local_mutation
+      source_ref: fix/bun-deep-harness-1216
+  - command: bun test --timeout 1800000 test/minimum-sdk-consumer.test.ts
+    scope: project
+    timeout_seconds: 1800
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-16T18:50:51.750Z"
+      source_kind: local_mutation
+      source_ref: fix/bun-deep-harness-1216
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T13:21:19Z"

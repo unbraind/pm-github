@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-417
+title: Bun environment snapshot fixture cannot read its own __proto__ key
+description: "GH issue #417: https://github.com/unbraind/pm-github/issues/417 · author @unbraind · created 2026-12-16T18:42:54Z · updated 2026-12-16T18:42:54Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#417","github_author:unbraind"
+created_at: "2026-12-16T18:42:54Z"
+updated_at: "2026-12-16T18:42:58.031Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T18:42:54Z"
+github_link_only: false
+github_number: 417
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T18:42:54Z"
+github_url: "https://github.com/unbraind/pm-github/issues/417"
+body: "The native Bun 1.4.5 exhaustive step fails the environment snapshot case in `test/own-property.test.ts` at line 62:\n\n```text\nAssertionError: Expected values to be strictly equal:\n+ actual - expected\n+ undefined\n- 'own-test-value'\ncode: \"ERR_ASSERTION\"\n```\n\nThe failing key is `__proto__`. The fixture applies `test/helpers/mock-github-server.ts`'s `withEnv` to `process.env`. Its setter delegates to `setOwnValue`, which uses `Object.defineProperty`. In a minimal child process, `setOwnValue(process.env, \"__proto__\", \"fixture\")` followed by `ownValue(process.env, \"__proto__\") === \"fixture\"` returns false on Bun 1.4.5 and true on Node 24.19.0. The independent ordinary-object contract test passes under Bun.\n\nKeep the own-property matrix and environment restoration assertions. The native test needs a runtime-appropriate boundary for the environment case. The Bun environment-object discrepancy is an upstream candidate. This is separate from the SDK replay and nested-test checks in #411 and #412, and from the executable lookup fixture in #415."

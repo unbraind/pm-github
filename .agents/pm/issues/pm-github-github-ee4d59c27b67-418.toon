@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-418
+title: Privacy gate success fixtures depend on the linked worktree's shared Git objects
+description: "GH issue #418: https://github.com/unbraind/pm-github/issues/418 · author @unbraind · created 2026-12-16T20:57:22Z · updated 2026-12-16T20:57:22Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#418","github_author:unbraind"
+created_at: "2026-12-16T20:57:22Z"
+updated_at: "2026-12-16T20:57:26.430Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T20:57:22Z"
+github_link_only: false
+github_number: 418
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T20:57:22Z"
+github_url: "https://github.com/unbraind/pm-github/issues/418"
+body: "Two cases in `test/privacy-gate.test.ts` assume the checkout's shared Git object store is a clean history fixture:\n\n- “privacy gate passes on this repository's clean rewritten history” reported `AssertionError: privacy-gate: 7 violation(s); values are never printed:` followed by seven `identity:commit` findings and `1 !== 0`.\n- “privacy gate CLI entry point writes streams and sets exit code” reported `AssertionError: Expected values to be strictly equal: 1 !== 0` at its success assertion.\n\nIn the complete Bun 1.4.5 suite from a linked worktree, both cases used the same package root and scanned the shared object store. The findings corresponded to four commits outside the ancestry of both the branch head and main. A clean branch clone avoids inheriting those objects. The gate is correctly examining the store it receives, and its coverage of unreachable objects is part of the privacy contract.\n\nGive both success assertions a clean, self-contained repository in their fixtures while preserving checks of the gate's local object-store scope. This is separate from the SDK replay and nested-test changes in #411 and #412."

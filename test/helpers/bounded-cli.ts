@@ -1,6 +1,6 @@
 import { testTime } from "../support/time.ts";
 /** Execute installed-CLI acceptance with a wall-clock deadline and forced cleanup. */
-import { spawn } from "node:child_process";
+import childProcess from "node:child_process";
 export interface BoundedCliResult {
   code: number | null;
   signal: string | null;
@@ -20,7 +20,7 @@ export function boundedCli(command: string, args: string[], cwd: string, env: No
   const startupMs = testTime(45_000);
   const started = performance.now();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32" });
+    const child = childProcess.spawn(command, args, { cwd, env, detached: process.platform !== "win32" });
     let stdout = "";
     let stderr = "";
     let timedOut = false;

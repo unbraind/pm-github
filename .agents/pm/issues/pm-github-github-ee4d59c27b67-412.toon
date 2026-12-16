@@ -1,0 +1,56 @@
+id: pm-github-github-ee4d59c27b67-412
+title: "Nested node:test lint guard flags RegExp.test inside mock.fn callbacks"
+description: "GH issue #412: https://github.com/unbraind/pm-github/issues/412 · author @unbraind · created 2026-12-16T13:38:10Z · updated 2026-12-16T13:38:10Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#412","github_author:unbraind"
+created_at: "2026-12-16T13:38:10Z"
+updated_at: "2026-12-16T21:07:06.304Z"
+author: pm-github
+comments[10]{created_at,author,text}:
+  "2026-12-16T15:56:07.900Z",codex-agent,"Batch with GitHub #411. Reproduced the mock.fn RegExp.test false positive through the actual lint configuration. Verified Bun 1.4.5 leaves the named spawn binding unchanged after replacing the default object's property and synchronizing built-in exports, while Node 24.19.0 updates it. PR #414 already contains the reserved #411 tracker paths, so this batch records shared evidence here while that PR is open."
+  "2026-12-16T15:58:16.316Z",codex-agent,"Unmodified packed consumer: the native Bun probe completed and the child replay failed with SyntaxError: Export named 'registerHooks' not found in module 'node:module'. The harness now retains native artifact dispatch, asserts its runtime, and uses the resolved Node executable for the four floor-SDK replay cases. The bounded CLI dereferences the shared child-process object at dispatch and the positive control intercepts an attempted spawn with a sentinel error. The lint guard now checks registration export, callback argument and its first parameter binding before reporting a test call."
+  "2026-12-16T16:00:49.735Z",codex-agent,"Behavioral reverts on Bun 1.4.5: restoring only the original lint rule yielded one error for mock.fn's RegExp.test callback; restoring only the named spawn import left the positive control unable to see the sentinel; changing only floor replay dispatch back to process.execPath reproduced the registerHooks export error. The targeted timing and lint tests pass together on Node 24.19.0 and Bun 1.4.5 (3/3 each). The exhaustive CI Deep loop is running at full depth and scale 3."
+  "2026-12-16T16:06:30.447Z",codex-agent,"First independent exhaustive failure: blockers missing-token fixture reports AssertionError: Missing expected rejection. Filed GitHub #415. A harmless spawnSync true probe with empty PATH exits 0 on Bun 1.4.5 and yields ENOENT on Node 24.19.0, explaining the fixture's reliance on the caller's gh configuration."
+  "2026-12-16T17:02:14.525Z",codex-agent,"Node 24.19.0 affected-helper gate finished: 725 passed, zero failed, cancelled, skipped or todo across 16 linked test files at full depth and scale 3, using one worker and isolated Git configuration. Final timing and lint tests were 3/3 on Node and 3/3 on Bun; typecheck, test compilation, lint and changelog consistency also passed. The exhaustive Bun loop is still running through the complete corpus."
+  "2026-12-16T17:06:15.652Z",codex-agent,"Both minimum-SDK positives passed end to end (Node 24.19.0: 1/1; Bun 1.4.5 via the pinned PM linked runner: 1/1), including the four Node floor-replay cases. A second isolated mutation routed only the native installed-artifact probe through the absolute Node executable, preserving its restricted PATH. That mutation failed on the explicit runtime assertion: expected bun true, got false. The original implementation is restored."
+  "2026-12-16T18:42:59.788Z",codex-agent,Independent exhaustive failure filed as GitHub #417. The own-property environment fixture reports ERR_ASSERTION from undefined versus own-test-value. The same setOwnValue and ownValue calls on process.env for the prototype-named key succeed on Node 24.19.0 and fail on Bun 1.4.5.
+  "2026-12-16T18:50:00.490Z",codex-agent,"Initial native run on the original main base progressed through 79 completed files with 2173 passes, 8 failures and 6 skips. It was terminated during the next file after confirming that the host Git wrapper and publication-retry fixture shim repeatedly dispatched to each other. The exact full rerun will keep the host guard active and supply its real Git executable explicitly. GitHub #414 merged during the initial run, so the complete rerun uses the updated base and fresh GitHub CLI configuration."
+  "2026-12-16T20:00:30.068Z",codex-agent,"Additional positive revert proof: the actual ESLint configuration reports one nested-call diagnostic for a namespace describe bracket-todo registration. Running that same input in an isolated copy with the original rule reports zero errors. The negative mock.fn RegExp.test case fails with the original rule in the opposite direction."
+  "2026-12-16T21:06:59.868Z",codex-agent,"Final local native receipt on the rebased branch: Bun 1.4.5 ran all 112 CI Deep files to completion, with 3254 passes, 3 failures and zero skips. The timing, minimum-SDK and lint cases passed. The independent failures are tracked in GitHub #417 and #418. The privacy test file passed 26/26 in a clean clone. More verification details are on pm-github-github-ee4d59c27b67-411."
+files[5]{path,scope}:
+  test/ci-time.test.ts,project
+  test/helpers/bounded-cli.ts,project
+  test/lint-policy.test.ts,project
+  test/minimum-sdk-consumer.test.ts,project
+  test/support/no-nested-node-tests.ts,project
+tests[2]:
+  - command: bun test test/ci-time.test.ts test/lint-policy.test.ts
+    scope: project
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-16T15:58:04.622Z"
+      source_kind: local_mutation
+      source_ref: fix/bun-deep-harness-1216
+  - command: bun test --timeout 1800000 test/minimum-sdk-consumer.test.ts
+    scope: project
+    timeout_seconds: 1800
+    provenance:
+      author: codex-agent
+      created_at: "2026-12-16T15:58:10.364Z"
+      source_kind: local_mutation
+      source_ref: fix/bun-deep-harness-1216
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T13:38:10Z"
+github_link_only: false
+github_number: 412
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T13:38:10Z"
+github_url: "https://github.com/unbraind/pm-github/issues/412"
+body: "Follow-up to #410 (CodeRabbit, minor). The guard in `test/support/no-nested-node-tests.ts` accepts any callback passed to an export imported from `node:test`, so this valid code is reported as a nested subtest:\n\n```ts\nimport { mock } from \"node:test\";\nconst matches = mock.fn((pattern: RegExp) => pattern.test(\"ok\"));\nmatches(/ok/);\n```\n\nThe call is `RegExp.prototype.test`, not `TestContext.test`. The guard fails closed (a lint error on valid code), so it cannot let a nested registration through, but it blocks legitimate mocks.\n\nExpected: report only when the callback comes from a test-registration export (`test`, `it`, `describe`, `suite` and their `.only`/`.skip`/`.todo` forms, default, aliased-named and namespace imports) and the nested call is on that callback's `TestContext` parameter. Keep a regression case for the snippet above plus the existing positive cases."
