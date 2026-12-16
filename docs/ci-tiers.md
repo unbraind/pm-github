@@ -107,9 +107,11 @@ proves the installed launcher, not an ephemeral registry download. The opt-in
 `test/discussion-packed-acceptance.ts` additionally covers global Bun and bunx;
 it was not part of the old CI gate and remains opt-in.
 
-PR lint rejects `node:test` context subtests for compatibility with the Bun
-version pinned in CI Deep. Register cases at the top level or use a sequential
-loop.
+PR lint rejects nested context test calls inside `node:test` registration
+callbacks, including `test`, `it`, `describe`, `suite` and their registration
+modifiers. Register cases at the top level or use a sequential loop. The
+minimum-SDK fixture probes the installed extension in the invoking runtime and
+uses Node for the replay preloaded with `registerHooks`.
 
 Latency regression assertions and child watchdog defaults accept
 `PM_TEST_TIME_SCALE` (finite positive values, default 1), rounded up to integer milliseconds and rejected before spawning when invalid. Positive factors below one retain the original baseline so fixed product deadlines still fit inside the harness. This scales test allowances,

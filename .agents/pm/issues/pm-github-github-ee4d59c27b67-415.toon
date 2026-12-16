@@ -1,0 +1,23 @@
+id: pm-github-github-ee4d59c27b67-415
+title: Bun blockers missing-token fixture depends on host gh authentication
+description: "GH issue #415: https://github.com/unbraind/pm-github/issues/415 · author @unbraind · created 2026-12-16T16:06:14Z · updated 2026-12-16T16:06:14Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#415","github_author:unbraind"
+created_at: "2026-12-16T16:06:14Z"
+updated_at: "2026-12-16T17:11:07.019Z"
+author: pm-github
+comments[1]{created_at,author,text}:
+  "2026-12-16T17:11:07.019Z",codex-agent,"The same blocker test passes 1/1 with an empty GH_CONFIG_DIR and GitHub token variables cleared, confirming the native failure depends on host authentication. Existing test/helpers/node-scenario.ts documents Bun's executable-search boundary and provides an isolation seam used by comparable token fixtures."
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-16T16:06:14Z"
+github_link_only: false
+github_number: 415
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-16T16:06:14Z"
+github_url: "https://github.com/unbraind/pm-github/issues/415"
+body: "Under Bun 1.4.5, the CI Deep native loop fails `test/blockers.test.ts` at the missing-token assertion in “pm github blockers rejects malformed --repo, empty --ids, unknown --ids, and a missing token”:\n\n```text\nAssertionError: Missing expected rejection.\noperator: \"rejects\"\ncode: \"ERR_ASSERTION\"\n```\n\nThe test removes `GITHUB_TOKEN` and `GH_TOKEN` and sets `PATH: \"\"` before invoking the blocker command. The token resolver falls back to `spawnSync(\"gh\", [\"auth\", \"token\"], ...)`. The test assumes that clearing PATH makes the executable unavailable. On Bun 1.4.5, a subprocess smoke using `spawnSync(\"true\", [], { env: { ...process.env } })` after setting `process.env.PATH = \"\"` returns status 0. Node 24.19.0 returns status null with ENOENT. With an authenticated GitHub CLI available, the fixture can therefore miss the intended missing-token branch.\n\nMake the fixture independent of credentials and executable lookup outside its isolation boundary. Preserve the negative assertion and the other usage cases. Reproduced during the #411 and #412 full-depth native verification and independent of their replay, spawn observation, and lint paths."

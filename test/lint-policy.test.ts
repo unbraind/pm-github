@@ -23,6 +23,16 @@ test("PR lint rejects nested node:test cases and permits sequential cases", asyn
     ['import { test as check } from "node:test"; check("outer", ctx => { void ctx["test"]("inner", () => {}); });', 1],
     ['import * as tests from "node:test"; tests.test("outer", ctx => { void ctx.test("inner", () => {}); });', 1],
     ['import test from "node:test"; test("outer", t => { t.after(() => {}); for (const t of [/ok/]) t.test("ok"); });', 0],
+    ['import { mock } from "node:test"; const matches = mock.fn((pattern: RegExp) => pattern.test("ok")); matches(/ok/);', 0],
+    ['import test from "node:test"; test.only("outer", t => t.test("inner", () => {}));', 1],
+    ['import { it as check } from "node:test"; check.skip("outer", ctx => ctx.test("inner", () => {}));', 1],
+    ['import * as tests from "node:test"; tests.describe["todo"]("outer", ctx => ctx.test("inner", () => {}));', 1],
+    ['import { suite as group } from "node:test"; group("outer", ctx => ctx.test("inner", () => {}));', 1],
+    ['import * as tests from "node:test"; tests.default.only("outer", ctx => ctx.test("inner", () => {}));', 1],
+    ['import * as tests from "node:test"; tests.after((pattern: RegExp) => pattern.test("ok"));', 0],
+    ['import { after as hook } from "node:test"; hook((pattern: RegExp) => pattern.test("ok"));', 0],
+    ['import test from "node:test"; test("outer", (t, pattern: RegExp) => pattern.test("ok"));', 0],
+    ['import test from "node:test"; test("outer", t => { const method = t.test; });', 0],
     ['import test from "node:test"; for (const name of ["json", "toon"]) test(name, () => {});', 0],
   ] as const;
   for (const [source, expected] of fixtures) {
