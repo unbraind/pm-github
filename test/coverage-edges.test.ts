@@ -1,3 +1,4 @@
+import { projectStatusResponse } from "./helpers/project-status-response.ts";
 /** Behavior at optional-data boundaries, using real trackers and HTTP responses. */
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -70,7 +71,7 @@ test("optional provenance and dependency data produce complete deterministic pla
 test("search corpus falls back to the real complete tracker", async t => {
   const root = tracker(t);
   const created = await sdk.create({ title: "Corpus item", type: "Task" }, { pmRoot: root });
-  assert.equal(github.resolveSearchCorpus(undefined, root)[0]?.id, created.item.id);
+  assert.equal((await github.resolveSearchCorpus(undefined, root))[0]?.id, created.item.id);
 });
 
 test("empty upstream and gated non-atomic imports retain pass receipts", async t => {
@@ -138,7 +139,9 @@ test("scoped sync and labelled export apply preserve receipts after partial remo
     }, async () => {
       const preview = await captureStderr(() => command(root, "github sync", { repo: "acme/widgets", ids: first.item.id, "allow-reference-tags": true, "dry-run": true }));
       assert.ok(preview.result.result);
-      const synced = await captureStderr(() => command(root, "github sync", { repo: "acme/widgets", ids: first.item.id, "allow-reference-tags": true, apply: true }));
+      const target = { repo: "acme/widgets", ids: first.item.id, "allow-reference-tags": true };
+      await assert.rejects(command(root, "github sync", { ...target, apply: true }), { code: "unknown_option" });
+      const synced = await captureStderr(() => command(root, "github sync", target));
       assert.ok(synced.result.result);
       const exported = await captureStderr(() => command(root, "github export", { repo: "acme/widgets", ids: `${first.item.id},${second.item.id}`, "allow-reference-tags": true, apply: true, "label-map": "bug=defect" }));
       assert.match(exported.stderr.join("\n"), /1 item\(s\) failed/);
@@ -190,11 +193,11 @@ test("Projects missing inventory connection returns an empty complete preview", 
 test("Projects existing issue import applies mapped open status", async t => {
   const root = tracker(t);
   const item = await sdk.create({ title: "Existing", type: "Task", tags: projectItemTag({ owner: "acme", number: 5 }, "linked") }, { pmRoot: root });
+  const nodes = [{ id: "linked", fieldValueByName: { name: "Todo", optionId: "todo" }, content: { __typename: "DraftIssue", title: "Updated" } }];
   await withEnv({ GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, () => withMockGithub((_req, res, body) => {
-    const query = (JSON.parse(body) as { query: string }).query;
-    jsonResponse(res, 200, { data: query.includes("projectV2(number:") ? { user: { projectV2: meta } } : { node: { items: { nodes: [
-      { id: "linked", fieldValueByName: { name: "Todo", optionId: "todo" }, content: { __typename: "DraftIssue", title: "Updated" } },
-    ], pageInfo: {} } } } });
+    const { query, variables } = JSON.parse(body);
+    jsonResponse(res, 200, query.includes("nodes(ids:") ? projectStatusResponse(variables.ids, meta, nodes)
+      : { data: query.includes("projectV2(number:") ? { user: { projectV2: meta } } : { node: { items: { nodes } } } });
   }, async () => {
     await command(root, "github project import", {}, ["acme/5"]);
     const persisted = await sdk.get(item.item.id, {}, { pmRoot: root });

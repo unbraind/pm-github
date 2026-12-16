@@ -2,7 +2,137 @@
 
 ## Unreleased
 
+### Dependencies
+
+- Bump actions/setup-node from 7.0.0 to 7.1.0
+
+## 2026.12.15 - 2026-12-15
+
+### Fixed
+
+- Render date verifier probes on initialized empty trackers ([pm-github-5urp](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-5urp.toon))
+
+## 2026.12.14 - 2026-12-14
+
+### Fixed
+
+- Run the release gates through the pinned pm-ops release-gate action ([pm-github-github-db3225403a4b-465](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-db3225403a4b-465.toon))
+
+## 2026.12.13 - 2026-12-13
+
 No changes.
+
+## 2026.12.12 - 2026-12-12
+
+### Fixed
+
+- Atomic label refresh of a closed GitHub mirror uses the native update policy operation ([pm-github-github-ee4d59c27b67-392](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-392.toon))
+
+### Dependencies
+
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml from 2026.12.06 to 2026.12.07 ([#390](https://github.com/unbraind/pm-github/pull/390))
+
+## 2026.12.11 - 2026-12-11
+
+### Dependencies
+
+- Bump the pm-toolchain group across 1 directory with 3 updates ([#389](https://github.com/unbraind/pm-github/pull/389))
+
+## 2026.12.10 - 2026-12-10
+
+No changes.
+
+## 2026.12.7 - 2026-12-07
+
+### Fixed
+
+- Accept pinned release changelog heading dates ([pm-github-pinned-heading-date-384](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pinned-heading-date-384.toon))
+- Require squash-compatible merge queues in bot workflows ([pm-github-4nt5](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-4nt5.toon))
+- Revalidate the live Projects card at tracker tag writes ([pm-github-kh1u](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-kh1u.toon))
+- Reconcile and confirm guarded Projects pushes ([pm-github-projects-push-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-push-followups.toon))
+- Harden REST export binding durability and import precedence ([pm-github-rest-binding-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-rest-binding-followups.toon))
+- Preserve closeout attribution for PRs first selected on retry ([pm-github-bq86](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bq86.toon))
+- Preserve first-pass closeout attribution evidence ([pm-github-closeout-attribution-receipt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-closeout-attribution-receipt.toon))
+- Retry transient annotation preflight reads on legacy mirrors ([pm-github-annotation-preflight-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-preflight-retry.toon))
+- Honor the exhausted GitHub quota reset during PR publication ([pm-github-publication-quota-reset](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-quota-reset.toon))
+- Keep ambiguous Projects attachments unconfirmed ([pm-github-project-attachment-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-project-attachment-retry.toon))
+- Finish bounded recovery for gated PR publication ([pm-github-publication-retry-followups](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-publication-retry-followups.toon))
+- Align gated import duplicate checks and link unambiguous delivery references ([pm-github-import-duplicate-preflight](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-import-duplicate-preflight.toon))
+- Validate Projects v2 board-import previews against tracker workflow policy ([pm-github-github-ee4d59c27b67-324](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-324.toon))
+- Bound gated issue sync PR bodies and preserve review evidence ([pm-github-github-ee4d59c27b67-319](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-319.toon))
+- Validate remaining reference-identity review edge cases after PR 233 ([pm-github-reference-identity-followup](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-reference-identity-followup.toon))
+
+### Dependencies
+
+- Bump actions/create-github-app-token from 3.3.0 to 3.4.0 ([#293](https://github.com/unbraind/pm-github/pull/293))
+- Bump the dependencies group with 2 updates ([#373](https://github.com/unbraind/pm-github/pull/373))
+- Bump the codeql-action group across 1 directory with 2 updates ([#292](https://github.com/unbraind/pm-github/pull/292))
+
+## 2026.12.6 - 2026-12-06
+
+### Fixed
+
+- Fix guarded Projects Status writes and receipts ([pm-github-projects-346](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-projects-346.toon))
+- Recheck the tracked PR revision before fallback closure ([pm-github-fallback-close-head](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-fallback-close-head.toon))
+- Verify generated scope code before workflow steps load it ([pm-github-verify-workflow-scope](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-verify-workflow-scope.toon))
+- Recover gated sync and closeout PR publication after transient GitHub GraphQL failures ([pm-github-pr-publication-retry](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-publication-retry.toon))
+- Harden the sharded Node 26 gate ([pm-github-node26-shard-gate](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-node26-shard-gate.toon))
+- Recheck live GitHub comment markers after import planning ([pm-github-annotation-marker-recheck](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-annotation-marker-recheck.toon))
+- Require published changelog preservation for tracker-only workflows ([pm-github-580r](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-580r.toon))
+- Projects pull-only sync overwrites native Status edits made after planning ([pm-github-github-ee4d59c27b67-320](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-320.toon))
+- Upgrade the PM SDK and preserve importer policy and revision-bound closeout ([pm-github-github-ee4d59c27b67-317](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-317.toon))
+
+### Other
+
+- Adopt the released reusable Daily Release caller ([pm-github-release-caller-rollout](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-rollout.toon))
+
+### Dependencies
+
+- Bump the codeql-action group across 1 directory with 2 updates
+
+## 2026.12.4 - 2026-12-04
+
+### Dependencies
+
+- Bump the dependencies group across 1 directory with 3 updates ([#312](https://github.com/unbraind/pm-github/pull/312))
+
+## 2026.11.30 - 2026-12-02
+
+No changes.
+
+## 2026.11.29 - 2026-11-29
+
+No changes.
+
+## 2026.11.28 - 2026-11-28
+
+No changes.
+
+## 2026.11.27 - 2026-11-27
+
+### Fixed
+
+- Preflight gated sync and closeout host compatibility ([pm-github-sync-host-compatibility](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-sync-host-compatibility.toon))
+
+## 2026.11.26 - 2026-11-26
+
+No changes.
+
+## 2026.11.25 - 2026-11-25
+
+### Fixed
+
+- Publish declared generated artifacts with gated tracker changes ([pm-github-generated-sync-artifacts](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-generated-sync-artifacts.toon))
+
+## 2026.11.24 - 2026-11-24
+
+No changes.
+
+## 2026.11.23 - 2026-11-23
+
+### Other
+
+- Adopt pm-cli 2026.11.22 host-aligned SDK behaviour ([pm-github-sdk-1122](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-sdk-1122.toon))
 
 ## 2026.11.19 - 2026-11-20
 
@@ -41,8 +171,8 @@ No changes.
 
 ### Fixed
 
-- Exclude PR owners in every supported explicit URL field during refresh ([pm-github-pr-url-alias-followup](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-url-alias-followup.toon))
 - Keep GitHub reference tags separate from import identity (BREAKING: PM CLI 2026.10.23 minimum) ([pm-github-reference-identity](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-reference-identity.toon))
+- Exclude PR owners in every supported explicit URL field during refresh ([pm-github-pr-url-alias-followup](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pr-url-alias-followup.toon))
 
 ## 2026.11.12 - 2026-11-12
 
@@ -709,18 +839,18 @@ No changes.
 
 ### Other
 
-- Provenance scheme: gh:owner/repo\#N tag (lowercased), reused as-is ([pm-github-ggt3](https://github.com/unbraind/pm-github/blob/main/.agents/pm/decisions/pm-github-ggt3.toon))
-- Export defaults to dry-run; real writes need --apply AND --repo ([pm-github-epdt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/decisions/pm-github-epdt.toon))
 - Search provider maps remote matches to LOCAL items only ([pm-github-o7jl](https://github.com/unbraind/pm-github/blob/main/.agents/pm/decisions/pm-github-o7jl.toon))
+- Export defaults to dry-run; real writes need --apply AND --repo ([pm-github-epdt](https://github.com/unbraind/pm-github/blob/main/.agents/pm/decisions/pm-github-epdt.toon))
+- Provenance scheme: gh:owner/repo\#N tag (lowercased), reused as-is ([pm-github-ggt3](https://github.com/unbraind/pm-github/blob/main/.agents/pm/decisions/pm-github-ggt3.toon))
 - Unit tests + functional verification + README + decisions ([pm-github-f3xf](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-f3xf.toon))
 - Export: dry-run default + upsert existing issues by provenance ([pm-github-fv0x](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-fv0x.toon))
 - github search provider (search capability) ([pm-github-5sbx](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-5sbx.toon))
 - github validate diagnostics command ([pm-github-rroh](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-rroh.toon))
-- pm github sync: push pm status -\> GitHub close/reopen, guarded by token+--repo+--dry-run ([pm-github-yted](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-yted.toon))
-- renderers capability: register 'github' output format (pm items as GitHub-issue markdown) ([pm-github-vvov](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-vvov.toon))
-- Rate-limit/backoff handling (Retry-After / X-RateLimit-Reset) + useful afterCommand hook ([pm-github-rx1q](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-rx1q.toon))
-- Import issue comments via --with-comments (append to item body) ([pm-github-kvl1](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-kvl1.toon))
 - Tests + functional verification against real public repo (idempotent re-import) ([pm-github-2u0d](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-2u0d.toon))
+- Rate-limit/backoff handling (Retry-After / X-RateLimit-Reset) + useful afterCommand hook ([pm-github-rx1q](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-rx1q.toon))
+- renderers capability: register 'github' output format (pm items as GitHub-issue markdown) ([pm-github-vvov](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-vvov.toon))
+- pm github sync: push pm status -\> GitHub close/reopen, guarded by token+--repo+--dry-run ([pm-github-yted](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-yted.toon))
+- Import issue comments via --with-comments (append to item body) ([pm-github-kvl1](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-kvl1.toon))
 - Production-readiness audit 2026-05-28 ([pm-github-0y40](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-0y40.toon))
 
 ## 2026.6.2 - 2026-06-02

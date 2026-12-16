@@ -112,9 +112,10 @@ export function splitHeapOverrides(nodeOptions: string | undefined): InheritedNo
  *
  * @param root - Repository to inventory and test.
  * @param runner - Subprocess runner, injectable for fail-closed diagnostics.
+ * @param reportOnly - Report existing receipts from successful CI shards.
  * @returns Zero only for passing tests and complete 100/100/100/100 receipts.
  */
-export function runCoverageGate(root: string, runner: CoverageRunner = spawnSync): number {
+export function runCoverageGate(root: string, runner: CoverageRunner = spawnSync, reportOnly = false): number {
   const reports = join(root, "coverage");
   mkdirSync(reports, { recursive: true });
   for (const file of ["lcov.info", "coverage-summary.json", "coverage-final.json"]) rmSync(join(reports, file), { force: true });
@@ -137,10 +138,12 @@ export function runCoverageGate(root: string, runner: CoverageRunner = spawnSync
     // c8 12 incrementally merges one receipt into its accumulator at a time.
     // The default retains every raw child receipt, including excluded code.
     // Keep c8's native remapping and inclusion logic; do not pre-filter URLs.
-    const result = runner(node, [COVERAGE_HEAP_FLAG, c8, "--merge-async", "--100", "--all", "--exclude-after-remap", "--extension=.ts", "--extension=.js",
+    const command = reportOnly ? ["report"] : [];
+    const tests = reportOnly ? [] : [node, ...inherited.heap, "--test", "--test-concurrency=2", ...config.tests];
+    const result = runner(node, [COVERAGE_HEAP_FLAG, c8, ...command, "--merge-async", "--100", "--all", "--exclude-after-remap", "--extension=.ts", "--extension=.js",
       `--reports-dir=${reports}`, `--temp-directory=${join(reports, "v8")}`,
       "--reporter=text", "--reporter=lcov", "--reporter=json-summary", "--reporter=json",
-      ...sources.map(file => `--include=${file}`), node, ...inherited.heap, "--test", "--test-concurrency=2", ...config.tests],
+      ...sources.map(file => `--include=${file}`), ...tests],
       { cwd: root, stdio: "inherit", env: coverageEnv });
     if (result.error || result.status !== 0) {
       rmSync(join(reports, "lcov.info"), { force: true });
@@ -178,7 +181,7 @@ export function runCoverageGate(root: string, runner: CoverageRunner = spawnSync
  * @param root - Repository root to inventory and test.
  */
 export function runCoverageGateIfMain(argv: readonly string[], moduleUrl: string, root: string): void {
-  if (isMainInvocation(argv, moduleUrl)) process.exitCode = runCoverageGate(root);
+  if (isMainInvocation(argv, moduleUrl)) process.exitCode = runCoverageGate(root, spawnSync, argv[2] === "--report-only");
 }
 
 runCoverageGateIfMain(process.argv, import.meta.url, resolve(import.meta.dirname, ".."));

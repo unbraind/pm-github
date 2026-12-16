@@ -1,6 +1,6 @@
 /** Execute reusable closeout publication against real SDK trackers and isolated Git remotes. */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { workflowCorpus } from "./support/corpus.ts";
 const publicationCorpus = workflowCorpus(test, "closeout-publication");
 const publicationTest = publicationCorpus.test;
 import { get, update } from "@unbrained/pm-cli/sdk";
-import { bash, branch, cli, command, finish, fixture, repoRoot, setup, shell, sync, title, unpublished, workflow, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
+import { bash, branch, cli, command, finish, fixture, preparePublication, repoRoot, setup, shell, sync, title, unpublished, workflow, type WorkflowFixture } from "./helpers/closeout-workflow.ts";
 
 publicationTest("closeout contract keeps sync safety helpers, exact pins, env bindings and least privilege", () => {
   assert.match(workflow, /^on:\n  workflow_call:/m);
@@ -23,25 +23,37 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
     if (!step.includes("run:")) continue;
     assert.doesNotMatch(shell(name), /\$\{\{/);
   }
-  for (const name of ["Validate npm project directory", "Install dependencies", "Require clean setup artifacts", "Isolate workflow setup artifacts", "Gate tracker and regenerated changelog", "Verify strict pm health"]) {
+  for (const name of ["Validate npm project directory", "Install dependencies", "Check pm CLI host compatibility", "Require clean setup artifacts", "Isolate workflow setup artifacts", "Verify strict pm health"]) {
     assert.equal(shell(name), shell(name, sync), name);
   }
+  // Sync prepares its overflow evidence after the shared changed-path gate.
+  const proposed = "Gate proposed commit";
+  assert.ok(shell(proposed, sync).startsWith(shell(proposed) + "\n"), proposed);
   const policy = "Check caller changelog policy";
   const noDeliveries = '[[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || ';
   assert.ok(shell(policy).includes(noDeliveries));
-  assert.equal(shell(policy).replace(noDeliveries, ""), shell(policy, sync));
+  assert.equal(shell(policy).replace(noDeliveries, ""),
+    shell(policy, sync).replace(", a declared generated file or the review evidence", " or a declared generated file"));
   // Sync adds rule receipts and installation-failure cleanup. Compare the
   // unchanged publication boundaries directly, rather than diagnostic wrappers.
   const scopes = [shell("Resolve sync commit scope"), shell("Resolve sync commit scope", sync)];
   assert.equal(scopes[0]!.split("report_workflow_failure()")[0], scopes[1]!.split("report_workflow_failure()")[0]);
-  assert.equal(scopes[0]!.split("mapfile -t sync_scope")[1]!.split("restore_sync_setup()")[0],
-    scopes[1]!.split("mapfile -t sync_scope")[1]!.split("restore_sync_setup()")[0]);
-  for (const name of ["restore_sync_setup", "restore_workflow_setup_artifacts", "check_sync_setup_clean", "check_sync_scope", "check_sync_path", "changelog_policy_hash", "verify_changelog_policy"]) {
+  assert.equal(scopes[0]!.split("mapfile -t tracker_scope")[1]!.split("restore_sync_setup()")[0],
+    scopes[1]!.split("mapfile -t tracker_scope")[1]!.split("restore_sync_setup()")[0]);
+  for (const name of ["check_generated_paths_clean", "restore_sync_setup", "restore_workflow_setup_artifacts", "check_sync_setup_clean", "caller_changelog_status", "check_pending_changelog_clean", "restore_caller_changelog", "check_sync_scope", "check_sync_path", "changelog_policy_hash", "verify_changelog_policy", "stage_sync_paths", "run_generated_post_script", "run_caller_post_script"]) {
     const pattern = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, "m");
     const shared = scopes.map(source => pattern.exec(source)?.[0]);
     assert.ok(shared[0], name);
     assert.ok(shared[1], name);
-    assert.equal(shared[0], shared[1], name);
+    if (name === "changelog_policy_hash") {
+      const trackerHash = shared[0].slice(0, shared[0].lastIndexOf("\n  printf"));
+      const syncHash = shared[1].slice(0, shared[1].indexOf("\n  # The caller policy must leave"));
+      assert.equal(trackerHash, syncHash.replace(" review_hash review_file", ""), name);
+      assert.match(shared[1], /pm-github-sync-pr\.md pm-github-sync-review-report/);
+    } else {
+      assert.equal(shared[0], shared[1].replace("a declared generated file or the review evidence changed, or the snapshot is unavailable",
+        "a declared generated file changed, or its snapshot is unavailable"), name);
+    }
   }
   const gates = scopes.map(source => /^gate_sync_change\(\) \{[\s\S]*?^\}/m.exec(source)![0]);
   assert.equal(gates[0]!.split(/  (?:if ! )?pm github gate/)[0], gates[1]!.split(/  (?:if ! )?pm github gate/)[0]);
@@ -68,6 +80,60 @@ publicationTest("closeout contract keeps sync safety helpers, exact pins, env bi
   assert.doesNotMatch(caller, /issues: read/);
 });
 
+for (const [kind, source, script] of [["sync", sync, "POST_IMPORT_SCRIPT"], ["closeout", workflow, "POST_CLOSEOUT_SCRIPT"]] as const) {
+  const validate = shell(`Validate ${kind} inputs`, source);
+  const env = { ...process.env, NODE_V8_COVERAGE: "", REPOSITORY: "acme/widgets", CALLING_REPOSITORY: "acme/widgets",
+    PM_GITHUB_VERSION: "2026.11.24", DEFAULT_BRANCH: "main",
+    SYNC_BRANCH: kind === "sync" ? "automation/fixture" : branch, [script]: "self-host:write" };
+
+  test(`${kind} generated artifact declarations are literal root files and require an npm script`, async () => {
+    assert.match(source, /generated-paths:\n\s+description:[^\n]+\n\s+type: string\n\s+required: false\n\s+default: ""/);
+    assert.match(source, /GENERATED_PATHS: \$\{\{ inputs\.generated-paths \}\}/);
+    const forbidden = [".github/workflows/x.yml", "nested/artifact", "../artifact", "/artifact", ".gitattributes",
+      ":(glob)*", "out.*", "-flag", "package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lockb",
+      "pnpm-lock.yaml", "Pipfile.lock", "packages.lock.json", "gradle.lockfile", "go.sum", "CHANGELOG.md"];
+    for (const paths of forbidden) {
+      const result = await bash(validate, repoRoot, { ...env, GENERATED_PATHS: paths });
+      assert.equal(result.code, 1, paths);
+      assert.match(result.out, /generated-paths must/);
+    }
+    const missing = await bash(validate, repoRoot, { ...env, [script]: "", GENERATED_PATHS: "selfhost.bundle" });
+    assert.equal(missing.code, 1, missing.out);
+    assert.match(missing.out, /generated-paths requires a caller npm post-script/);
+    for (const paths of ["", " \t\n", "selfhost.bundle\nsource.snapshot"]) {
+      const result = await bash(validate, repoRoot, { ...env, GENERATED_PATHS: paths });
+      assert.equal(result.code, 0, result.out);
+    }
+  });
+
+  test(`${kind} generated artifact declarations refuse dependency lockfiles in mixed lists`, async () => {
+    const lockfiles = [
+      "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "Yarn.lock", "bun.lock", "bun.lockb",
+      "conda_lock.yml", "packages.lock.json", "gradle.lockfile", "Cargo.lock", "Gemfile.lock",
+      "Package.resolved", "Cartfile.resolved", "go.sum", "go.work.sum", "cabal.project.freeze",
+      "opam.locked", "widget.opam.locked",
+      "pylock.toml", "pylock.docs-build.toml", "Manifest.toml", "JuliaManifest.toml",
+      "Manifest-v1.11.toml", "JuliaManifest-v12.34.toml",
+    ];
+    const failures = [];
+    for (const lockfile of lockfiles) {
+      const mixedCase = lockfile.replace(/[a-z]/gi, (letter, index: number) =>
+        index % 2 === 0 ? letter.toUpperCase() : letter.toLowerCase());
+      for (const filename of new Set([lockfile, lockfile.toLowerCase(), lockfile.toUpperCase(), mixedCase])) {
+        const paths = `selfhost.bundle\t${filename}\nsource.snapshot`;
+        const result = await bash(validate, repoRoot, { ...env, GENERATED_PATHS: paths });
+        if (result.code !== 1 || !result.out.includes("must exclude CHANGELOG.md, package.json and dependency lockfiles")) {
+          failures.push({ filename, ...result });
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
+    const allowed = "selfhost.bundle references.resolved build.sum pylock.docs.json Manifest-v1.draft.toml";
+    const result = await bash(validate, repoRoot, { ...env, GENERATED_PATHS: allowed });
+    assert.equal(result.code, 0, result.out);
+  });
+}
+
 publicationTest("sync and closeout commit only the policy-verified tree with caller hooks disabled", async t => {
   for (const [kind, source] of [["sync", sync], ["closeout", workflow]] as const) {
     const root = mkdtempSync(join(tmpdir(), "publication-commit-"));
@@ -90,17 +156,22 @@ publicationTest("sync and closeout commit only the policy-verified tree with cal
     git("add", "--", "CHANGELOG.md", "tracker/item.toon");
     writeFileSync(join(root, "pm-github-sync-commit-paths"), "CHANGELOG.md\0tracker/item.toon\0");
     const publication = shell(`Commit gated ${kind} changes and open review PR`, source);
-    const boundary = publication.slice(publication.lastIndexOf("\nverify_changelog_policy\n") + 1, publication.indexOf("\ngh auth setup-git"));
-    const result = await bash('sync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+    const afterCommitChecks = kind === "closeout" ? '\nif [[ -f "${RUNNER_TEMP}/pm-github-closeout-overflow" ]]' : '\nrevision="$(git rev-parse HEAD)"';
+    const end = publication.indexOf(afterCommitChecks);
+    assert.ok(end > 0, kind);
+    const boundary = publication.slice(publication.lastIndexOf("\nverify_changelog_policy\n") + 1, end);
+    // The closeout slice starts after the plan-derived title, so supply it as the
+    // workflow environment would; the sync boundary keeps its literal message.
+    const result = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.equal(result.code, 0, result.out);
     assert.equal(existsSync(join(root, "hook-ran")), false, kind);
     assert.equal(git("show", "HEAD:CHANGELOG.md"), "verified changelog");
     assert.equal(git("show", "HEAD:tracker/item.toon"), "verified tracker");
 
     writeFileSync(join(root, "CHANGELOG.md"), "unstaged changelog\n");
-    const drift = await bash('sync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
-      { ...process.env, RUNNER_TEMP: root });
+    const drift = await bash('closeout_title="fixture publication title"\nsync_scope=(tracker CHANGELOG.md)\nverify_changelog_policy() { :; }\n' + boundary, root,
+      { ...process.env, NODE_V8_COVERAGE: "", RUNNER_TEMP: root });
     assert.notEqual(drift.code, 0, drift.out);
     assert.match(drift.out, /committed changelog or tracker differs from the verified index/);
   }
@@ -143,6 +214,98 @@ function installChangelogCheck({ root, git }: WorkflowFixture, scripts: Record<s
   git("add", "--", "tools/oracle/package.json");
   git("commit", "-qm", "Configure caller changelog check");
   git("push", "origin", "trunk");
+}
+
+test("generated artifact targets must be clean at checkout and publishable after the hook", async () => fixture(async f => {
+  const prepared = await f.run(setup);
+  assert.equal(prepared.code, 0, prepared.out);
+  appendFileSync(join(f.root, ".gitignore"), "ignored.bundle\n");
+  const dirty = join(f.root, "ignored.bundle");
+  const scope = ["Resolve sync commit scope"];
+  writeFileSync(dirty, "existing output\n");
+  f.env.GENERATED_PATHS = "ignored.bundle";
+  const preexisting = await f.run(scope);
+  assert.equal(preexisting.code, 1, preexisting.out);
+  assert.match(preexisting.out, /must match HEAD before running/);
+  assert.equal(readFileSync(dirty, "utf8"), "existing output\n");
+  rmSync(dirty);
+
+  const link = join(f.root, "link.bundle");
+  symlinkSync("CHANGELOG.md", link);
+  f.git("add", "--", "link.bundle");
+  f.git("commit", "-qm", "Fixture committed symlink");
+  for (const target of ["link.bundle", "tools"]) {
+    f.env.GENERATED_PATHS = target;
+    const nonFile = await f.run(scope);
+    assert.equal(nonFile.code, 1, nonFile.out);
+    assert.match(nonFile.out, /must be regular root files/);
+  }
+
+  const pkg = join(f.root, "tools/oracle/package.json");
+  writeFileSync(pkg, JSON.stringify({ scripts: {
+    "fixture:ignore": "printf output > ../../ignored.bundle",
+    "fixture:link": "ln -s CHANGELOG.md ../../new.bundle",
+    "fixture:skip": "node -e ''",
+  } }));
+  const closed = await f.run(["Close delivered tracker items"]);
+  assert.equal(closed.code, 0, closed.out);
+  for (const [target, script] of [["ignored.bundle", "fixture:ignore"], ["new.bundle", "fixture:link"], ["missing.bundle", "fixture:skip"]] as const) {
+    Object.assign(f.env, { GENERATED_PATHS: target, POST_CLOSEOUT_SCRIPT: script });
+    const refused = await f.run([...scope, "Run caller post-closeout script"]);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /as a regular, publishable file/);
+  }
+  unpublished(f.git);
+}));
+
+for (const [mode, name] of [
+  ["legacy", "closeout publishes a declared generated artifact with the delivered item"],
+  ["pending", "closeout pending policy publishes the declared generated artifact and drops changelog output"],
+  ["late-write", "closeout policy rejects caller changes to a generated artifact"],
+] as const) {
+  test(name, async () => fixture(async f => {
+    const lateWrite = mode === "late-write";
+    const pending = mode === "pending";
+    if (pending) {
+      const launcher = join(f.root, "tools/oracle/node_modules/.bin/pm-changelog");
+      const pkg = join(f.root, "tools/oracle/node_modules/pm-changelog");
+      mkdirSync(pkg);
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "2026.12.4" }));
+      const installed = process.env.PM_GITHUB_TEST_PENDING_CHANGELOG_BIN;
+      if (installed) symlinkSync(installed, launcher);
+      else writeFileSync(launcher, "#!/usr/bin/env bash\nprintf '  --check-pending  Strict check\\n'\n", { mode: 0o755 });
+    }
+    const generator = "generated-artifact.mts";
+    writeFileSync(join(f.root, generator), readFileSync(join(repoRoot, "test/fixtures/generated-artifact-consumer.ts")));
+    f.git("add", "--", generator);
+    f.git("commit", "-qm", "Add fixture bundle generator");
+    const bundle = `(cd ../.. && node ${generator})`;
+    installChangelogCheck(f, {
+      "closeout:generate": pending ? `${bundle} && npm run changelog:full` : `npm run changelog:full && ${bundle}`,
+      "accept:self-host": `cd ../.. && node ${generator} --check`,
+      ...(lateWrite ? { "changelog:check": "printf 'unverified\\n' >> ../../selfhost.bundle" } : {}),
+    });
+    f.env.GENERATED_PATHS = "selfhost.bundle";
+    f.env.POST_CLOSEOUT_SCRIPT = "closeout:generate";
+    const parent = f.git("rev-parse", "HEAD");
+    const result = await f.run([...setup, ...finish]);
+    if (lateWrite) {
+      assert.equal(result.code, 1, result.out);
+      assert.match(result.out, /Caller changelog policy modified.*declared generated file/);
+      assert.equal(f.git("rev-parse", "HEAD"), parent);
+      unpublished(f.git);
+      return;
+    }
+    assert.equal(result.code, 0, result.out);
+    assert.equal(f.git("rev-parse", "HEAD^"), parent);
+    const paths = f.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n");
+    assert.ok(paths.includes(`.agents/pm/tasks/${f.id}.toon`));
+    assert.equal(paths.includes("CHANGELOG.md"), !pending);
+    assert.ok(paths.includes("selfhost.bundle"));
+    assert.equal(f.git("ls-remote", "origin", `refs/heads/${branch}`).split(/\s/)[0], f.git("rev-parse", "HEAD"));
+    const acceptance = await bash("npm run accept:self-host", join(f.root, "tools/oracle"), f.env);
+    assert.equal(acceptance.code, 0, acceptance.out);
+  }));
 }
 
 publicationTest("a failing caller changelog check blocks closeout publication", async () => fixture(async f => {
@@ -192,18 +355,69 @@ publicationTest("malicious tracker acceptance criteria fails the final privacy g
   assert.equal(existsSync(f.env.PR_STATE!), false);
 }));
 
+for (const mode of ["automatic", "explicit", "generated"] as const) {
+  test(`closeout scans staged tracker evidence before the ${mode} npm hook can log it`, async () => fixture(async f => {
+    const secret = "ghp_" + "A".repeat(36);
+    const script = mode === "automatic" ? "changelog:full" : "closeout:dump";
+    const dump = 'cd ../.. && touch "$RUNNER_TEMP/caller-hook-ran" && git diff --cached';
+    installChangelogCheck(f, {
+      [script]: mode === "generated" ? dump + " && printf generated > selfhost.bundle" : dump,
+    });
+    Object.assign(f.env, {
+      POST_CLOSEOUT_SCRIPT: mode === "automatic" ? "@auto" : script,
+      GENERATED_PATHS: mode === "generated" ? "selfhost.bundle" : "",
+      PROTECTION_DENIED: "true",
+      REQUIRED_CHECKS: "CI\n" + secret,
+      HEAD_NAMES: JSON.stringify(["CI", secret]),
+    });
+
+    const result = await f.run([...setup, ...finish]);
+    assert.ok(f.git("diff", "--cached").includes(secret), "the required check name is in the staged tracker");
+    assert.equal(result.out.includes(secret), false, "the required check name reached the workflow log");
+    assert.equal(existsSync(join(f.base, "caller-hook-ran")), false);
+    assert.equal(result.code, 1, result.out);
+    assert.match(result.out, /github-token-classic/);
+    unpublished(f.git);
+    assert.equal(existsSync(f.env.PR_STATE!), false);
+  }));
+}
+
+test("closeout scans newly generated content before the caller policy can log it", async () => fixture(async f => {
+  const secret = "ghp_" + "A".repeat(36);
+  installChangelogCheck(f, {
+    "closeout:generate": 'printf "%s\\n" "$FIXTURE_PRIVATE_CHECK" > ../../selfhost.bundle',
+    "changelog:check": 'cd ../.. && touch "$RUNNER_TEMP/caller-policy-ran" && git diff --cached',
+  });
+  Object.assign(f.env, {
+    FIXTURE_PRIVATE_CHECK: secret, POST_CLOSEOUT_SCRIPT: "closeout:generate", GENERATED_PATHS: "selfhost.bundle",
+  });
+
+  const result = await f.run([...setup, ...finish]);
+  assert.ok(f.git("diff", "--cached", "--", "selfhost.bundle").includes(secret), "the staged bundle contains the fixture value");
+  assert.equal(result.out.includes(secret), false, "the generated value reached the workflow log");
+  assert.equal(existsSync(join(f.base, "caller-policy-ran")), false);
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.out, /github-token-classic/);
+  unpublished(f.git);
+  assert.equal(existsSync(f.env.PR_STATE!), false);
+}));
+
 publicationTest("a no-op closeout skips a failing caller check, discards changelog drift and closes a stale review", async () => fixture(async f => {
   installChangelogCheck(f, { "changelog:check": "node -e 'process.exit(23)'" });
   const changelog = join(f.root, "CHANGELOG.md");
   const original = readFileSync(changelog);
   f.env.NO_DELIVERY = "true";
+  const staleHead = f.git("rev-parse", "HEAD");
+  f.git("push", "origin", `HEAD:refs/heads/${branch}`);
   writeFileSync(f.env.PR_STATE!, "");
   const result = await f.run([...setup, ...finish]);
   assert.equal(result.code, 0, result.out);
   assert.doesNotMatch(result.out, /^> (?:\S+ )?changelog:check$/m);
   assert.match(result.out, /no branch or PR/);
   assert.match(result.out, /changelog differs from a fresh regeneration/);
-  unpublished(f.git);
+  const lease = readFileSync(f.env.GITHUB_ENV!, "utf8").split("\n").find(line => line.startsWith("SYNC_LEASE="));
+  assert.equal(lease, `SYNC_LEASE=${staleHead}`, "the workflow tracked the real stale PR revision");
+  assert.equal(f.git("ls-remote", "--exit-code", "origin", `refs/heads/${branch}`), `${staleHead}\trefs/heads/${branch}`);
   assert.equal(existsSync(f.env.PR_STATE!), false);
   const calls = readFileSync(f.env.RECEIPTS!, "utf8");
   assert.match(calls, /^pr close 7 /m);
@@ -227,7 +441,7 @@ publicationTest("permission-limited read token fails closed with a clear diagnos
   assert.equal((await get(f.id, {}, { pmRoot: f.pmRoot, noExtensions: true })).item.status, "in_progress");
 }));
 
-publicationTest("SDK close validation keeps its full JSON receipt and reports the exact item and field", async () => fixture(async f => {
+publicationTest("SDK close validation reports the exact item and field in the published refusal", async () => fixture(async f => {
   const prepared = await f.run(setup);
   assert.equal(prepared.code, 0, prepared.out);
   await update(f.id, { tags: "requires-review" }, { pmRoot: f.pmRoot, noExtensions: true });
@@ -236,12 +450,21 @@ publicationTest("SDK close validation keeps its full JSON receipt and reports th
   command(f.root, cli, ["--path", f.pmRoot, "schema", "policy-put", policy.id, "--definition", JSON.stringify(policy)], f.env);
   command(f.root, cli, ["--path", f.pmRoot, "schema", "policy-mode", "refuse"], f.env);
   const result = await f.run(finish);
-  assert.equal(result.code, 1, result.out);
-  assert.match(result.out, /::error::Closeout refused item .*PR #42:.*Supply required fields: reviewer/);
-  assert.equal(result.out.match(/::error::/g)?.length, 1);
-  assert.ok(!result.out.includes("Private policy prose"));
-  assert.equal((JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as { failed: number }).failed, 1);
-  unpublished(f.git);
+  assert.equal(result.code, 0, result.out);
+  const report = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as { failed: number; plan: { item: string; action: string; code: string; reason: string }[] };
+  assert.equal(report.failed, 0);
+  assert.equal(report.plan[0]!.item, f.id);
+  assert.equal(report.plan[0]!.action, "refuse");
+  assert.equal(report.plan[0]!.code, "close_refused");
+  assert.match(report.plan[0]!.reason, /workflow_policy_refused/);
+  assert.match(report.plan[0]!.reason, /reviewer/);
+  assert.ok(!JSON.stringify(report).includes("Private policy prose"));
+  const review = JSON.parse(f.git("show", `refs/remotes/origin/${branch}:.agents/pm/closeout-review.json`)) as { refused: { item: string; action: string; reason: string; missing_evidence: { code: string }[] }[] };
+  assert.equal(review.refused[0]!.item, f.id);
+  assert.equal(review.refused[0]!.action, "refuse");
+  assert.match(review.refused[0]!.reason, /reviewer/);
+  assert.equal(review.refused[0]!.missing_evidence[0]!.code, "close_refused");
+  assert.equal((await get(f.id, {}, { pmRoot: f.pmRoot, noExtensions: true })).item.status, "in_progress");
 }));
 
 publicationTest("workflow refusal reporter emits one precise annotation and withholds private receipt values", async () => fixture(async f => {
@@ -262,6 +485,7 @@ publicationTest("workflow refusal reporter emits one precise annotation and with
       { ...f.env, FAILURE_REPORT: report, FAILURE_ERROR: error, FAILURE_DIFF: diff });
     assert.equal(result.code, 0, result.out);
     assert.equal(result.out.match(/::error::/g)?.length, 1, result.out);
+    assert.doesNotMatch(result.out, /unbound variable/);
     assert.match(result.out, expected);
     assert.ok(!result.out.includes(secret));
     unpublished(f.git);
@@ -324,18 +548,24 @@ publicationTest("behavioural revert: removing only the staged privacy scan publi
   assert.equal(existsSync(f.env.PR_STATE!), true);
 }));
 
-publicationTest("behavioural revert: removing only the no-op guard opens a PR with zero closes", async () => fixture(async f => {
+publicationTest("behavioural revert: removing the publication no-op guards opens a PR with zero closes", async () => fixture(async f => {
   f.env.NO_DELIVERY = "true";
   const prepared = await f.run(setup);
   assert.equal(prepared.code, 0, prepared.out);
   await update(f.id, { title: "Caller observation without delivery" }, { pmRoot: f.pmRoot, noExtensions: true });
-  const publication = workflow.indexOf("      - name: Commit gated closeout changes and open review PR");
-  assert.ok(publication >= 0);
-  const mutant = workflow.slice(0, publication) + workflow.slice(publication).replace(
-    'if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${sync_scope[0]}" "${sync_scope[@]:2}"; then',
-    "if false; then",
-  );
-  assert.notEqual(mutant, workflow);
+  const guard = '\n          if [[ "${CLOSEOUT_CLOSED}" == 0 && "${CLOSEOUT_REVIEW:-0}" == 0 ]] || git diff --cached --quiet -- "${tracker_scope[@]}"; then';
+  const prepare = workflow.indexOf("      - name: " + preparePublication);
+  const policy = workflow.indexOf("      - name: Check caller changelog policy");
+  const publish = workflow.indexOf("      - name: Commit gated closeout changes and open review PR");
+  assert.ok(prepare >= 0 && prepare < policy && policy < publish);
+  // Removing the publication guard also needs to let the prepare step render.
+  const preparation = workflow.slice(prepare, policy);
+  const publication = workflow.slice(publish);
+  // The equivalent helper-failure predicate is nested and must stay intact.
+  assert.equal(preparation.split(guard).length, 2, "one top-level preparation guard");
+  assert.equal(publication.split(guard).length, 2, "one top-level publication guard");
+  const mutant = workflow.slice(0, prepare) + preparation.replace(guard, "\n          if false; then") +
+    workflow.slice(policy, publish) + publication.replace(guard, "\n          if false; then");
   const result = await f.run(finish, mutant);
   assert.equal(result.code, 0, result.out);
   assert.equal(existsSync(f.env.PR_STATE!), true);
@@ -466,10 +696,67 @@ publicationTest("ambiguous deliveries open a review-only PR listing every candid
   assert.match(body, /closeout-review\.json/);
   assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge .*--auto/);
   assert.match(result.out, /automatic landing is disabled/);
+  const receipt = JSON.parse(readFileSync(join(f.base, "pm-github-closeout.json"), "utf8")) as {
+    plan: { item: string; action: string; reason: string }[];
+  };
+  const held = receipt.plan.find(row => row.item === f.id && row.action === "needs_review");
+  assert.ok(held?.reason);
   const published = f.git("show", `refs/remotes/origin/${branch}:.agents/pm/closeout-review.json`);
-  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43] }] });
+  assert.deepEqual(JSON.parse(published), { needs_review: [{ item: f.id, action: "needs_review", candidates: [42, 43], reason: held.reason }] });
 }));
 
+
+/** Publish a policy refusal and verify the attribution saved for the attempted close. */
+async function verifyPublishedPolicyRefusal(f: WorkflowFixture, selectedPr: number, candidates: readonly number[]): Promise<void> {
+  if (candidates.length > 1) {
+    f.env.AMBIGUOUS = "true";
+    await update(f.id, { tags: `delivery-pr:https://github.com/acme/widgets/pull/${selectedPr}` }, { pmRoot: f.pmRoot, noExtensions: true });
+    f.git("add", "--", `.agents/pm/tasks/${f.id}.toon`, `.agents/pm/history/${f.id}.jsonl`);
+  }
+  const policy = { id: "completeness-task", description: "Closing without recorded steps leaves no evidence", effect: "refuse",
+    subject: { types: ["Task"], operations: ["close"] }, rule: { kind: "require_fields", fields: ["repro_steps"] } };
+  for (const args of [["policy-put", policy.id, "--definition", JSON.stringify(policy)], ["policy-mode", "refuse"]] as const) {
+    command(f.root, cli, ["--pm-path", f.pmRoot, "schema", ...args], f.env);
+  }
+  f.git("add", "--", ".agents/pm/schema/policies.json", ".agents/pm/settings.json");
+  f.git("commit", "-qm", "Add close completeness policy");
+  f.git("push", "-q", "origin", "trunk");
+  const before = readFileSync(join(f.pmRoot, "tasks", `${f.id}.toon`), "utf8");
+  const result = await f.run([...setup, ...finish]);
+  assert.equal(result.code, 0, result.out);
+  assert.equal((await get(f.id, {}, { pmRoot: f.pmRoot, noExtensions: true })).item.status, "in_progress");
+  assert.equal(readFileSync(join(f.pmRoot, "tasks", `${f.id}.toon`), "utf8"), before);
+  assert.equal(existsSync(f.env.PR_STATE!), true);
+  const body = readFileSync(f.env.PR_BODY!, "utf8");
+  assert.match(body, /"action": "refuse"/);
+  assert.match(body, /"code": "close_refused"/);
+  assert.match(body, new RegExp(`refuse ${candidates.length}\\b`));
+  assert.match(body, /Automatic merge is disabled because the plan holds items for review \(delivery attribution or policy-refused closes\)/);
+  assert.match(result.out, /automatic landing is disabled/);
+  assert.doesNotMatch(readFileSync(f.env.RECEIPTS!, "utf8"), /--auto --squash/);
+  const published = f.git("show", `refs/remotes/origin/${branch}:.agents/pm/closeout-review.json`);
+  const review = JSON.parse(published) as { needs_review: unknown[]; refused: {
+    item: string; action: string; pr: number; candidates?: number[]; reason: string;
+    missing_evidence: { pr: number; code: string; reason: string }[];
+  }[] };
+  assert.deepEqual(review.needs_review, []);
+  assert.equal(review.refused.length, 1);
+  const [refusal] = review.refused;
+  assert.ok(refusal);
+  assert.equal(refusal.item, f.id);
+  assert.equal(refusal.action, "refuse");
+  assert.equal(refusal.pr, selectedPr);
+  assert.deepEqual(refusal.candidates ?? [refusal.pr], candidates);
+  assert.match(refusal.reason, /workflow_policy_refused/);
+  assert.match(refusal.reason, /repro_steps/);
+  assert.deepEqual(refusal.missing_evidence, [{ pr: selectedPr, code: "close_refused", reason: refusal.reason }]);
+}
+
+publicationTest("a policy-refused close publishes PR #42 with its candidate evidence", async () =>
+  fixture(f => verifyPublishedPolicyRefusal(f, 42, [42])));
+// Always exercise the attempted-PR regression, including in the quick workflow corpus.
+test("a policy-refused close publishes PR #43 with its candidate evidence", async () =>
+  fixture(f => verifyPublishedPolicyRefusal(f, 43, [42, 43])));
 
 publicationTest("earlier armed auto-merge is disabled before a later hold updates the reused PR", async () => fixture(async f => {
   f.env.APP_DEADLINE = String(Math.floor(Date.now() / 1000) + 600);
@@ -481,8 +768,22 @@ publicationTest("earlier armed auto-merge is disabled before a later hold update
   assert.equal(second.code, 0, second.out);
   assert.equal(existsSync(f.env.AUTO_STATE!), false);
   assert.equal(existsSync(f.env.ARMED_EDIT!), false, "held branch must be disarmed before updating its PR");
-  assert.match(readFileSync(f.env.PR_BODY!, "utf8"), /Automatic merge is disabled because delivery attribution needs_review/);
+  assert.match(readFileSync(f.env.PR_BODY!, "utf8"), /Automatic merge is disabled because the plan holds items for review \(delivery attribution or policy-refused closes\)/);
   assert.match(readFileSync(f.env.RECEIPTS!, "utf8"), /pr merge 7 -R acme\/widgets --disable-auto/);
+}));
+
+publicationTest("closeout cleanup runs as a separate errexit shell", async () => fixture(async f => {
+  const marker = '        run: &closeout_disarm |\n';
+  assert.ok(workflow.includes(marker));
+  const source = workflow.replace(marker, marker + `          if [[ "$PR_DISARM_PHASE" == final ]]; then
+            bash -c 'exit 37'
+            echo "unsafe continuation after cleanup failure"
+            exit 0
+          fi
+`);
+  const result = await f.run([], source);
+  assert.equal(result.code, 37, result.out);
+  assert.doesNotMatch(result.out, /unsafe continuation/);
 }));
 
 publicationTest("informational parked-run failure preserves armed auto-merge through always cleanup", async () => fixture(async f => {

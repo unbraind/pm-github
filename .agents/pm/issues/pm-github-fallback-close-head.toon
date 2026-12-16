@@ -1,0 +1,25 @@
+id: pm-github-fallback-close-head
+title: Recheck the tracked PR revision before fallback closure
+description: Refuse fallback cleanup closure when the owned open PR no longer has the inventoried head.
+type: Issue
+status: open
+priority: 1
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#355"
+created_at: "2026-12-06T10:41:04.755Z"
+updated_at: "2026-12-06T10:55:09.155Z"
+author: codex-sol
+comments[2]{created_at,author,text}:
+  "2026-12-06T10:41:29.108Z",codex-sol,"Re-read the tracked PR by number immediately before close. Match the open identity, repositories, branch refs and inventoried head. On refusal emit a typed summary without raw provider data."
+  "2026-12-06T10:53:52.717Z",codex-sol,"The linked command passed six replays, including normal closure controls and advanced-head refusals for both workflows. The original workflows closed the newer PR in both advanced-head scenarios. The new fallback verifies the latest open identity and exact head immediately before close. The provider does not expose an atomic close-with-head precondition here."
+files[4]{path,scope}:
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/helpers/scripted-publication-gh.ts,project
+  test/pr-publication-retry.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='advanced head immediately|fallback-noop-(download|tampered)' test/pr-publication-retry.test.ts,project,240,codex-sol,"2026-12-06T10:48:22.271Z",local_mutation,fix/workflow-scope-and-cleanup
+docs[1]{path,scope}:
+  README.md,project
+github_number: 355
+github_url: "https://github.com/unbraind/pm-github/issues/355"
+body: ""

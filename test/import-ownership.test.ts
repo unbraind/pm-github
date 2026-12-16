@@ -16,7 +16,7 @@ import {
   linkImportedDependencies, type GhIssue, type PmItem,
 } from "../index.ts";
 import { persistImportFidelity, buildImportFidelity } from "../import-fidelity.ts";
-import { mutateGithubOwnedItem, withGithubOwnershipLock, withGithubImportOwners, withGithubOwnershipWork } from "../import-ownership.ts";
+import { githubOwnershipClaims, mutateGithubOwnedItem, withGithubOwnershipLock, withGithubImportOwners, withGithubOwnershipWork } from "../import-ownership.ts";
 import { runRefresh } from "../refresh.ts";
 import { runCloseout, type CloseoutApi } from "../closeout.ts";
 import { withEnv, captureStderr, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
@@ -52,14 +52,18 @@ async function bytes(root: string, id: string) {
 }
 
 /** An independent SDK request relinks the live item under its normal item/history lock. */
-async function relink(root: string, id: string, owner = "other/project", number = 8, alias = "github_url", urlOnly = false) {
+async function relink(root: string, id: string, owner = "other/project", number = 8, alias = "github_url", urlOnly = false, consistent = false) {
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => mutateItem({ pmRoot: root, id, settings: await readSettings(root),
     author: "fixture", op: "update", message: "Explicit relink", mutate: document => {
       for (const field of Object.keys(document.metadata)) if (/^github_?url$/i.test(field)) delete document.metadata[field];
       document.metadata.github_repo = owner; document.metadata.github_number = number;
       if (alias !== "number_only") document.metadata[alias] = `https://github.com/${owner}/issues/${number}`;
       if (urlOnly) { delete document.metadata.github_repo; delete document.metadata.github_number; }
-      return { changedFields: ["github_url", "github_repo", "github_number", ...(alias !== "number_only" ? [alias] : [])] };
+      if (consistent) {
+        document.metadata.description = `GH issue #${number}: https://github.com/${owner}/issues/${number}`;
+        document.metadata.tags = [`gh:${owner}#${number}`];
+      }
+      return { changedFields: ["github_url", "github_repo", "github_number", ...(alias !== "number_only" ? [alias] : []), ...(consistent ? ["description", "tags"] : [])] };
     } }));
   const current = await get(id, {}, { pmRoot: root });
   const history = verifyHistoryEntries(await readHistoryEntries(getHistoryPath(root, id), id));
@@ -290,6 +294,27 @@ test("Ownership guard preserves ambient mutation guards", async () => tracker(as
   assert.deepEqual(await bytes(root, item.id), before);
 }));
 
+test("import apply preserves the ownership guard failure raised inside the item lock", async () => tracker(async root => {
+  const { item } = await create({ title: "Curated source", type: "Issue" }, { pmRoot: root });
+  const settings = await readSettings(root);
+  const before = await bytes(root, item.id);
+  let reads = 0;
+  const target = { id: item.id, repo, number: 7, initialLink: () => {
+    if (++reads > 1) throw new Error("Review the current source ownership before importing.");
+    return true;
+  } };
+  await assert.rejects(() => withGithubImportOwners(root, [target], () => mutateItem({
+    pmRoot: root, settings, id: item.id, author: "fixture", op: "import",
+    mutate: document => {
+      document.metadata.title = "Imported source";
+      return { changedFields: ["title"] };
+    },
+  })), (error: unknown) => error instanceof PmCliError && error.code === "extension_mutation_guard_failed"
+    && error.message === "Extension mutation guard github-import-owner failed before import: Review the current source ownership before importing.");
+  assert.equal(reads, 2);
+  assert.deepEqual(await bytes(root, item.id), before);
+}));
+
 /** Detached work keeps the AsyncLocalStorage stores of a finished scope; it must take a fresh lease and a fresh owner check. */
 async function leaseHeld(root: string): Promise<boolean> {
   try {
@@ -333,4 +358,18 @@ test("Ownership owners: detached work after the scope ends reads current ownersh
   resume();
   await detached;
   assert.equal(work.corpusReads, 2, "detached work re-reads ownership instead of reusing the closed scope");
+}));
+
+test("A consistent native relink still cannot authorize a stale mirror update", async () => tracker(async root => {
+  const original = (await create({ title: "Original mirror", type: "Issue", author: "pm-github",
+    description: `GH issue #7: ${issue.html_url}`, tags: "gh:o/r#7" }, { pmRoot: root })).item;
+  const entry = await prepared(root, original);
+  assert.equal(entry.match?.id, original.id);
+  const current = await relink(root, original.id, "other/project", 8, "github_url", false, true);
+  assert.deepEqual(githubOwnershipClaims(current).claims, ["other/project#8"]);
+  assert.equal(current.description, "GH issue #8: https://github.com/other/project/issues/8");
+  assert.deepEqual(current.tags, ["gh:other/project#8"]);
+  const before = await bytes(root, original.id);
+  await assert.rejects(importGithubAtomic(root, repo, [entry]), conflict);
+  assert.deepEqual(await bytes(root, original.id), before);
 }));

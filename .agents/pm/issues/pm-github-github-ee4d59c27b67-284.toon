@@ -1,0 +1,29 @@
+id: pm-github-github-ee4d59c27b67-284
+title: Gated sync refuses an otherwise valid GitHub issue when closed_at is two seconds newer than updated_at
+description: "GH issue #284: https://github.com/unbraind/pm-github/issues/284 · author @unbraind · created 2026-11-26T09:51:04Z · updated 2026-11-26T10:27:39Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#284","github_author:unbraind"
+created_at: "2026-11-26T09:51:04Z"
+updated_at: "2026-11-30T04:22:36.550Z"
+author: pm-github
+comments[3]{created_at,author,text}:
+  "2026-11-29T19:54:19.772Z",codex-agent,"Confirmed the same two-second source lifetime defect as issue 285. The fix, test commands and revert evidence are tracked together in pm-github-github-ee4d59c27b67-285."
+  "2026-11-29T19:59:17.973Z",codex-agent,"Both recorded two-second intervals now pass gated preview/apply/repeat. The original source timestamps remain separate, both issues import, and item projections and history are unchanged on repeat. The original validator fails this test on issue 140."
+  "2026-11-30T03:43:51.230Z",pi-glm,"pi-glm continuation: the shared fix in the tracked 285 item covers both recorded two-second pairs; full refresh and packed-consumer suites pass locally."
+files[1]{path,scope}:
+  import-fidelity.ts,project
+docs[1]{path,scope,note}:
+  README.md,project,Bounded source lifetime policy for import and refresh
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-11-26T09:51:04Z"
+github_link_only: false
+github_number: 284
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-11-26T10:27:39Z"
+github_url: "https://github.com/unbraind/pm-github/issues/284"
+body: "## Hosted evidence\n\n[PM RL scheduled sync 45792732383, preview job 139815563224](https://github.com/unbraind/pm-rl/actions/runs/45792732383/job/139815563224) selects pm-github 2026.11.25 and stops at `GitHub issue #140 has an invalid source lifetime; nothing may be imported.` No branch was published. The separate failure alert is [pm-rl#210](https://github.com/unbraind/pm-rl/issues/210).\n\nThe [GitHub REST record](https://api.github.com/repos/unbraind/pm-rl/issues/140) independently returns a closed/completed issue with `created_at=2026-11-04T00:56:49Z`, `updated_at=2026-11-24T20:10:57Z` and `closed_at=2026-11-24T20:10:59Z`. In the exact published [validator](https://github.com/unbraind/pm-github/blob/3e453a856a0327acf6cc241ad6a15179b5ee9c54/import-fidelity.ts#L511-L520), `closed > updated` rejects this tuple. This is source date ordering, not #279's host/release compatibility refusal or #280's alert ownership issue.\n\n## Expected and acceptance\n\nPreserve all three original GitHub timestamps and recognize this provider timestamp ordering explicitly, or surface a safe and actionable per-record exception that preserves the batch's atomicity and makes clear what was not synchronized. Do not normalize away the source evidence or admit malformed dates or dates before creation. Cover the real two-second ordering with a sanitized fixture, alongside malformed dates, a closure before creation and a deterministic repeat import. Verify preview, apply and repeat against the same modeled provider data and report any configured policy or ownership refusal separately."

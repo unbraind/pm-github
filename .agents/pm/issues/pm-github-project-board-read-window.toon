@@ -1,0 +1,11 @@
+id: pm-github-project-board-read-window
+title: Bound the GitHub Projects board re-read window
+description: "A Projects apply verifies board cards in bounded GraphQL batches and refreshes the board before an import close after a separate content write. GitHub does not expose a conditional Status mutation. Review how to minimize the remaining interval between a batched board observation and later operations in that batch, while keeping batched GraphQL reads and the current native item-lock checks. The direct lost native Status edits and separate import close are handled in pm-github-github-ee4d59c27b67-320."
+type: Issue
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-05T02:07:46.611Z"
+updated_at: "2026-12-05T02:07:46.611Z"
+author: codex-sol
+body: ""

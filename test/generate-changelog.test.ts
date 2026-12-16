@@ -40,7 +40,8 @@ test("canonical changelog includes tagged pending work without closing it or adm
     assert.ok(text.includes("Shipped behavior"));
     assert.ok(!text.includes("Unrelated open claim"));
     assert.equal(await generateChangelog(root, ["--check"]), 0);
-    fs.appendFileSync(path.join(root, "CHANGELOG.md"), "\nDrift\n");
+    // The writer preserves published Markdown. Corrupt the pending entry it owns.
+    fs.writeFileSync(path.join(root, "CHANGELOG.md"), text.replace("Pending privacy gate", "Drifted pending item"));
     assert.equal(await generateChangelog(root, ["--check", "--no-check-diff"]), 1);
     const previousPath = process.env.PATH;
     const emptyBin = path.join(root, "empty-bin");

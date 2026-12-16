@@ -350,6 +350,13 @@ test("mapState preserves GitHub not-planned closures as canceled pm items", () =
   assert.strictEqual(mapState("closed", "not_planned"), "canceled");
 });
 
+test("parseProvenanceTag only accepts positive safe issue numbers", () => {
+  assert.deepEqual(parseProvenanceTag("gh:owner/repo#9007199254740991"), { repo: "owner/repo", number: Number.MAX_SAFE_INTEGER });
+  for (const number of ["0", "9007199254740992", "9".repeat(310)]) {
+    assert.equal(parseProvenanceTag(`gh:owner/repo#${number}`), undefined, number);
+  }
+});
+
 test("parseProvenanceTag normalizes repository casing", () => {
   assert.deepEqual(parseProvenanceTag("gh:Owner/Repo#123"), {
     repo: "owner/repo",
@@ -722,6 +729,7 @@ test("applyOutcomeError: a non-empty plan where every item fails throws CommandE
   assert.ok(err instanceof CommandError, "all-fail batch must surface a CommandError");
   assert.strictEqual(err!.exitCode, EXIT_CODE.GENERIC_FAILURE, "all-fail batch must exit 1");
   assert.match(err!.message, /failed to apply/i);
+  assert.match(err!.message, /no issue writes were confirmed/i);
   assert.match(err!.message, /o\/r/, "message names the target repo");
 });
 
@@ -907,7 +915,7 @@ test("buildExportPlan applies --label-map to exported labels, dropping provenanc
       {
         id: "pm-1",
         title: "Linked",
-        tags: ["bug", "gh:owner/repo#42"],
+        tags: ["bug", "gh:owner/repo#42", "gh:owner/repo#0", " gh:owner/repo#9007199254740992 ", "gh:general"],
         status: "open",
       },
       {
@@ -921,7 +929,7 @@ test("buildExportPlan applies --label-map to exported labels, dropping provenanc
     labelMap,
   );
   // Provenance tag dropped, "bug" translated.
-  assert.deepEqual(plan[0].payload.labels, ["kind/bug"]);
+  assert.deepEqual(plan[0].payload.labels, ["kind/bug", "gh:general"]);
   // "enhancement" translated, "question" passed through.
   assert.deepEqual(plan[1].payload.labels, ["kind/enhancement", "question"]);
 });
@@ -1396,7 +1404,7 @@ test("searchDocumentToItem skips values matching neither shape", () => {
   }
 });
 
-test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and junk documents", () => {
+test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and junk documents", async () => {
   const wrapped = { id: "pm-1", title: "Wrapped", github_url: "https://github.com/acme/repo/issues/7", tags: ["gh:acme/repo#7"] };
   const raw = { id: "pm-2", title: "Raw", github_url: "https://github.com/acme/repo/issues/8", tags: ["gh:acme/repo#8"] };
   const documents = [{ metadata: wrapped, body: "" }, raw, undefined, null, {}];
@@ -1404,7 +1412,7 @@ test("resolveSearchCorpus (the provider's REAL mapping) handles wrapped, raw and
   // This is the exact function the search provider calls, so reverting the guard
   // inside it fails this test — an inline expression at the call site could not be
   // reached without stubbing the provider's network I/O.
-  const docs = resolveSearchCorpus(documents, ".agents/pm");
+  const docs = await resolveSearchCorpus(documents, ".agents/pm");
   assert.equal(docs.length, 2, "junk entries must be skipped, not indexed as undefined");
 
   const index = indexByProvenance(docs);

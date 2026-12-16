@@ -10,7 +10,7 @@ import { init, create, update, get, normalizeItemId, readSettings, mutateItem } 
 import { deriveAtomicItemId, buildAtomicImportMutations, githubLabelsToTags, parseImportOptions, planGithubLabelMigration,
   prepareGithubImport, validateGithubLabelMigrationReport, verifyImportIdempotency, type GhIssue, type PmItem } from "../index.ts";
 import { refreshChanges } from "../refresh.ts";
-import { normalizeImportValue } from "../import-fidelity.ts";
+import { matchImportedIssue, normalizeImportValue } from "../import-fidelity.ts";
 import { withEnv } from "./helpers/mock-github-server.ts";
 
 test("shared importer conversion covers legacy refresh deltas and every native mutation path", async () => {
@@ -100,12 +100,23 @@ test("random label sets predict the importer's actual SDK tag changes and approv
       const issue: GhIssue = { number: 1, title: "Import witness", body: "Native field witness\r\n whitespace  ", state: "open",
         labels: [], assignee: null, milestone: null, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-02-01T00:00:00Z",
         html_url: `https://github.com/${repo}/issues/1` };
-      const current = new Map<string, PmItem>([[native.id, native]]);
+      await mutateItem({ pmRoot: root, id: native.id, settings, author: "pm-github", op: "update", mutate: document => {
+        document.metadata.github_url = issue.html_url;
+        document.metadata.github_number = issue.number;
+        document.metadata.github_repo = repo;
+        return { changedFields: ["github_url", "github_number", "github_repo"] };
+      } });
+      const owner = (await get(native.id, {}, { pmRoot: root })).item;
+      assert.equal(owner.github_url, issue.html_url, "the baseline witness stores explicit import provenance");
+      const current = new Map<string, PmItem>([[native.id, owner]]);
       /** Execute the dry-run import's real mutation on its disposable witness; read the result through the SDK. */
       async function imported(names: string[]) {
-        const match = current.get(native.id)!;
+        const witness = current.get(native.id)!;
+        const match = matchImportedIssue([witness], issue).item;
+        assert.equal(match?.id, native.id, "the native witness must be selectable by real importer identity");
         const entry = (await prepareGithubImport({ ...issue, labels: names.map(name => ({ name })) }, repo, options, undefined, match,
           undefined, { items: [match], releases: [], timeline: async () => [] }))!;
+        assert.equal(entry.match?.id, native.id);
         const plan = buildAtomicImportMutations(repo, entry, settings.id_prefix, normalizeItemId);
         assert.equal(plan.mutations.length, 2, "an existing deterministic mirror reuses the create/update upsert plan");
         const mutation = plan.mutations.at(-1)!;

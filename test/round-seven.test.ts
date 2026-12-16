@@ -1,13 +1,13 @@
 /** Final review classes use real trackers, SDK policies and peer-native state. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
 import { init, create, get, mutateItem, readSettings, getItemPath, getHistoryPath, comments,
   runWithActiveExtensions, setActiveExtensionHooks, listAllComplete, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
-import { runImport, parseImportOptions, importGithubAtomic, prepareGithubImport, listUnfinishedGithubImports,
+import { acquireImportLock, runImport, parseImportOptions, importGithubAtomic, prepareGithubImport, listUnfinishedGithubImports,
   readGithubImportPlan, resumeGithubImport, linkImportedDependencies, type GhIssue } from "../index.ts";
 import { runCloseout, type CloseoutApi } from "../closeout.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
@@ -51,15 +51,13 @@ async function bytes(root: string, id: string) {
   return [readFileSync(getItemPath(root, item.type!, id), "utf8"), readFileSync(getHistoryPath(root, id), "utf8")];
 }
 
-for (const atomic of [false, true]) for (const gate of [false, true]) test(`Round7 annotation refusal is best-effort after commit (atomic=${atomic}, gate=${gate})`, async () => tracker(async root => {
+for (const atomic of [false, true]) for (const gate of [false, true]) test(`Round7 annotation guard refuses the command after commit (atomic=${atomic}, gate=${gate})`, async () => tracker(async root => {
   let attempts = 0;
-  let error: unknown;
-  let result: Awaited<ReturnType<typeof sync>> | undefined;
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [{ layer: "project", name: "fixture-comments", run: context => {
       if (context.operation === "comment_add") { attempts++; return { allow: false, code: "fixture_comment_refused", remediation: "Retry source comments on the next normal sync" }; }
     } }] });
-    try { result = await sync(root, atomic, gate); } catch (caught) { error = caught; }
+    await assert.rejects(sync(root, atomic, gate), { code: "fixture_comment_refused" });
   });
   assert.equal(attempts, 1, "Each entry must attempt annotation synchronization exactly once");
   const items = (await listAllComplete({}, { pmRoot: root })).items;
@@ -67,8 +65,6 @@ for (const atomic of [false, true]) for (const gate of [false, true]) test(`Roun
   assert.deepEqual(await listUnfinishedGithubImports(root), []);
   const plans = join(root, "transactions/pm-github");
   assert.deepEqual(existsSync(plans) ? readdirSync(plans).filter(name => name.endsWith(".json")) : [], [], "A comment refusal must not retain a committed item plan");
-  if (gate) assert.match(String(error), /1 planned write\(s\) failed/);
-  else { assert.equal(error, undefined); assert.ok(result && "commentWriteFailures" in result.result); assert.equal(result.result.commentWriteFailures, 1); }
   await sync(root, atomic, gate);
   assert.equal((await comments(items[0]!.id, {}, { pmRoot: root })).comments.length, 1, "A later normal sync repairs side data without duplicating items");
 }, true));
@@ -82,24 +78,46 @@ for (const gate of [false, true]) test(`Round7 annotation refusal during replay 
   const item = (await listAllComplete({}, { pmRoot: root })).items[0]!;
   const before = await bytes(root, item.id);
   let attempts = 0;
-  let error: unknown;
-  let result: Awaited<ReturnType<typeof runImport>> | undefined;
   await runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
     setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [], beforeMutation: [{ layer: "project", name: "fixture-replay-comments", run: context => {
       if (context.operation === "comment_add") { attempts++; return { allow: false, code: "fixture_comment_refused", remediation: "Retry comments on normal sync" }; }
     } }] });
-    try { result = (await captureStderr(() => runImport(repo, root, parseImportOptions({ atomic: true, gate }), {
+    await assert.rejects(captureStderr(() => runImport(repo, root, parseImportOptions({ atomic: true, gate }), {
       fetchIssues: async () => { throw new Error("Replay cannot fetch changed source input"); },
-    }))).result; } catch (caught) { error = caught; }
+    })), { code: "fixture_comment_refused" });
   });
   assert.equal(attempts, 1);
   assert.deepEqual(await bytes(root, item.id), before);
   assert.deepEqual(readdirSync(join(root, "transactions/pm-github")).filter(name => name.endsWith(".json")), []);
-  if (gate) assert.match(String(error), /1 planned write\(s\) failed/);
-  else { assert.equal(error, undefined); assert.ok(result && "commentWriteFailures" in result); assert.equal(result.commentWriteFailures, 1); }
   await sync(root, true, gate);
   assert.equal((await comments(item.id, {}, { pmRoot: root })).comments.length, 1);
 }, true));
+
+test("ungated replay reports annotation contention after committing the original item plan", async () => tracker(async root => {
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "comments-mode": "annotations" }), undefined, undefined,
+    async () => [comment], { items: [], releases: [], timeline: async () => [] }))!;
+  await assert.rejects(() => importGithubAtomic(root, repo, [entry], { onTransition: context => {
+    if (context.transition === "committed") throw new WorkspaceTransactionInterruptedError("Committed before annotations");
+  } }), /committed journal/);
+  const { items: [item] } = await listAllComplete({}, { pmRoot: root });
+  const before = await bytes(root, item!.id);
+  const lock = await acquireImportLock(root, item!.id);
+  assert.equal(lock.status, "acquired");
+  try {
+    const { result, stderr } = await captureStderr(() => runImport(repo, root, parseImportOptions({ atomic: true }), {
+      fetchIssues: async () => { throw new Error("Replay must use the recorded input"); },
+    }));
+    assert.ok("replayedOriginalPlan" in result && result.replayedOriginalPlan);
+    assert.ok("commentWriteFailures" in result && result.commentWriteFailures === 1);
+    assert.match(stderr.join("\n"), /another import holds the comment-sync lock/);
+    assert.deepEqual(await bytes(root, item!.id), before);
+  } finally {
+    lock.lock.release();
+  }
+  assert.deepEqual(readdirSync(join(root, "transactions/pm-github")), []);
+  await sync(root, true);
+  assert.equal((await comments(item!.id, {}, { pmRoot: root })).comments.length, 1);
+}));
 
 for (const replay of [false, true]) test(`Round7 annotation refusal through direct atomic API cleans its gated plan (replay=${replay})`, async () => tracker(async root => {
   const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "with-comments": true, "comments-mode": "annotations" }), undefined, undefined,
@@ -116,12 +134,33 @@ for (const replay of [false, true]) test(`Round7 annotation refusal through dire
       if (!replay) return importGithubAtomic(root, repo, [entry], { gate: true });
       const file = readdirSync(join(root, "transactions/pm-github")).find(name => name.endsWith(".json"))!;
       return resumeGithubImport(root, (await readGithubImportPlan(root, file.slice(0, -5)))!, { gate: true });
-    }, /1 planned write\(s\) failed/);
+    }, { code: "fixture_comment_refused" });
   });
   assert.equal(attempts, 1);
   assert.equal((await listAllComplete({}, { pmRoot: root })).items.length, 1);
   assert.deepEqual(readdirSync(join(root, "transactions/pm-github")).filter(name => name.endsWith(".json")), []);
 }, true));
+
+test("Round7 annotation guard code survives a committed plan cleanup failure", async () => tracker(async root => {
+  const entry = (await prepareGithubImport(source, repo, parseImportOptions({ "comments-mode": "annotations" }), undefined, undefined,
+    async () => [comment], { items: [], releases: [], timeline: async () => [] }))!;
+  const { stderr } = await captureStderr(() => runWithActiveExtensions({ path: root, noExtensions: true }, async () => {
+    setActiveExtensionHooks({ beforeCommand: [], afterCommand: [], onRead: [], onWrite: [], onIndex: [],
+      beforeMutation: [{ layer: "project", name: "fixture-cleanup-failure", run: context => {
+        if (context.operation !== "comment_add") return;
+        const plans = join(root, "transactions/pm-github");
+        const plan = join(plans, readdirSync(plans).find(name => name.endsWith(".json"))!);
+        rmSync(plan);
+        mkdirSync(plan);
+        return { allow: false, code: "fixture_comment_refused", remediation: "Retry the source annotation." };
+      } }] });
+    await assert.rejects(importGithubAtomic(root, repo, [entry]), { code: "fixture_comment_refused" });
+  }));
+  assert.match(stderr.join("\n"), /could not durably retire its committed recovery plan/);
+  const { items } = await listAllComplete({}, { pmRoot: root });
+  assert.equal(items.length, 1);
+  assert.equal((await comments(items[0]!.id, {}, { pmRoot: root })).comments.length, 0);
+}));
 
 for (const scenario of ["changed", "unchanged", "mixed"] as const) test(`Round7 atomic annotations synchronize each entry once (${scenario})`, async () => tracker(async root => {
   if (scenario !== "changed") await sync(root, true, false, [source]);

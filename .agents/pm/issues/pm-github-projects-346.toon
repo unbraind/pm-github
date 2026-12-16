@@ -1,0 +1,43 @@
+id: pm-github-projects-346
+title: Fix guarded Projects Status writes and receipts
+description: "Normalize board Status observations, guard planned tracker targets only, distinguish confirmed and unconfirmed writes, and verify Windows and Done coverage."
+type: Issue
+status: closed
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#346"
+created_at: "2026-12-05T06:56:59.730Z"
+updated_at: "2026-12-05T11:31:58.746Z"
+closed_at: "2026-12-05T11:31:58.733Z"
+completed_at: "2026-12-05T11:31:58.733Z"
+author: codex-sol
+resolution: "Fixed by unbraind/pm-github#347, merged as e9dfc56."
+expected_result: "The fix for GitHub issue #346 lands with regressions that fail on revert, and exact-head CI passes."
+actual_result: unbraind/pm-github#347 merged as e9dfc56 with exact-head CI green and the evidence recorded on this item; issue #346 is closed.
+comments[10]{created_at,author,text}:
+  "2026-12-05T06:57:03.460Z",codex-sol,"Plan: preserve fail-closed Status checks while scoping the tracker observation and making partial effects explicit. Prove each of the six changes with a targeted revert."
+  "2026-12-05T07:02:06.947Z",codex-sol,"Implementation separates confirmed effects from failure receipts. Import computes actual writes before filtering history comparisons, including leaving linked no-op rows out. No remote request is retried when draft creation is unconfirmed."
+  "2026-12-05T07:06:51.299Z",codex-sol,The shared object store privacy gate reported seven identity findings on four pre-existing commits absent from origin/main and published tags. The local-only follow-up is pm-github-local-identity-followup. No shared objects or refs were changed.
+  "2026-12-05T07:11:18.024Z",codex-sol,"Six isolated one-change reverts each exited 1 with exactly one focused assertion case failing. The fixed regressions passed 8/8, including the related history controls.\n1. Restored raw nullable verification fields. The expected writes for omitted versus null name and option id disappeared. The fixed case still refuses real name and id changes.\n2. Restored full-corpus history comparison. The unlinked append case exhausted the observation attempts. The fixed import accepts both unlinked and linked-no-op churn but still stops for repeated appends to a written item.\n3. Restored dropping confirmed effects on ordinary errors. The single-row 429 case threw instead of reporting one confirmed effect and one failure with board_item_added and the card id.\n4. Removed shell from the peer launcher. The simulated Windows pm.cmd invocation was missing shell: true. The native peer update also ran in the named suite.\n5. Removed the draft-create confirmation boundary. The 503-after-creation case reverted to Sync wrote nothing instead of saying unconfirmed and build a fresh plan. The fixed case recovers the draft on a fresh plan without duplication.\n6. Removed the Done field and option id from the tagged draft fixture. The close stopped detecting the renamed option after the content update."
+  "2026-12-05T07:11:19.424Z",codex-sol,"PM-linked Node command passed 171 tests with no failures, cancellations, skips, or todos, including the packed minimum SDK consumer. Both telemetry opt-outs were set. Typecheck, build, test build, docstrings, lint, duplication, production audit and release-publish attestation passed. All temporary reverts were restored."
+  "2026-12-05T07:12:44.338Z",codex-sol,"Focused V8 receipts cover every executable addition in the two authored modules, including 144 statements and lines, 12 functions, and 115 branches on added lines. A focused Round12 follow-up passed 3/3 including detached pull authority with unchanged tracker bytes. All-source coverage remains the exact-head CI gate."
+  "2026-12-05T07:18:56.035Z",codex-sol,"Exact-head Sourcery review identified three related receipt gaps. Preserve unconfirmed later mutations alongside confirmed effects, count a confirmed association without claiming creation, and keep every failed row in aggregate error evidence. The non-atomic board API window already has pm-github-project-board-read-window. Concurrent draft creation predates this patch and is tracked in pm-github-parallel-project-drafts."
+  "2026-12-05T07:22:47.635Z",codex-sol,First-head CI exposed a stale syntax-owned inventory after extracting the import update planner. Classified the new owner group and regenerated the inventory with current source anchors. The inventory generator write and check passed locally without running tests beyond the five authorized suites.
+  "2026-12-05T07:25:39.058Z",codex-sol,"Review regressions passed: HTTP 503 after a confirmed draft remains unconfirmed and still records the draft and tag, a returned issue association survives a refused local tag write without claiming card creation, and a zero-confirmation batch retains all three failed rows. Isolated reversions of these three corrections and the original HTTP 429 case each exited 1 with one failing case. Focused receipts for the review delta covered 42/42 statements, 3/3 functions and 23/23 branches on added lines."
+  "2026-12-05T07:27:46.601Z",codex-sol,"Final code reran the five named suites through PM and passed 172 tests with zero failures, cancellations, skips, or todos. Typecheck, build, test build, docstrings, lint, duplication and the regenerated ownership inventory check also passed. The review corrections and proofs are included in this branch."
+files[6]{path,scope}:
+  index.ts,project
+  projects.ts,project
+  scripts/identity-inventory.ts,project
+  test/project-status-guard.test.ts,project
+  test/project-sync.test.ts,project
+  test/round-twelve.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/project-sync.test.ts test/projects.test.ts test/project-status-guard.test.ts test/round-twelve.test.ts test/minimum-sdk-consumer.test.ts,project,720,codex-sol,"2026-12-05T07:02:06.016Z",local_mutation,fix/projects-guarded-write-followups
+docs[3]{path,scope}:
+  CHANGELOG.md,project
+  docs/identity-ownership-inventory.md,project
+  README.md,project
+close_reason: Merged in unbraind/pm-github#347 (e9dfc56); GitHub issue #346 closed by that PR. github_url linked so the gated importer updates this item instead of creating a duplicate mirror.
+github_number: 346
+github_url: "https://github.com/unbraind/pm-github/issues/346"
+body: ""

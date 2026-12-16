@@ -1,0 +1,51 @@
+id: pm-github-ltrt
+title: The quick CI test job runs close to its 30-minute cap on slow runners
+description: "The ci.yml test job caps at 30 minutes while the Node 26 leg runs the full quick release gate. Measured heads: 22m08s and 28m18s for near-identical suites on different runners, then 30-minute cancellations once the closeout review work grew the gate. The round seven receipt fix removes the dominant merge input, but the cap leaves little room for runner variance, and ci.yml is outside the review PR's file scope. The owner may want to raise the matrix timeout or split the release gate leg."
+type: Issue
+status: open
+priority: 2
+tags[1]: "gh:unbraind/pm-github#333"
+created_at: "2026-12-01T21:32:26.269Z"
+updated_at: "2026-12-03T13:44:17.926Z"
+author: pi-glm
+comments[7]{created_at,author,text}:
+  "2026-12-01T21:32:35.129Z",pi-glm,"Created from the pm-github closeout review round. Evidence: run 46562038625 test 26 passed in 22m08s, run 46585117068 passed in 28m18s, runs 46596260203 and 46616283478 cancelled at the 30-minute cap with all tests passing and the coverage merge unfinished. The receipts merge alone accounted for roughly nine minutes of the passing heads. The closeout replay receipt fix in the review branch removes about 22 child receipts per replayed workflow run; the remaining merge input belongs to the sync workflow family and other direct CLI tests, which the review PR does not touch. A timeout raise or a release-gate leg split would make the cap robust against slow runners. Left open for the owner."
+  "2026-12-03T13:20:42.159Z",codex-sol,"Claimed for GitHub #333. Reusing the existing CI-duration item. The first attempt of exact head d036dc0 recorded the Node 26 job at 30m16s with the Quick npm release gate cancelled after 29m54s. Node 22 passed in 14m08s. Comparing the complete release gate logs and V8 receipt timings before changing the gate. https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1"
+  "2026-12-03T13:22:40.351Z",codex-sol,"Measured exact head d036dc0 from attempt 1 logs. Release prechecks took 23s, the duplicate build took 0.8s, the single instrumented test pass took 26m00s (2,447 of 2,447), and the job cancelled after 3m28s of the remaining coverage work. Passing head 417fb63 spent 19m43s running 2,439 tests and 4m56s merging V8 receipts. Its remaining audit, packaging, changelog, attestation and Bun smoke took about 11s combined. The slowest individual test was the packed npm and Bun mixed-import fixture at 2m23s on the cancelled head. Plan: shard by file across three CI runners with the existing isolated two-worker setting; feed all raw receipts to the same c8 merge and keep the required test (26) job as the gate. Preserve every test and secondary release check. https://github.com/unbraind/pm-github/actions/runs/47075778504/job/144146520451"
+  "2026-12-03T13:26:16.797Z",codex-sol,"The passing baseline head 417fb63 has the same Git tree as the starting main commit 5ce48c8. Its exact counts are 2,439 tests and 38 authored modules. Focused PM run passed 19 tests. The fixtures exercise routing, required-check refusal when collection fails, and real c8 report-only mode: one shard misses an authored branch and fails; combined receipts pass. Test-source typechecking and lint also passed."
+  "2026-12-03T13:28:34.186Z",codex-sol,Actionlint and Bash parsing passed for the CI workflow. The Node 26 shards retain each worker and child V8 receipt and publish test counts and phase timings. The required release job rejects missing or unsuccessful collection and mismatched checkout or Node version before the same c8 merge. The single linked local Quick gate is running. The CI timing receipt will be added to this item in the worktree and to the PR body after the published head runs.
+  "2026-12-03T13:43:47.447Z",codex-sol,"Exact head ac0acf0 had passing shards 1 and 3 in 5m48s and 7m12s. Shard 2 finished in 13m21s with 841 of 842 tests passing; the publish-attestation regression refused the workflow syntax. The required test (26) job rejected the failed collection before merging. Isolated checks with the locked pm-ops auditor showed it rejects YAML aliases and an unresolved dynamic shell command. Rewriting those workflow constructs as literal steps and checking the actual attestation gate before the next push. https://github.com/unbraind/pm-github/actions/runs/47116195592"
+  "2026-12-03T13:44:15.612Z",codex-sol,"The locked publish-attestation gate accepts the literal workflow. The named attestation and routing test run passed 14 of 14. Baseline per-script timing from exact CI logs: on d036dc0 typecheck 0.8s, build 0.8s, docstrings 0.4s, lint 4.8s, duplication 0.5s, privacy 15.2s, repeated build 0.8s and test typecheck about 1.7s. On the passing same-tree baseline the post-coverage audit was 0.5s, pack with prepack 1.3s, changelog 2.2s and publish attestation 0.7s. The CI shard design and coverage scope are unchanged by this workflow compatibility fix."
+files[5]{path,scope}:
+  .github/workflows/ci.yml,project
+  package.json,project
+  scripts/coverage-gate.ts,project
+  test/ci-tiers.test.ts,project
+  test/coverage-gate.test.ts,project
+tests[3]:
+  - command: PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test test/coverage-gate.test.ts test/ci-tiers.test.ts test/ci-routing.test.ts test/ci-docs.test.ts
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T13:25:14.135Z"
+      source_kind: local_mutation
+      source_ref: fix/node26-release-gate-333
+  - command: "PM_TEST_DEPTH=quick PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 npm run release:check"
+    scope: project
+    timeout_seconds: 3600
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T13:26:18.124Z"
+      source_kind: local_mutation
+      source_ref: fix/node26-release-gate-333
+  - command: PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test test/verify-release-publish-attestation.test.ts test/ci-tiers.test.ts test/ci-routing.test.ts test/ci-docs.test.ts
+    scope: project
+    provenance:
+      author: codex-sol
+      created_at: "2026-12-03T13:43:51.413Z"
+      source_kind: local_mutation
+      source_ref: fix/node26-release-gate-333
+docs[2]{path,scope}:
+  "https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1",project
+  "https://github.com/unbraind/pm-github/issues/333",project
+body: ""

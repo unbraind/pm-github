@@ -1,0 +1,11 @@
+id: pm-github-parallel-project-drafts
+title: Serialize concurrent Projects draft creation for the same tracker item
+description: "Two overlapping sync applies can plan the same unlinked tracker item before either gets a board receipt, and both can create drafts with the same recovery marker. Investigate ordering and recovery across overlapping applies without weakening marker ambiguity or guarded ownership checks."
+type: Issue
+status: open
+priority: 2
+tags[2]: concurrency,projects
+created_at: "2026-12-05T07:18:55.058Z"
+updated_at: "2026-12-05T07:18:55.058Z"
+author: codex-sol
+body: ""

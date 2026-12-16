@@ -23,14 +23,23 @@ export function normalizeGithubRepository(value: unknown): string | undefined {
   return text.slice(0, end).toLowerCase() || undefined;
 }
 
+/** Check the raw authority and path before URL can delete controls or resolve dot segments. */
+export function githubUrlHasUnsafePath(value: string): boolean {
+  const path = value.split(/[?#]/, 1)[0]!;
+  for (const character of path) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return /\\|%5c/i.test(path) || /(?:\/|%2f)(?:\.|%2e){1,2}(?=\/|%2f|$)/i.test(path);
+}
+
 /** Parse GitHub web or REST URLs by segment position, never by replacing path substrings. */
 export function parseGithubUrl(value: unknown): GithubUrlParts | undefined {
   if (typeof value !== "string") return undefined;
   try {
-    // URL resolves dot segments; reject traversal before normalization can hide it.
-    if (/\\|%5c/i.test(value.split(/[?#]/, 1)[0]!)) return undefined;
-    if (/(?:\/|%2f)(?:\.|%2e){1,2}(?=\/|%2f|[?#]|$)/i.test(value)) return undefined;
-    const url = new URL(value.trim());
+    const trimmed = value.trim();
+    if (githubUrlHasUnsafePath(trimmed)) return undefined;
+    const url = new URL(trimmed);
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port ||
       !["github.com", "www.github.com", "api.github.com"].includes(url.hostname.toLowerCase())) return undefined;
     const segments = url.pathname.slice(1).split("/");

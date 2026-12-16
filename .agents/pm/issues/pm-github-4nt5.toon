@@ -1,0 +1,27 @@
+id: pm-github-4nt5
+title: Require squash-compatible merge queues in bot workflows
+description: ""
+type: Issue
+status: open
+priority: 2
+tags[2]: changelog-unreleased,"gh:unbraind/pm-github#235"
+created_at: "2026-12-07T22:59:22.205Z"
+updated_at: "2026-12-08T03:08:24.160Z"
+author: codex-sol
+comments[3]{created_at,author,text}:
+  "2026-12-07T23:00:11.621Z",codex-sol,"On fb02b81 auto-merge trusts any merge_queue rule. Both workflow enable_auto_merge guards need the same queue-method policy. The ruleset-only regression still falls through to GraphQL and the cleanup harness still masks errexit, although production closeout now uses a guarded REST lookup."
+  "2026-12-07T23:18:34.185Z",codex-sol,"Both enable_auto_merge guards now require every applicable queue to advertise SQUASH. Verified the linked selection 17/17. Reverting the queue gate failed eight cases, disabling strict ruleset freshness failed both inherited ruleset cases, and restoring the cleanup subshell masked the injected exit 37."
+  "2026-12-08T03:07:54.735Z",codex-sol,The queue fixture now asserts the typed refusal and no merge invocation. Ordinary CI dispatch is no longer treated as evidence of scheduled fallback. Both workflows passed the focused queue matrix.
+files[5]{path,scope}:
+  .github/workflows/pm-github-closeout.yml,project
+  .github/workflows/pm-github-sync.yml,project
+  test/bot-pr-workflow.test.ts,project
+  test/closeout-workflow-publication.ts,project
+  test/helpers/closeout-workflow.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  "node --test --test-name-pattern=\"proven squash|supplies native freshness|ruleset-only required|unreadable classic freshness|errexit shell\" test/bot-pr-workflow.test.ts test/closeout-workflow.test.ts",project,codex-sol,"2026-12-07T23:09:53.177Z",local_mutation,fix/import-identity-and-squash-queue
+docs[1]{path,scope}:
+  docs/bot-pr-automation.md,project
+github_number: 235
+github_url: "https://github.com/unbraind/pm-github/issues/235"
+body: ""

@@ -3,8 +3,10 @@ import { writeGithubStateAtomic, syncGithubStatePath } from "./durable-state.ts"
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join, basename } from "node:path";
-import { acquireLock, resolvePmRoot, ensureTrackerInitialized } from "@unbrained/pm-cli/sdk";
+import { acquireLock, renderPmCommand, resolvePmRoot, ensureTrackerInitialized } from "@unbrained/pm-cli/sdk";
 import { runRefresh } from "./refresh.ts";
+import { isGithubHttpRefusal } from "./github-http-error.ts";
+import { githubInvocationPath, repairScopeArgs } from "./workspace.ts";
 
 /** Stable refusal discriminators; no secret, payload or storage path is included in diagnostics. */
 export type WebhookRefusalCode = "invalid_signature" | "invalid_event" | "invalid_options" | "delivery_conflict" | "inbox_corrupt" | "inbox_unavailable" | "provider_unavailable";
@@ -17,8 +19,8 @@ export class WebhookRefusal extends Error {
   /** Public-safe instructions for recovering from this refusal. */
   readonly remedy: string;
   /** Construct a typed refusal with a compact JSON diagnostic for CLI callers. */
-  constructor(code: WebhookRefusalCode, remedy: string) {
-    super(JSON.stringify({ ok: false, code, remedy }));
+  constructor(code: WebhookRefusalCode, remedy: string, options?: ErrorOptions) {
+    super(JSON.stringify({ ok: false, code, remedy }), options);
     this.name = "WebhookRefusal";
     this.code = code;
     this.remedy = remedy;
@@ -77,7 +79,7 @@ function hash(value: string | Uint8Array): string {
 /** Preserve typed refusals while hiding native errors that may include paths or payloads. */
 function refusal(error: unknown, code: WebhookRefusalCode, remedy: string): never {
   if (error instanceof WebhookRefusal) throw error;
-  throw new WebhookRefusal(code, remedy);
+  throw new WebhookRefusal(code, remedy, isGithubHttpRefusal(error) ? { cause: error } : undefined);
 }
 /** Flush published records and the containing directory before acknowledging durable intake. */
 async function persist(file: string, value: unknown): Promise<void> {
@@ -196,6 +198,6 @@ export async function reconcileGithubWebhooks(pmRoot: string, repoArg: string, l
       reconciled++;
     }
     return { ok: true, repo, selected: records.length, remaining: selected.length - reconciled, reconciled, retry: records.length - reconciled, unlinked,
-      proposals, recovery: `pm github refresh ${repo} --dry-run` };
+      proposals, recovery: renderPmCommand([...repairScopeArgs(githubInvocationPath()), "github", "refresh", repo, "--dry-run"]) };
   }, "github-webhooks-reconcile");
 }

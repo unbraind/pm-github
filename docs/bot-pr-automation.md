@@ -186,6 +186,9 @@ Loose or unverifiable policies never arm auto-merge. The notice titles are
 `required_checks_unverified` for unreadable branch rules,
 `required_checks_not_strict` for absent strict protection or merge queue, and
 `branch_freshness_unverified` for unreadable classic freshness policy.
+A merge queue controls the landing strategy regardless of the CLI flag.
+Every applicable queue must explicitly specify `SQUASH`, or the workflow reports
+`merge_queue_squash_unverified` and leaves landing to the scheduled fallback.
 A later run retries; persistent configuration problems need maintainer attention.
 No bypass or thread resolution is attempted. Under strict checks, a base advance
 blocks landing until the next scheduled run rebuilds the proposal from the current

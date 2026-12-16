@@ -7,10 +7,11 @@ import type { ServerResponse } from "node:http";
 import { mkdtemp, rm, readdir, readFile, writeFile, mkdir, cp, symlink, open, chmod } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { init, get, create, acquireLock } from "@unbrained/pm-cli/sdk";
+import { init, get, create, acquireLock, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { acceptGithubWebhook, reconcileGithubWebhooks, WebhookRefusal, type GithubWebhookDelivery } from "../index.ts";
 import { runRefresh } from "../refresh.ts";
+import { withGithubInvocationScope } from "../workspace.ts";
 import { withEnv, withMockGithub, jsonResponse } from "./helpers/mock-github-server.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 
@@ -57,6 +58,15 @@ function upstream(state = "CLOSED") {
     url: "https://github.com/fixture/repo/issues/1", author: { login: "fixture" },
     labels: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
 }
+
+test("the reconcile recovery hint replays the failing invocation's tracker selector", async () => fixture(async root => {
+  // The hint is rendered from one invocation that already selected a tracker;
+  // copying it must poll THAT tracker, never whatever the copy's directory holds.
+  const receipt = await withGithubInvocationScope("tracker-b", () => reconcileGithubWebhooks(root, "fixture/repo"));
+  assert.equal(receipt.recovery, "pm --pm-path tracker-b github refresh fixture/repo --dry-run");
+  const implicit = await reconcileGithubWebhooks(root, "fixture/repo");
+  assert.equal(implicit.recovery, "pm github refresh fixture/repo --dry-run");
+}));
 
 test("signature failures perform zero writes even on absent storage and duplicate deliveries", async () => fixture(async root => {
   const input = delivery();
@@ -306,6 +316,27 @@ test("corrupt receipts fail closed and native storage failures become typed refu
   await rm(join(root, "github-webhooks"), { recursive: true });
   await writeFile(join(root, "github-webhooks"), "unavailable");
   await refused(() => acceptGithubWebhook(root, delivery()), "inbox_unavailable");
+}));
+
+test("registered webhook reconciliation surfaces the typed GitHub refusal", async () => fixture(async root => {
+  const input = delivery();
+  await createImportMirror({ title: "Linked", tags: `gh:${input.repo}#1` }, { cwd: root, pmRoot: root });
+  await acceptGithubWebhook(root, input);
+  const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "importers", "schema", "hooks", "preflight", "search"] });
+  await withMockGithub((_, response) => jsonResponse(response, 401, { message: "Provider-only detail" }), async server => {
+    await assert.rejects(harness.runCommand({
+      command: "github webhook reconcile", args: [input.repo], pmRoot: root,
+    }), error => {
+      assert.ok(isPmCliExpectedError(error));
+      assert.equal(error.code, "github_api_http_401");
+      assert.equal(error.exitCode, 1);
+      assert.deepEqual(error.context.details, { status: 401, method: "POST", path: "/graphql" });
+      assert.doesNotMatch(error.message, /Provider-only detail/);
+      return true;
+    });
+    assert.deepEqual(server.requests.map(request => [request.method, request.url]), [["POST", "/graphql"]]);
+  });
+  assert.equal((await acceptGithubWebhook(root, input)).duplicate, true);
 }));
 
 test("registered CLI contracts validate arguments and render compact JSON and TOON without git", async () => fixture(async (root, directory) => {

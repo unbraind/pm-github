@@ -1,0 +1,13 @@
+id: pm-github-projects-legacy-selectors
+title: Audit remaining historical Projects push test selectors
+description: "While fixing the three selectors reviewed in GitHub issue 377, a registered-title read found additional historical commands for item 303 with unmatched alternatives. Audit the remaining command-to-fixture mappings across Projects tests and repair or remove stale registrations through recorded pm mutations."
+type: Issue
+status: open
+priority: 3
+tags: []
+created_at: "2026-12-07T20:44:28.541Z"
+updated_at: "2026-12-07T20:45:12.833Z"
+author: codex-sol
+files[1]{path,scope}:
+  .agents/pm/issues/pm-github-github-ee4d59c27b67-303.toon,project
+body: ""

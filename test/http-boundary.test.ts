@@ -25,6 +25,7 @@ import { testTime } from "./support/time.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
+import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 
 import {
   CommandError,
@@ -416,13 +417,14 @@ test("fetchComments rejects a malformed page mid-stream", async () => {
 // runImport — the failure surface it exposes to the shell (real fetch path).
 // ---------------------------------------------------------------------------
 
-test("runImport maps a 404 from the issues endpoint to a NOT_FOUND CommandError", async () => {
+test("runImport maps a 404 from the issues endpoint to a typed NOT_FOUND refusal", async () => {
   await withMockGithub((_req, res) => jsonResponse(res, 404, { message: "Not Found" }), async () => {
     await captureStderr(async () => {
       await assert.rejects(
         runImport("acme/widgets", "/unused", parseImportOptions({}), { resolveToken: () => "tok" }),
         (err: unknown) =>
-          err instanceof CommandError &&
+          isPmCliExpectedError(err) &&
+          err.code === "github_api_http_404" &&
           err.exitCode === EXIT_CODE.NOT_FOUND &&
           /Failed to fetch/.test((err as Error).message),
       );
@@ -440,11 +442,44 @@ test("runImport adds the token hint when an unauthenticated request hits a 403",
         caught = err;
       }
     });
-    assert.ok(caught instanceof CommandError, "should throw a CommandError");
-    const err = caught as CommandError;
+    assert.ok(isPmCliExpectedError(caught), "should throw a typed refusal");
+    const err = caught;
+    assert.equal(err.code, "github_api_http_403");
     assert.match(err.message, /HTTP 403/);
     assert.match(err.message, /set GITHUB_TOKEN/, "the actionable token hint must be appended");
     assert.equal(err.exitCode, EXIT_CODE.GENERIC_FAILURE);
+  });
+});
+
+test("request retries a transient response before refusing a terminal HTTP status", async () => {
+  let calls = 0;
+  await withMockGithub((_req, res) => {
+    if (++calls === 1) jsonResponse(res, 503, {}, { "retry-after": "0" });
+    else jsonResponse(res, 405, { message: "Private provider response" });
+  }, async (server) => {
+    const { stderr } = await captureStderr(() => assert.rejects(
+      fetchJSON(`${server.baseUrl}/repos/a/b?cursor=private-query`, "fixture"),
+      error => {
+        assert.ok(isPmCliExpectedError(error));
+        assert.equal(error.code, "github_api_http_405");
+        assert.equal(error.exitCode, 1);
+        assert.deepEqual(error.context.details, { status: 405, method: "GET", path: "/repos/a/b" });
+        assert.match(error.context.required ?? "", /token permissions/);
+        assert.doesNotMatch(error.message, /private-query|Private provider response/);
+        return true;
+      },
+    ));
+    assert.match(stderr.join("\n"), /HTTP 503; retrying in 0s \(attempt 1\/4\)/);
+    assert.equal(calls, 2);
+  });
+});
+
+test("a selected issue transport failure is distinct from a missing issue refusal", async () => {
+  await withMockGithub(req => req.socket.destroy(), async () => {
+    await assert.rejects(
+      runImport("acme/widgets", "/unused", parseImportOptions({ issue: "1" }), { resolveToken: () => "tok" }),
+      error => error instanceof CommandError && error.exitCode === EXIT_CODE.GENERIC_FAILURE && /Failed to fetch/.test(error.message),
+    );
   });
 });
 

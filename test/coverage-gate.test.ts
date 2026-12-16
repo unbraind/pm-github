@@ -1,6 +1,6 @@
 /** Regression tests for the all-source denominator and fail-closed receipts. */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,6 +124,8 @@ test("coverage gate main entry runs against the supplied root", () => {
     const moduleUrl = new URL("../scripts/coverage-gate.ts", import.meta.url).href;
     runCoverageGateIfMain(["node", fileURLToPath(moduleUrl)], moduleUrl, root);
     assert.equal(process.exitCode, 1);
+    runCoverageGateIfMain(["node", fileURLToPath(moduleUrl), "--report-only"], moduleUrl, root);
+    assert.equal(process.exitCode, 1);
   } finally {
     process.exitCode = previous ?? 0;
     rmSync(root, { recursive: true, force: true });
@@ -174,6 +176,24 @@ test("real c8 bounds many-receipt merging and preserves covered, uncovered and u
     writeFileSync(join(root, "unloaded.ts"), "export function uncovered(): string { return 'never loaded'; }\n");
     assert.equal(runCoverageGate(root), 1);
     assert.equal(existsSync(join(root, "coverage", "lcov.info")), false);
+    rmSync(join(root, "unloaded.ts"));
+    rmSync(join(root, "coverage", "v8"), { recursive: true });
+    const combined = join(root, "coverage", "v8");
+    mkdirSync(combined);
+    writeFileSync(testFile, 'import { choose } from "../source.ts"; choose(true);\n');
+    writeFileSync(join(root, "test", "second.test.ts"), 'import { choose } from "../source.ts"; choose(false);\n');
+    for (const shard of [1, 2]) {
+      const receipts = join(root, "coverage", `shard-${shard}`);
+      mkdirSync(receipts);
+      const env: NodeJS.ProcessEnv = { ...process.env, NODE_V8_COVERAGE: receipts };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync(nodeToolingExecutable(process.versions), ["--test", `--test-shard=${shard}/2`, "test/*.test.ts"],
+        { cwd: root, env, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      for (const file of readdirSync(receipts)) renameSync(join(receipts, file), join(combined, `${shard}-${file}`));
+      assert.equal(runCoverageGate(root, spawnSync, true), shard === 1 ? 1 : 0,
+        "report-only requires both shards to cover the authored branch");
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

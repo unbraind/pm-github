@@ -1,0 +1,11 @@
+id: pm-github-icsg
+title: Track the host SDK gap for full closed GitHub mirror refreshes
+description: ""
+type: Issue
+status: open
+priority: 2
+tags[1]: sdk-gap
+created_at: "2026-12-12T05:06:10.203Z"
+updated_at: "2026-12-12T05:06:10.203Z"
+author: codex-agent
+body: "pm-github#392 handles labels on an existing closed GitHub mirror with SDK finalization. With host 2026.12.11 and the pm-ops policy from 01def36, the same source issue with both a label change and a body edit still needs BulkItemUpdateMutation and is refused as update. BulkItemFinalizeMutation.set.body fails finalization_invalid_document, type is reserved, and an append-only audit comment is unavailable on the finalize row. The host needs a journaled provider-owned update or a policy subject selector for verified provider provenance, preserving native policy and compensation. Track the host capability before moving the remaining mixed-content path."

@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { create, get, update, runWithReproducibleProcessEnvironment } from "@unbrained/pm-cli/sdk";
 import { compactCloseoutReport, runCloseout, type CloseoutApi } from "../closeout.ts";
+import { githubHttpRefusal } from "../github-http-error.ts";
 import { withEnv } from "./helpers/mock-github-server.ts";
 
 const repo = "example/delivery";
@@ -28,7 +29,7 @@ interface SelectionOptions {
   status?: "canceled";
   excluded?: boolean;
   container?: "epic" | "children";
-  gap?: "missing-merged" | "merge-sha" | "invalid-merge-sha" | "merge-time" | "invalid-time" | "head-sha" | "missing-head" | "null-head" | "missing-checks" | "failed-checks" | "required-metadata" | "checks-fetch" | "checks-pagination" | "commits-fetch" | "invalid-commits" | "commits-pagination" | "commits-count" | "missing-commits-count" | "invalid-commits-count" | "pr-fetch";
+  gap?: "missing-merged" | "merge-sha" | "invalid-merge-sha" | "merge-time" | "invalid-time" | "head-sha" | "missing-head" | "null-head" | "missing-checks" | "failed-checks" | "required-metadata" | "checks-fetch" | "checks-pagination" | "commits-fetch" | "commits-refused" | "commits-recovered" | "invalid-commits" | "commits-pagination" | "commits-count" | "missing-commits-count" | "invalid-commits-count" | "pr-fetch";
 }
 
 /** Run selection with git absent from PATH and inspect all durable completion evidence. */
@@ -61,6 +62,7 @@ async function selection(options: SelectionOptions) {
       writeFileSync(historyPath, events.join("\n") + "\n");
     }
     const reference = `https://github.com/${repo}/blob/main/.agents/pm/issues/${item.id}.toon`;
+    let competingCommitReads = 0;
     const api: CloseoutApi = { base: "https://api.github.com", next: link => link, get: async endpoint => {
       const number = Number(/\/pulls\/(\d+)/.exec(endpoint)?.[1]);
       const headNumber = Number.parseInt(/\/commits\/(\w{2})/.exec(endpoint)?.[1] ?? "00", 16);
@@ -70,7 +72,9 @@ async function selection(options: SelectionOptions) {
       if (options.gap === "required-metadata" && /\/branches\/gap(\/|$)/.test(endpoint)) throw new Error("HTTP 403");
       if (headNumber === 1 && options.gap === "checks-fetch" && endpoint.includes("/check-runs")) throw new Error("Checks unavailable");
       if (endpoint.includes("/commits?")) {
+        if (number === 1 && ++competingCommitReads === 1 && options.gap === "commits-recovered") throw new Error("Initial commit read unavailable");
         if (number === 1 && options.gap === "invalid-commits") return { body: "[{}]" };
+        if (number === 1 && options.gap === "commits-refused") throw githubHttpRefusal(403, "GET", new URL(endpoint).pathname, "fixture");
         if (number === 1 && options.gap === "commits-fetch") throw new Error("Commits unavailable");
         if (number === 1 && options.gap === "commits-pagination") return { body: "[]", linkHeader: endpoint };
         if (options.commits === "error" && (options.errorPr === undefined || options.errorPr === number)) throw new Error("Unavailable commit evidence");
@@ -93,12 +97,16 @@ async function selection(options: SelectionOptions) {
     } };
     const before = options.history === "missing" ? "" : readFileSync(historyPath, "utf8");
     const report = await withEnv({ PATH: root, GIT_CEILING_DIRECTORIES: dirname(root) }, () =>
-      runCloseout(root, repo, { ...(options.since ? { since: at(1) } : { pr: options.dates.map((_, i) => String(i + 1)) }), skip: options.excluded ? item.id : undefined, apply: true }, api));
+      runCloseout(root, repo, { ...(options.since ? { since: at(1) } : { pr: options.dates.map((_, i) => String(i + 1)) }), skip: options.excluded ? item.id : undefined, apply: true }, api, async phase => {
+        if (options.gap === "commits-recovered" && phase === "before_close" && competingCommitReads === 1) {
+          await update(item.id, { title: "Peer edit requiring re-selection" }, sdk);
+        }
+      }));
     if (options.history !== "missing") assert.equal(report.closed === 0 ? readFileSync(historyPath, "utf8") : before, before);
     if (options.history === "invalid") writeFileSync(historyPath, validHistory);
     const result = (await get(item.id, {}, sdk)).item;
     if (report.closed === 0 && !options.history) assert.equal(readFileSync(historyPath, "utf8"), before);
-    return { report, item: result, history: options.history ? "" : readFileSync(historyPath, "utf8") };
+    return { report, competingCommitReads, item: result, history: options.history ? "" : readFileSync(historyPath, "utf8") };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -237,6 +245,27 @@ test("explicit delivery link cannot leave a held row for its closed item after a
   assert.equal(report.closed, 1);
   assert.equal(item.status, "closed");
   assert.ok(report.plan.every(row => row.action !== "needs_review"));
+});
+
+
+const competingEvidence = [
+  ["pr-fetch", "unavailable", "not_attempted"],
+  ["commits-fetch", "read", "unavailable"],
+  ["commits-refused", "read", "refused"],
+  ["commits-count", "read", "incomplete"],
+  ["commits-recovered", "read", "unavailable"],
+] as const;
+for (const [gap, pull_request, commits] of competingEvidence) test(`keeps original attribution evidence for a superseded candidate: ${gap}`, async () => {
+  const { report, item, competingCommitReads } = await selection({ dates: [8, 9], gap, tags: [2] });
+  assert.equal(report.closed, 1);
+  assert.equal(item.status, "closed");
+  assert.equal(JSON.parse(item.close_reason!).pr, 2);
+  assert.deepEqual([...report.plan].sort((a, b) => a.pr - b.pr).map(row => [row.pr, row.code]), [[1, "duplicate_selection"], [2, "head_checks_passed"]]);
+  assert.equal(report.checks.find(check => check.pr === 1)?.ok, gap === "pr-fetch" ? undefined : true);
+  assert.equal(competingCommitReads, gap === "commits-recovered" ? 2 : gap === "pr-fetch" ? 0 : 1);
+  const expected = [{ pr: 1, pull_request, commits }, { pr: 2, pull_request: "read", commits: "read" }];
+  assert.deepEqual(report.attribution, expected);
+  assert.deepEqual(compactCloseoutReport(report).attribution, expected);
 });
 
 
