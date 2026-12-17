@@ -2,12 +2,17 @@ id: pm-github-github-ee4d59c27b67-415
 title: Bun blockers missing-token fixture depends on host gh authentication
 description: "GH issue #415: https://github.com/unbraind/pm-github/issues/415 · author @unbraind · created 2026-12-16T16:06:14Z · updated 2026-12-16T16:06:14Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#415","github_author:unbraind"
 created_at: "2026-12-16T16:06:14Z"
-updated_at: "2026-12-17T00:16:30.853Z"
+updated_at: "2026-12-17T01:16:19.415Z"
+closed_at: "2026-12-17T01:16:19.402Z"
+completed_at: "2026-12-17T01:16:19.402Z"
 author: pm-github
+resolution: Implemented and merged in #421 (239bdd6).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #421 as 239bdd6; checks successful at head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[5]{created_at,author,text}:
   "2026-12-16T17:11:07.019Z",codex-agent,"The same blocker test passes 1/1 with an empty GH_CONFIG_DIR and GitHub token variables cleared, confirming the native failure depends on host authentication. Existing test/helpers/node-scenario.ts documents Bun's executable-search boundary and provides an isolation seam used by comparable token fixtures."
   "2026-12-16T21:54:49.731Z",codex-agent,"The focused Bun 1.4.5 command test missed its expected rejection with a synthetic authenticated gh config. An empty child PATH still found gh under Bun, while an explicit nonempty isolated PATH resolved nothing. The missing-token fixture will supply an empty gh config and home, with token variables cleared."
@@ -20,6 +25,7 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   bun test --timeout 1800000 --test-name-pattern 'rejects malformed' test/blockers.test.ts,project,codex-agent,"2026-12-16T21:58:35.690Z",local_mutation,fix/bun-remaining-native-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Delivered by #421 \"Isolate the remaining native Bun test fixtures\" (merged as 239bdd6). Checks successful at the PR head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T16:06:14Z"
