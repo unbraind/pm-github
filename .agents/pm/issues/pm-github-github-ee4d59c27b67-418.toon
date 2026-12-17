@@ -6,8 +6,19 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#418","github_author:unbraind"
 created_at: "2026-12-16T20:57:22Z"
-updated_at: "2026-12-16T20:57:26.430Z"
+updated_at: "2026-12-17T00:16:41.096Z"
 author: pm-github
+comments[3]{created_at,author,text}:
+  "2026-12-16T21:57:40.830Z",codex-agent,"The shared store yielded seven identity findings on four commits outside both HEAD and origin/main. Both success fixtures now use independently initialized, committed history. The direct gate case also writes an unreferenced commit into its own store and checks the identity finding."
+  "2026-12-16T21:58:11.826Z",codex-agent,"Behavioral revert in a disposable dirty linked worktree: changing just the two success roots back to the checkout failed both cases (0 passed, 2 failed). Restoring the isolated repositories passed both (2 passed, 0 failed). A reachable-only inventory mutation failed the new unreferenced-commit assertion (0 passed, 1 failed)."
+  "2026-12-17T00:16:37.684Z",codex-agent,"CI Deep native loop with Bun 1.4.5 ran at full depth and scale 3 from the linked worktree. All 112 files completed with 3257 passes, zero failures and zero skips, including 1965 passes across 58 changed or directly referencing files. The privacy gate file passed 26 of 26. The original two success cases both failed in the linked checkout. The independent clean base clone passed the unchanged privacy gate over 5880 objects. The changed Node test files passed 66 of 66, the linked Bun command passed, and typecheck, test typecheck, lint and identity inventory passed."
+files[2]{path,scope}:
+  scripts/privacy-gate.ts,project
+  test/privacy-gate.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  bun test --timeout 1800000 test/privacy-gate.test.ts,project,codex-agent,"2026-12-16T21:58:38.100Z",local_mutation,fix/bun-remaining-native-1216
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T20:57:22Z"

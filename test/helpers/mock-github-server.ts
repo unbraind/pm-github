@@ -199,24 +199,26 @@ export async function captureStderr<T>(fn: () => Promise<T>): Promise<{ stderr: 
  *
  * @param env Variables to set; an `undefined` value deletes the key.
  * @param fn Callback run with the environment applied.
+ * @param target Environment record to update. Defaults to the live environment.
  * @returns Whatever `fn` resolves to.
  */
 export async function withEnv<T>(
   env: Record<string, string | undefined>,
   fn: () => Promise<T>,
+  target: Record<string, string | undefined> = process.env,
 ): Promise<T> {
   const previous = new Map<string, string | undefined>();
-  for (const key of Object.keys(env)) previous.set(key, ownValue(process.env, key));
+  for (const key of Object.keys(env)) previous.set(key, ownValue(target, key));
   for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key];
-    else setOwnValue(process.env, key, value);
+    if (value === undefined) delete target[key];
+    else setOwnValue(target, key, value);
   }
   try {
     return await fn();
   } finally {
     for (const [key, value] of previous.entries()) {
-      if (value === undefined) delete process.env[key];
-      else setOwnValue(process.env, key, value);
+      if (value === undefined) delete target[key];
+      else setOwnValue(target, key, value);
     }
   }
 }

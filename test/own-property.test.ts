@@ -56,12 +56,18 @@ test("project status and option names use own candidates or explicit Map entries
 });
 
 test("environment snapshots preserve own prototype-name entries and restore absence", async () => {
-  const before = new Map(names.map(name => [name, ownValue(process.env, name)]));
+  // Use an ordinary environment record for arbitrary keys. Bun's live
+  // process.env does not round-trip an own __proto__ set by defineProperty.
+  const env = { ["__proto__"]: "previous-value" };
   const prototype = Object.getOwnPropertyDescriptors(Object.prototype);
   await withEnv(Object.fromEntries(names.map(name => [name, "own-test-value"])), async () => {
-    for (const name of names) assert.equal(ownValue(process.env, name), "own-test-value");
-  });
-  for (const name of names) assert.equal(ownValue(process.env, name), before.get(name));
+    for (const name of names) assert.equal(ownValue(env, name), "own-test-value");
+  }, env);
+  for (const name of names) {
+    assert.equal(Object.hasOwn(env, name), name === "__proto__");
+    assert.equal(ownValue(env, name), name === "__proto__" ? "previous-value" : undefined);
+  }
+  assert.equal(Object.getPrototypeOf(env), Object.prototype);
   assert.deepEqual(Object.getOwnPropertyDescriptors(Object.prototype), prototype);
 });
 
