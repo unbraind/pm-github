@@ -22,7 +22,7 @@ import { ownValue } from "../own-record.ts";
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -93,7 +93,11 @@ function cleanHistory(t: TestContext): string {
   const root = initRepo("clean-history");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeAllowlist(root, ["intruder@localhost"]);
-  writeFileSync(join(root, "clean.txt"), "clean content\n");
+  const fixtures = "test/fixtures/privacy-gate";
+  mkdirSync(join(root, fixtures), { recursive: true });
+  for (const file of ["manifest.json", "synthetic-host-path.txt"]) {
+    copyFileSync(join(repoRoot, fixtures, file), join(root, fixtures, file));
+  }
   commitAll(root, "approved fixture commit");
   return root;
 }
