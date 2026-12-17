@@ -6,8 +6,20 @@ status: open
 priority: 2
 tags[2]: "gh:unbraind/pm-github#417","github_author:unbraind"
 created_at: "2026-12-16T18:42:54Z"
-updated_at: "2026-12-16T18:42:58.031Z"
+updated_at: "2026-12-17T00:16:36.019Z"
 author: pm-github
+comments[4]{created_at,author,text}:
+  "2026-12-16T21:54:47.371Z",codex-agent,"Bun 1.4.5 reproduced one failure in the environment snapshot case while the ordinary-object matrix passed. Exercise all names through the same snapshot helper on an ordinary environment record and retain checks for restoring values, restoring absence and preserving prototypes."
+  "2026-12-16T21:58:06.567Z",codex-agent,"Behavioral revert in a disposable copy: restoring only the original withEnv implementation made the new snapshot assertion fail (4 passed, 1 failed). Restoring target injection returned 5 passed, 0 failed on Bun 1.4.5."
+  "2026-12-16T21:59:56.263Z",codex-agent,Runtime follow-up pm-github-ulz8 records both Bun-specific differences as upstream candidates. The production commands and emitted JSON and TOON paths are untouched. The Native Bun suite includes the reference files and packed consumers.
+  "2026-12-17T00:16:32.511Z",codex-agent,"CI Deep native loop with Bun 1.4.5 ran at full depth and scale 3 from the linked worktree. All 112 files completed with 3257 passes, zero failures and zero skips, including 1965 passes across 58 changed or directly referencing files. The own-property file passed 5 of 5. The changed Node test files passed 66 of 66, the linked Bun command passed, and typecheck, test typecheck, lint and identity inventory passed."
+files[2]{path,scope}:
+  test/helpers/mock-github-server.ts,project
+  test/own-property.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  bun test --timeout 1800000 test/own-property.test.ts,project,codex-agent,"2026-12-16T21:58:32.466Z",local_mutation,fix/bun-remaining-native-1216
+docs[1]{path,scope}:
+  docs/ci-tiers.md,project
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T18:42:54Z"

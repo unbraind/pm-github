@@ -688,7 +688,17 @@ test("pm github blockers rejects malformed --repo, empty --ids, unknown --ids, a
     await assertRejectsWithExitCode(runBlockers(root, { ids: "" }), 2, /--ids requires at least one pm item id/);
     await assertRejectsWithExitCode(runBlockers(root, { ids: "fixture-nope" }), 3, /unknown pm item id\(s\): fixture-nope/);
   });
-  await withEnv({ GITHUB_TOKEN: undefined, GH_TOKEN: undefined, PATH: "" }, async () => {
+  const home = path.join(root, "no-gh-auth");
+  fs.mkdirSync(home);
+  await withEnv({
+    GITHUB_TOKEN: undefined,
+    GH_TOKEN: undefined,
+    GITHUB_ENTERPRISE_TOKEN: undefined,
+    GH_ENTERPRISE_TOKEN: undefined,
+    GH_HOST: "github.com",
+    GH_CONFIG_DIR: home,
+    HOME: home,
+  }, async () => {
     await assertRejectsWithExitCode(runBlockers(root), 2, /needs a token/);
   });
 });

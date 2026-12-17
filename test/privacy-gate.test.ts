@@ -7,7 +7,7 @@ import { ownValue } from "../own-record.ts";
  * inject unreadable inventory and blob failures while delegating other queries
  * to real Git:
  *
- * - the clean path (this repository's rewritten history passes),
+ * - the clean path and unreachable-object scan in an isolated history,
  * - every failure path (unapproved author, committer, tagger; each secret
  *   rule; host paths), each proven by committing the offending content into a
  *   throwaway repository and asserting the gate fails naming the rule,
@@ -22,10 +22,10 @@ import { ownValue } from "../own-record.ts";
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { fileURLToPath } from "node:url";
 import {
@@ -38,7 +38,7 @@ import {
   scanBlob,
 } from "../scripts/privacy-gate.ts";
 
-/** Repository root of pm-github itself (the clean-path subject). */
+/** Repository root containing the checked-in synthetic fixture blobs. */
 const repoRoot = resolve(import.meta.dirname, "..");
 
 /**
@@ -88,11 +88,36 @@ function commitAll(root: string, message: string): void {
   execFileSync("git", ["commit", "-q", "-m", message], { cwd: root });
 }
 
-test("privacy gate passes on this repository's clean rewritten history", () => {
-  const result = runGate(repoRoot);
+/** Create clean committed history in an independent object store. */
+function cleanHistory(t: TestContext): string {
+  const root = initRepo("clean-history");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeAllowlist(root, ["intruder@localhost"]);
+  const fixtures = "test/fixtures/privacy-gate";
+  mkdirSync(join(root, fixtures), { recursive: true });
+  for (const file of ["manifest.json", "synthetic-host-path.txt"]) {
+    copyFileSync(join(repoRoot, fixtures, file), join(root, fixtures, file));
+  }
+  commitAll(root, "approved fixture commit");
+  return root;
+}
+
+test("privacy gate passes on clean history and flags an unreachable commit in its object store", (t) => {
+  const root = cleanHistory(t);
+  const result = runGate(root);
   assert.equal(result.exitCode, 0, result.stderr);
   assert.match(result.stdout, /audited/);
   assert.equal(result.stderr, "");
+
+  // commit-tree writes the object without creating or moving a ref.
+  const unreachable = execFileSync("git", ["commit-tree", "HEAD^{tree}", "-m", "unreachable fixture commit"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_EMAIL: "unapproved@example.com", GIT_COMMITTER_EMAIL: "unapproved@example.com" },
+  }).trim();
+  const after = runGate(root);
+  assert.equal(after.exitCode, 1);
+  assert.ok(after.stderr.includes(`${unreachable} identity:commit`));
 });
 
 test("privacy gate fails closed when the allowlist file is missing", () => {
@@ -243,8 +268,8 @@ test("extractEmail parses git header shapes and rejects malformed lines", () => 
   assert.equal(extractEmail("reversed >brackets< here"), undefined);
 });
 
-test("privacy gate CLI entry point writes streams and sets exit code", async () => {
-  const cleanRoot = repoRoot;
+test("privacy gate CLI entry point writes streams and sets exit code", async (t) => {
+  const cleanRoot = cleanHistory(t);
   let stdout = "";
   let stderr = "";
   const originalWrite = process.stdout.write.bind(process.stdout);
