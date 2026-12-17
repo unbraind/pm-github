@@ -2,12 +2,17 @@ id: pm-github-github-ee4d59c27b67-417
 title: Bun environment snapshot fixture cannot read its own __proto__ key
 description: "GH issue #417: https://github.com/unbraind/pm-github/issues/417 · author @unbraind · created 2026-12-16T18:42:54Z · updated 2026-12-16T18:42:54Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#417","github_author:unbraind"
 created_at: "2026-12-16T18:42:54Z"
-updated_at: "2026-12-17T00:16:36.019Z"
+updated_at: "2026-12-17T01:16:24.751Z"
+closed_at: "2026-12-17T01:16:24.721Z"
+completed_at: "2026-12-17T01:16:24.721Z"
 author: pm-github
+resolution: Implemented and merged in #421 (239bdd6).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #421 as 239bdd6; checks successful at head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 comments[4]{created_at,author,text}:
   "2026-12-16T21:54:47.371Z",codex-agent,"Bun 1.4.5 reproduced one failure in the environment snapshot case while the ordinary-object matrix passed. Exercise all names through the same snapshot helper on an ordinary environment record and retain checks for restoring values, restoring absence and preserving prototypes."
   "2026-12-16T21:58:06.567Z",codex-agent,"Behavioral revert in a disposable copy: restoring only the original withEnv implementation made the new snapshot assertion fail (4 passed, 1 failed). Restoring target injection returned 5 passed, 0 failed on Bun 1.4.5."
@@ -20,6 +25,7 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   bun test --timeout 1800000 test/own-property.test.ts,project,codex-agent,"2026-12-16T21:58:32.466Z",local_mutation,fix/bun-remaining-native-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Delivered by #421 \"Isolate the remaining native Bun test fixtures\" (merged as 239bdd6). Checks successful at the PR head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-12-16T18:42:54Z"

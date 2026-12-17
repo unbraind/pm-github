@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Privacy gate success fixtures depend on the linked worktree's shared Git objects ([pm-github-github-ee4d59c27b67-418](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-418.toon))
+- Bun environment snapshot fixture cannot read its own \_\_proto\_\_ key ([pm-github-github-ee4d59c27b67-417](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-417.toon))
+- Bun blockers missing-token fixture depends on host gh authentication ([pm-github-github-ee4d59c27b67-415](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-415.toon))
 - Nested node:test lint guard flags RegExp.test inside mock.fn callbacks ([pm-github-github-ee4d59c27b67-412](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-412.toon))
 - CI Deep test harness assumes Node built-ins under native Bun ([pm-github-github-ee4d59c27b67-411](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-411.toon))
 
