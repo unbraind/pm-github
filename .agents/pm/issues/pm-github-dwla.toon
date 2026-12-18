@@ -6,10 +6,11 @@ status: closed
 priority: 1
 tags[1]: "gh:unbraind/pm-github#427;changelog-unreleased;import;sync"
 created_at: "2026-12-18T15:10:47.558Z"
-updated_at: "2026-12-18T18:19:08.291Z"
+updated_at: "2026-12-18T21:15:07.507Z"
 closed_at: "2026-12-18T18:19:08.280Z"
 completed_at: "2026-12-18T18:16:59.000Z"
 author: pi-glm
+release: 2026.12.19
 resolution: Implemented and merged in #428 (6b1f59c).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #428 as 6b1f59c; checks successful at head 932a0bd: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."

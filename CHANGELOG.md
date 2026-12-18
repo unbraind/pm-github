@@ -1,10 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2026.12.18 - 2026-12-18
 
-### Fixed
-
-- Import must not assign a release whose published changelog omits the item ([pm-github-dwla](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-dwla.toon))
+No changes.
 
 ## 2026.12.17 - 2026-12-17
 
