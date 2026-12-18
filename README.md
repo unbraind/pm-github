@@ -508,9 +508,10 @@ Refresh reuses import's title, labels and source lifecycle mapping, including
 real closure/completion dates and reopening. Reopening or observing a different
 source closure instant clears the prior closure’s resolution. Refresh preserves
 the body, local item type, assignee and milestone. A `release` already present on the item is only replaced
-when GitHub supplies calendar-tag attribution for a closure; open issues and
-closures without a matching tag keep the existing release, so user- or tool-set
-attribution survives. Existing cross-provider link-only owners retain their
+when GitHub supplies calendar-tag attribution for a closure, and a tag counts as attribution only when the
+CHANGELOG.md published at that tag references the item (its pm item id or its GitHub issue URL); open issues and
+closures without such a tag keep the existing release, so user- or tool-set
+attribution survives, including a release that a workaround PR cleared by hand. Existing cross-provider link-only owners retain their
 native lifecycle and content, as on import. TOON (default) or `--json` returns a
 `plan` of `{id, number, changes: [{field, old, new}]}` plus `updated`, `unchanged`,
 `missing`, `filtered`, `selected`, `resumed` and `created: 0`. On dry-run, `updated` means
@@ -1766,7 +1767,7 @@ github_link_only: false
 
 GitHub can record `closed_at` a few seconds after `updated_at`. Import and refresh accept a closure up to **5 seconds inclusive** after the last update, comparing instants at millisecond precision. Both commands preserve the original GitHub timestamps. If a selected issue has an invalid timestamp, an update or closure before creation, or a closure beyond that limit, the command exits nonzero before writing the batch. Check the issue and timestamps in the diagnostic, then retry when GitHub reports a consistent record. To sync other issues independently, select them with `pm github import <owner/repo> --issue <numbers>`.
 
-Release attribution uses the actual dates of locally available calendar tags, including annotated tag dates. A closed issue belongs to the first tag at or after its closure: before the first tag goes to that first release, between two tags goes to the second, and after the latest tag remains pending. Fetch the complete tag history before importing; the reusable sync workflow already does this. Regenerate with pm-changelog's `--respect-item-release` so a historical import stays in its declared release window.
+Release attribution uses the actual dates of locally available calendar tags, including annotated tag dates. A closed issue belongs to the first tag at or after its closure whose published CHANGELOG.md at that tag references the item — by its pm item id (pm-changelog's bracketed, `.toon` blob-link or plain label reference) or its GitHub issue URL — because the daily release flow prepares a changelog before cutting the tag, and an issue closed in that window must not land in a release whose changelog omits it. Before the first such tag the issue stays pending, and a closure no tag lists leaves the item's `release` untouched so the next release cut lists the item; repositories without a CHANGELOG.md at a tag likewise get no date-guessed attribution. Fetch the complete tag history before importing; the reusable sync workflow already does this. Regenerate with pm-changelog's `--respect-item-release` so a historical import stays in its declared release window.
 
 Before creating an item, import checks the complete tracker for authoritative ownership: `github_repo` plus `github_number`, a whole-value `github_url` (including supported aliases), a GitHub `external_ref`, a verified importer-created ID, or a compatible leading native `GitHub issue` / `GH issue #N` declaration. Generic provenance, URLs in other link fields, body URLs and `gh:` reference tags alone never select an existing owner. Linear/Jira/ADO backlinks in the incoming issue body can authorize a separate first-link match; a unique external owner then receives source metadata while retaining its curated content and provider identity. A persisted `github_link_only` marker preserves the linked-owner treatment on later syncs. Contradictory or competing claims refuse in-scope targets before writes; conflicts between unrelated, unselected items produce warnings. All import modes resolve the complete identity plan before writing.
 

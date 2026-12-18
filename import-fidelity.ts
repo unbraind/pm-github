@@ -37,8 +37,13 @@ export function selectImportContextIndex(entries: readonly { message?: string; c
   return selected;
 }
 
-/** One locally available release tag and its actual Git date. */
-export interface ImportRelease { tag: string; date: string }
+/** One locally available release tag, its actual Git date and the item references its published changelog lists. */
+export interface ImportRelease {
+  tag: string;
+  date: string;
+  /** pm item ids and GitHub issue URLs referenced by this tag's CHANGELOG.md, or undefined when it has none readable. */
+  changelog?: ReadonlySet<string>;
+}
 /** Auditable desired source metadata, persisted beside the native lifecycle. */
 export interface ImportFidelity {
   github_url: string;
@@ -464,14 +469,84 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
     via: cited ? "citation" : item ? (provider ? "provider-link" : native ? "github-declaration" : item.github_url ? "github-url" : "import-provenance") : "new" };
 }
 
-/** Read calendar release tags from the selected tracker checkout, including annotated tag dates. */
-export function readImportReleases(pmRoot: string): ImportRelease[] {
+/** Item reference forms a published changelog section can list an item in. */
+const CHANGELOG_ITEM_REFERENCE_PATTERNS = [
+  // pm-changelog's `([id](...))` item link: the label carries the full item id.
+  /\[([^\]\n]+)\]\(/g,
+  // The canonical `.toon` blob-link target names the item file.
+  /\/(\w[\w.-]*)\.toon(?![\w.-])/g,
+  // pm-changelog's plain `(id)` label style falls back to a parenthesized id.
+  /\(([\w.-]+)\)/g,
+];
+/** pm-changelog's GitHub item reference and linked-delivery upstream links. */
+const CHANGELOG_ISSUE_URL_PATTERN = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d*/g;
+
+/**
+ * Collect every item reference a published changelog lists: pm item ids in any of
+ * pm-changelog's item-reference styles, plus GitHub issue locators. The daily release
+ * flow prepares a changelog before the tag is cut, so a tag only speaks for an item
+ * when its published CHANGELOG.md actually references it. Recognition covers both the
+ * item's pm id (a bracketed label, a `.toon` blob-link target or a plain parenthesized
+ * label) and the issue's own GitHub locator (pm-changelog's GitHub item-reference
+ * style and linked-delivery upstream links), because published sections never carry
+ * any other durable identity for an imported mirror.
+ */
+function changelogItemReferences(markdown: string): ReadonlySet<string> {
+  const references = new Set<string>();
+  for (const pattern of CHANGELOG_ITEM_REFERENCE_PATTERNS) {
+    for (const match of markdown.matchAll(pattern)) references.add(match[1]!);
+  }
+  for (const match of markdown.matchAll(CHANGELOG_ISSUE_URL_PATTERN)) references.add(match[0].toLowerCase());
+  return references;
+}
+
+/** Read the tracker checkout's calendar tags, then each tag's published CHANGELOG.md once per batch. */
+export function readImportReleases(pmRoot: string, readChangelogs: (pmRoot: string, tags: readonly string[]) => Map<string, ReadonlySet<string>> = readImportReleaseChangelogs): ImportRelease[] {
   const result = spawnSync("git", ["-C", pmRoot, "for-each-ref", "--format=%(refname:short)%09%(creatordate:iso-strict)", "refs/tags"], { encoding: "utf8" });
   if (result.status !== 0) return [];
-  return result.stdout.trim().split("\n").flatMap(line => {
+  const releases = result.stdout.trim().split("\n").flatMap(line => {
     const [tag, date] = line.split("\t");
     return /^v?\d{4}\.\d{1,2}\.\d{1,2}$/.test(tag!) && Number.isFinite(Date.parse(date!)) ? [{ tag: tag!, date: date! }] : [];
   }).sort((a, b) => Date.parse(a.date) - Date.parse(b.date) || a.tag.localeCompare(b.tag));
+  // Read every candidate tag's changelog once for the whole import batch, never per issue.
+  const changelogs = readChangelogs(pmRoot, releases.map(release => release.tag));
+  return releases.map(release => ({ ...release, ...(changelogs.has(release.tag) ? { changelog: changelogs.get(release.tag)! } : {}) }));
+}
+
+/**
+ * Resolve each calendar tag's published CHANGELOG.md in one batch read; unreadable tags list nothing.
+ * @internal Exported as a test seam; production imports read the selected tracker checkout.
+ */
+export function readImportReleaseChangelogs(pmRoot: string, tags: readonly string[]): Map<string, ReadonlySet<string>> {
+  if (tags.length === 0) return new Map();
+  const batch = spawnSync("git", ["-C", pmRoot, "cat-file", "--batch"], {
+    input: `${tags.map(tag => `${tag}:CHANGELOG.md`).join("\n")}\n`, maxBuffer: 2 ** 30,
+  });
+  return batch.status === 0 ? parseReleaseChangelogBatch(batch.stdout, tags) : new Map();
+}
+
+/**
+ * Parse a `git cat-file --batch` response for requested `<tag>:CHANGELOG.md` objects.
+ * An absent changelog answers `<tag>:CHANGELOG.md missing` and lists nothing; a truncated
+ * or desynchronized tail stops the batch so the affected tags list nothing as well.
+ * @internal Exported as a test seam for synthesized batch responses.
+ */
+export function parseReleaseChangelogBatch(output: Buffer, tags: readonly string[]): Map<string, ReadonlySet<string>> {
+  const changelogs = new Map<string, ReadonlySet<string>>();
+  let offset = 0;
+  for (const tag of tags) {
+    const header = output.indexOf(10, offset);
+    if (header === -1) break;
+    const line = output.toString("latin1", offset, header);
+    offset = header + 1;
+    const entry = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(line);
+    if (!entry) continue;
+    const size = Number(entry[2]);
+    if (offset + size > output.length) break;
+    changelogs.set(tag, changelogItemReferences(output.toString("utf8", offset, offset + size)));
+    offset += size + 1;
+  }
+  return changelogs;
 }
 
 /** Select only the latest closure within GitHub's observed forward timestamp skew. */
@@ -575,8 +650,15 @@ export function validateImportLifetime(issue: Pick<GhIssue, "number" | "created_
   return closed;
 }
 
-/** Validate source lifetimes and assign the earliest release tag at or after the closure. */
-export function buildImportFidelity(issue: GhIssue, releases: readonly ImportRelease[], timeline: readonly unknown[]): ImportFidelity {
+/** A release owns the closure only when its published changelog references the item's pm id or the upstream issue locator. */
+function changelogListsItem(release: ImportRelease, issueUrl: string, itemId?: string): boolean {
+  // A tag whose CHANGELOG.md is missing or unreadable lists nothing: leaving the
+  // release unset is safer than guessing from dates alone.
+  return release.changelog !== undefined && ((itemId !== undefined && release.changelog.has(itemId)) || release.changelog.has(issueUrl.toLowerCase()));
+}
+
+/** Validate source lifetimes and assign the earliest release at or after the closure whose changelog lists the item. */
+export function buildImportFidelity(issue: GhIssue, releases: readonly ImportRelease[], timeline: readonly unknown[], itemId?: string): ImportFidelity {
   const closed = validateImportLifetime(issue);
   return {
     github_url: issue.html_url, github_number: issue.number, github_state: issue.state,
@@ -584,7 +666,13 @@ export function buildImportFidelity(issue: GhIssue, releases: readonly ImportRel
     github_created_at: issue.created_at, github_updated_at: issue.updated_at,
     github_closed_at: issue.state === "closed" ? issue.closed_at ?? "" : "",
     github_close_reason: issue.state === "closed" ? importCloseReason(issue, timeline) : "",
-    github_release: issue.state === "closed" && closed !== undefined ? releases.find(release => Date.parse(release.date) >= closed)?.tag ?? "" : "",
+    // The daily release flow prepares a tag's changelog before creating the tag, so
+    // a closure between preparation and tagging must not land in that release: only
+    // a tag whose published CHANGELOG.md actually references the item counts, and no
+    // candidate listing it leaves the release for the next cut to assign.
+    github_release: issue.state === "closed" && closed !== undefined
+      ? releases.find(release => Date.parse(release.date) >= closed && changelogListsItem(release, issue.html_url, itemId))?.tag ?? ""
+      : "",
   };
 }
 
