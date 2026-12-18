@@ -4121,7 +4121,8 @@ export async function prepareGithubImport(
   }
   const preserveContent = Boolean(match && !importerCreatedItem(match, repo, issue.number));
   const timeline = await fidelityContext.timeline(issue, repo, token);
-  const fidelity = buildImportFidelity(issue, fidelityContext.releases, timeline);
+  // The matched item's id tells release attribution which changelog entries list it.
+  const fidelity = buildImportFidelity(issue, fidelityContext.releases, timeline, match?.id);
   const targetStatus = mapState(issue.state, issue.state_reason);
   const conflict = match?.status && canonicalGithubStatus(match.status, fidelityContext.statuses) !== canonicalGithubStatus(targetStatus, fidelityContext.statuses) && (preserveContent || githubStatusIsTerminal(match.status, fidelityContext.statuses) || issue.state === "closed")
     ? { local: match.status, github: issue.state, rule: identity.linkOnly ? "preserve-provider-owner" : "github-source-wins" } : undefined;
