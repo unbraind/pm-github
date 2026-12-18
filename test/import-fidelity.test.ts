@@ -333,6 +333,16 @@ test("release changelog batch parsing reads blobs, skips missing entries and sto
   // pm-context-3 appears only in v2026.9.16's changelog under an older release's heading, so the 2026.9.16 release does not list it.
   assert.equal(changelogs.get("v2026.9.16")!.has("pm-context-3"), false);
   assert.equal(parseReleaseChangelogBatch(Buffer.alloc(0), ["v2026.9.1"]).size, 0);
+  // Zero-padded tags name unpadded pm-changelog headings (pm-ops v2026.12.07 → "## 2026.12.7 - ..."), and the reverse;
+  // a padded month must not match a different month (2026.1 vs 2026.10).
+  const padded = parseReleaseChangelogBatch(Buffer.concat([
+    Buffer.from(blob(`# Changelog\n\n${section("2026.12.7", "- Padded ([pm-context-4](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-4.toon))")}`)),
+    Buffer.from(blob(`# Changelog\n\n${section("2026.01.05", "- Unpadded ([pm-context-5](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-5.toon))")}`)),
+    Buffer.from(blob(`# Changelog\n\n${section("2026.10.5", "- Other month ([pm-context-6](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-6.toon))")}`)),
+  ]), ["v2026.12.07", "v2026.1.5", "v2026.1.05"]);
+  assert.equal(padded.get("v2026.12.07")!.has("pm-context-4"), true);
+  assert.equal(padded.get("v2026.1.5")!.has("pm-context-5"), true);
+  assert.equal(padded.get("v2026.1.05")!.has("pm-context-6"), false);
 });
 
 test("the release changelog reader fails closed outside a readable repository", () => {

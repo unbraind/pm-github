@@ -48,7 +48,7 @@ export interface ImportRelease {
    */
   readonly changelog?: ReadonlySet<string>;
 }
-/** Reads one tag's published CHANGELOG.md; undefined means unreadable, absent or not pm-managed. @internal Injectable seam. */
+/** Reads one tag's published CHANGELOG.md; undefined means unreadable, absent or not pm-managed. Injectable for tests. */
 export type ImportReleaseChangelogReader = (pmRoot: string, tag: string) => ReadonlySet<string> | undefined;
 /** Auditable desired source metadata, persisted beside the native lifecycle. */
 export interface ImportFidelity {
@@ -494,11 +494,13 @@ const PM_ITEM_FILE_LINK = /\/\w[\w.-]*\.toon(?![\w.-])/;
 const CHANGELOG_ISSUE_URL_PATTERN = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d*/g;
 
 /**
- * The `##` heading that opens a tag's own release section: the tag's version without its leading `v`, optionally in
- * `[...]`, and the heading may continue with ` - <date>` or other text after the version.
+ * The `##` heading that opens a tag's own release section: the tag's calendar version without its leading `v`,
+ * optionally in `[...]`, and the heading may continue with ` - <date>` or other text after the version. Month and day
+ * compare numerically: a zero-padded tag (`v2026.12.07`) names pm-changelog's `## 2026.12.7` heading, and the reverse.
  */
 function releaseSectionHeadingPattern(tag: string): RegExp {
-  const version = tag.replace(/^v/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const [year, month, day] = tag.replace(/^v/, "").split(".").map(Number);
+  const version = `${year}\\.0*${month}\\.0*${day}`;
   return new RegExp(`^## (?:\\[${version}\\]|${version})(?:[ \t].*)?$`, "m");
 }
 
