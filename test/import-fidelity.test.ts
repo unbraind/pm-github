@@ -318,10 +318,12 @@ test("release changelog batch parsing reads blobs, skips missing entries and sto
   const output = Buffer.concat([
     Buffer.from("v2026.9.1:CHANGELOG.md missing\n"),
     Buffer.from(blob("- Entry ([pm-context-1](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-1.toon))\n")),
-    Buffer.from(blob("- Fix (pm-context-2) and (https://github.com/unbraind/pm-context/issues/5)\n")),
+    Buffer.from(blob("- Fix (pm-context-2) and (https://github.com/unbraind/pm-context/issues/5)\n- Other ([pm-context-3](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-3.toon))\n")),
+    Buffer.from(blob("- Fixed a crash (https://github.com/unbraind/pm-context/issues/7)\n")),
     Buffer.from(`${sha} blob 4096\npartial`),
   ]);
-  const changelogs = parseReleaseChangelogBatch(output, ["v2026.9.1", "v2026.9.15", "v2026.9.16", "v2026.9.20"]);
+  // v2026.9.17 is a hand-written changelog (no tracker item link): not pm-managed, so it gets no entry.
+  const changelogs = parseReleaseChangelogBatch(output, ["v2026.9.1", "v2026.9.15", "v2026.9.16", "v2026.9.17", "v2026.9.20"]);
   assert.deepEqual([...changelogs.keys()], ["v2026.9.15", "v2026.9.16"]);
   assert.equal(changelogs.get("v2026.9.15")!.has("pm-context-1"), true);
   assert.equal(changelogs.get("v2026.9.16")!.has("pm-context-2"), true);
@@ -388,12 +390,12 @@ test("a closure after a tag's changelog was cut but before the tag was created l
   const id = (await listItems(pmRoot)).find(item => item.title === issue.title)!.id!;
   const reference = `- ${issue.title} ([${id}](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/${id}.toon))`;
   // Tag A publishes a changelog cut at 02:00Z without the item; the closure follows at 02:59Z, the tag at 03:14Z.
-  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work\n`);
+  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work ([pm-context-0](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-0.toon))\n`);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "CHANGELOG.md"]);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "changelog cut"],
     { GIT_AUTHOR_DATE: "2026-10-01T02:00:00Z", GIT_COMMITTER_DATE: "2026-10-01T03:14:00Z" });
   command(directory, "git", ["tag", "v2026.10.1"]);
-  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.2 - 2026-10-02\n\n### Fixed\n\n${reference}\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work\n`);
+  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.2 - 2026-10-02\n\n### Fixed\n\n${reference}\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work ([pm-context-0](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-0.toon))\n`);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "CHANGELOG.md"]);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "next cut"],
     { GIT_AUTHOR_DATE: "2026-10-02T03:00:00Z", GIT_COMMITTER_DATE: "2026-10-02T03:14:00Z" });
@@ -410,7 +412,7 @@ test("a hand-cleared release is not restored by a re-import whose tags never lis
   await importing(pmRoot, issue, true, false, []);
   const id = (await listItems(pmRoot)).find(item => item.title === issue.title)!.id!;
   // A tag whose changelog never lists the item used to claim it by date alone.
-  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work\n`);
+  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.10.1 - 2026-10-01\n\n### Fixed\n\n- Earlier work ([pm-context-0](https://github.com/unbraind/pm-context/blob/main/.agents/pm/issues/pm-context-0.toon))\n`);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "CHANGELOG.md"]);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "changelog cut"],
     { GIT_AUTHOR_DATE: "2026-10-01T02:00:00Z", GIT_COMMITTER_DATE: "2026-10-01T03:14:00Z" });
@@ -431,7 +433,7 @@ test("a hand-cleared release is not restored by a re-import whose tags never lis
   assert.equal(readFileSync(historyPath, "utf8"), before);
 }));
 
-test("tags without a published CHANGELOG.md leave the release unset instead of guessing from dates", async () => tracker(async (directory, pmRoot) => {
+test("tags without a pm-managed CHANGELOG.md keep the date rule", async () => tracker(async (directory, pmRoot) => {
   assert.deepEqual(readImportReleases(pmRoot), []);
   command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"],
     { GIT_AUTHOR_DATE: "2026-09-01T12:00:00Z", GIT_COMMITTER_DATE: "2026-09-01T12:00:00Z" });
@@ -443,7 +445,23 @@ test("tags without a published CHANGELOG.md leave the release unset instead of g
     html_url: "https://github.com/unbraind/pm-context/issues/11" };
   await importing(pmRoot, issue, true, false, []);
   const item = (await get((await listItems(pmRoot)).find(item => item.title === issue.title)!.id!, {}, { pmRoot })).item;
-  assert.equal(item.release ?? "", "");
+  assert.equal(item.release, "v2026.9.1");
+}));
+
+test("a hand-written CHANGELOG.md without tracker item links keeps the date rule", async () => tracker(async (directory, pmRoot) => {
+  writeFileSync(join(directory, "CHANGELOG.md"), `# Changelog\n\n## 2026.9.1\n\n- Fixed a crash (#3)\n`);
+  command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "CHANGELOG.md"]);
+  command(directory, "git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
+    { GIT_AUTHOR_DATE: "2026-09-01T12:00:00Z", GIT_COMMITTER_DATE: "2026-09-01T12:00:00Z" });
+  command(directory, "git", ["tag", "v2026.9.1"]);
+  const releases = readImportReleases(pmRoot);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0]!.changelog, undefined);
+  const issue = { ...recorded("pm-context-81"), number: 15, title: "Hand-written changelog window", closed_at: "2026-08-31T12:00:00Z", updated_at: "2026-08-31T12:00:00Z",
+    html_url: "https://github.com/unbraind/pm-context/issues/15" };
+  await importing(pmRoot, issue, true, false, []);
+  const item = (await get((await listItems(pmRoot)).find(item => item.title === issue.title)!.id!, {}, { pmRoot })).item;
+  assert.equal(item.release, "v2026.9.1");
 }));
 
 test("readImportReleases reads each tag's changelog once for the whole batch", async () => tracker(async (directory, pmRoot) => {
