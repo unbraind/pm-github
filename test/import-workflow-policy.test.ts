@@ -1595,12 +1595,16 @@ test("github_import_plan_drift prints no restore command for a foreign tombstone
   await run(source);
   const [owner] = (await listAllComplete({}, { pmRoot, noExtensions: true })).items;
   await runNativePm(directory, ["delete", owner!.id, "--force"]);
+  const history = getHistoryPath(pmRoot, owner!.id);
+  const tombstone = readFileSync(history);
   await assert.rejects(run({ ...source, title: "Later upstream title" }), (error: Error) => {
     assert.equal(Reflect.get(error, "code"), "github_import_plan_drift", error.message);
     assert.match(error.message, /reconcile the reserved identity/);
     assert.doesNotMatch(error.message, /pm restore/);
     return true;
   });
+  assert.deepEqual(readFileSync(history), tombstone);
+  assert.equal((await listRetainedGithubImportPlans(pmRoot)).length, 1, "a reservation keeps the original plan for reconciliation");
 });
 
 test("atomic import reports a guard denial and incomplete compensation after another writer edits an earlier mirror", async t => {
