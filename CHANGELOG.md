@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Move the release caller to the newest pm-ops daily-release pin ([pm-github-release-caller-contract](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-contract.toon))
+
+### Dependencies
+
+- Bump actions/setup-node from 7.0.0 to 7.2.0
+
 ## 2026.12.19 - 2026-12-19
 
 ### Fixed

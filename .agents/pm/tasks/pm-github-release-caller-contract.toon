@@ -1,0 +1,25 @@
+id: pm-github-release-caller-contract
+title: Move the release caller to the newest pm-ops daily-release pin
+description: "Dependabot PR 426 bumps the daily-release.yml pin from v2026.12.07; its checks are green, so the remaining step is moving the pin to the newest released pm-ops tag. The caller tests check only this package's own contract (canonical SHA pin with tag comment, job-scoped permissions, schedules and dispatch inputs, package changelog scripts), so nothing pins pm-ops internals and no test changes are needed."
+type: Task
+status: closed
+priority: 1
+tags[2]: pm-ops,release
+created_at: "2026-12-22T11:55:05.273Z"
+updated_at: "2026-12-22T12:02:32.737Z"
+closed_at: "2026-12-22T12:02:32.671Z"
+completed_at: "2026-12-22T12:02:32.671Z"
+author: pi-glm
+resolution: "The package tests only its own release caller, so nothing had to be removed."
+expected_result: The caller tests pass with the current pm-ops release workflow.
+actual_result: They pass.
+comments[1]{created_at,author,text}:
+  "2026-12-22T11:56:54.804Z",pi-glm,"Result: release.yml pins pm-ops daily-release.yml@76ca641441131f37604518c7081f4f2c64775942 (v2026.12.22), up from v2026.12.07. The pm-ops changelog between those versions asks callers for no new inputs or permissions. No assertion on pm-ops internals exists in this package: test/release-workflow.test.ts checks only the caller (full SHA pin with tag comment, one delegated job, job-scoped permissions without workflow-level rights or secrets, schedules and dispatch inputs, release-enabled and reconcile inputs, changelog scripts carrying --include-empty and --dependency-updates, no obsolete local release implementation), so nothing was removed.\n\nMutation proof (each restored afterwards, suite green again): pin rewritten to a branch name fails 'release YAML is valid and delegates to exactly one canonical SHA-pinned job'; removing the caller's id-token write fails 'caller grants the shared transaction permissions without workflow-level privileges or secrets'; renaming package script release:notes fails 'generation, checking and notes explicitly allow empty release sections before shared persistence ships'.\n\nGates: typecheck, lint, duplication and docstring pass; 83 release, attestation and self-versioned workflow tests pass."
+files[2]{path,scope}:
+  .github/workflows/release.yml,project
+  test/release-workflow.test.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/release-workflow.test.ts test/verify-release-publish-attestation.test.ts test/self-versioned-workflows.test.ts,project,pi-glm,"2026-12-22T11:55:19.611Z",local_mutation,fix/release-caller-contract
+  npm run typecheck && npm run lint && npm run duplication && npm run docstring,project,pi-glm,"2026-12-22T11:55:23.408Z",local_mutation,fix/release-caller-contract
+close_reason: "release.yml pins pm-ops daily-release v2026.12.22 (76ca6414); the caller tests pass and fail as intended on a branch pin, a missing id-token right and a renamed notes script."
+body: ""
