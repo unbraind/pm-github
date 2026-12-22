@@ -12,17 +12,14 @@
 
 ### Dependencies
 
-- Bump the dependencies group across 1 directory with 5 updates
+- Bump the dependencies group across 1 directory with 5 updates ([#433](https://github.com/unbraind/pm-github/pull/433))
+- Bump actions/setup-node from 7.0.0 to 7.2.0
 
 ## 2026.12.22 - 2026-12-22
 
 ### Other
 
 - Move the release caller to the newest pm-ops daily-release pin ([pm-github-release-caller-contract](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-contract.toon))
-
-### Dependencies
-
-- Bump actions/setup-node from 7.0.0 to 7.2.0
 
 ## 2026.12.19 - 2026-12-19
 
