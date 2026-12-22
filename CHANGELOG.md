@@ -5,6 +5,7 @@
 ### Other
 
 - Reuse the provider-identity field scan instead of the copy that jscpd 5.4.4 counts ([pm-github-f2w7](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-f2w7.toon))
+- Move the release caller to the newest pm-ops daily-release pin ([pm-github-release-caller-contract](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-contract.toon))
 
 ### Dependencies
 
