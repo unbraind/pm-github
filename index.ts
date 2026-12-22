@@ -2161,10 +2161,8 @@ async function readGithubImportHistory(pmRoot: string, id: string, journalOwns: 
 async function githubImportRestoreCommands(config: GithubImportRecoverySource): Promise<string[]> {
   const prior = new Set(config.entries.map(entry => entry.match?.id));
   const commands: string[] = [];
-  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId).catch((error: unknown) => {
-    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return undefined;
-    throw error;
-  });
+  // Without a readable journal no create can be attributed to this transaction, and the caller's general advice applies.
+  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId).catch(() => undefined);
   if (!journalOwns) return commands;
   for (const { id } of config.mutations.filter(row => row.op === "create" && !prior.has(row.id))) {
     const { entries, birth, isBirthDeletion } = await readGithubImportHistory(config.pmRoot, id, journalOwns);
