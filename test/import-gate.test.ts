@@ -504,7 +504,7 @@ test("gated recovery translates a foreign tombstone refusal from the SDK preview
       const mismatched = snapshot();
       await assert.rejects(() => runImport(repo, root, options), (error: Error) => {
         assert.equal(Reflect.get(error, "code"), "github_import_plan_drift");
-        assert.match(error.message, /Restore its original recorded plan before retrying/);
+        assert.match(error.message, /Keep both files, restore the one that changed, then retry/);
         assert.doesNotMatch(error.message, /pm restore/);
         return true;
       });

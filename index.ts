@@ -1967,7 +1967,7 @@ function githubImportTransactionLabel(transactionId: string, updateOnly?: boolea
 /** Translate a native plan conflict using only recovery evidence in the source tracker. */
 async function githubImportPlanDrift(conflict: GithubImportPlanConflict, source: GithubImportRecoverySource, label: string): Promise<GithubImportRecoveryError> {
   if (conflict === "mismatch") {
-    return new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
+    return new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations and an SDK journal that no longer match. Keep both files, restore the one that changed, then retry; no input was applied.`);
   }
   const commands = await githubImportRestoreCommands(source);
   const correction = commands.length
