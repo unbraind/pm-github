@@ -1950,6 +1950,32 @@ async function removeGithubImportPlan(pmRoot: string, transactionId: string): Pr
 /** Since 2026.12.9 the SDK checks these controls even for a read-only replay. */
 const githubImportControls = { createCompensation: "delete", createConflict: "adopt" } as const;
 
+type GithubImportPlanConflict = "reserved" | "mismatch";
+type GithubImportRecoverySource = Pick<GithubImportPlanRecord, "transactionId" | "entries" | "mutations"> & { pmRoot: string };
+
+/** Identify native conflicts that require retaining the producer's original plan. */
+function githubImportPlanConflict(code: string | undefined): GithubImportPlanConflict | undefined {
+  if (code === "item_identity_reserved" || code === "transaction_create_reserved") return "reserved";
+  if (code === "transaction_plan_mismatch") return "mismatch";
+}
+
+/** Name the transaction consistently in the commit and replay preview diagnostics. */
+function githubImportTransactionLabel(transactionId: string, updateOnly?: boolean): string {
+  return `${updateOnly ? "Refresh" : "Atomic GitHub import"} transaction ${transactionId}`;
+}
+
+/** Translate a native plan conflict using only recovery evidence in the source tracker. */
+async function githubImportPlanDrift(conflict: GithubImportPlanConflict, source: GithubImportRecoverySource, label: string): Promise<GithubImportRecoveryError> {
+  if (conflict === "mismatch") {
+    return new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
+  }
+  const commands = await githubImportRestoreCommands(source);
+  const correction = commands.length
+    ? `Run the following commands, then retry this same transaction with its recorded plan:\n${commands.join("\n")}`
+    : "Review the retained history and reconcile the reserved identity before retrying its recorded plan.";
+  return new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate an original target because its history reserves the identity. ${correction}`);
+}
+
 /** Finalize source metadata and commit one github-import transaction through the SDK. */
 async function commitGithubImportTransactionUnchecked(config: {
   pmRoot: string;
@@ -2054,14 +2080,13 @@ async function commitGithubImportTransactionUnchecked(config: {
       throwImportError(err, { preview: config.staged });
     }
     const sdkCode = importErrorCode(err);
-    const reservedIdentity = sdkCode === "item_identity_reserved" || sdkCode === "transaction_create_reserved";
-    const mismatchedPlan = sdkCode === "transaction_plan_mismatch";
+    const planConflict = githubImportPlanConflict(sdkCode);
     let compensating = false;
     // A committed legacy journal can still need source finalization. Annotation failures
     // are reported separately and never retain a committed item plan for replay.
     // Only known compensation or a failure before journal creation permits cleanup;
     // an unreadable journal cannot establish that recovery has finished.
-    if (!committed && !reservedIdentity && !mismatchedPlan) {
+    if (!committed && !planConflict) {
       const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")
         .then(contents => JSON.parse(contents) as SdkTransactionJournal)
         .catch(error => classifyImportError(error, ["ENOENT"]) === "recoverable-skip" ? undefined : null);
@@ -2072,7 +2097,7 @@ async function commitGithubImportTransactionUnchecked(config: {
       }
     }
     const msg = errorMessage(err);
-    const label = `${opts.updateOnly ? "Refresh" : "Atomic GitHub import"} transaction ${transactionId}`;
+    const label = githubImportTransactionLabel(transactionId, opts.updateOnly);
     if (compensating || isSdkCompensationFailure(err)) {
       const recovery = config.staged ? undefined
         : `${label}: compensation was incomplete. The tracker may contain partially applied state; retry to resume transaction ${transactionId}, then inspect its durable journal if recovery still fails.`;
@@ -2082,14 +2107,7 @@ async function commitGithubImportTransactionUnchecked(config: {
         ["github_import_owner_conflict", "github_identity_conflict"].includes(sdkCode ?? "")) {
       throwImportError(err, { preview: config.staged });
     }
-    if (mismatchedPlan) throw new GithubImportRecoveryError("github_import_plan_drift", `${label} has recorded mutations that no longer match its SDK journal. Restore its original recorded plan before retrying; changed input was not applied.`);
-    if (reservedIdentity) {
-      const commands = await githubImportRestoreCommands(config);
-      const correction = commands.length
-        ? `Run the following commands, then retry this same transaction with its recorded plan:\n${commands.join("\n")}`
-        : "Review the retained history and reconcile the reserved identity before retrying its recorded plan.";
-      throw new GithubImportRecoveryError("github_import_plan_drift", `${label} cannot recreate an original target because its history reserves the identity. ${correction}`);
-    }
+    if (planConflict) throw await githubImportPlanDrift(planConflict, config, label);
     if (committed) throw new CommandError(`${label} has a committed journal but source side data could not be finalized. Retry transaction ${transactionId}; nothing may be pushed. Underlying error: ${msg}`, EXIT_CODE.GENERIC_FAILURE, err);
     if (err instanceof Error && err.name === "WorkspaceTransactionInterruptedError") {
       throw new CommandError(
@@ -2140,10 +2158,14 @@ async function readGithubImportHistory(pmRoot: string, id: string, journalOwns: 
 }
 
 /** Render the exact restore command for each still-compensated create in the recorded batch. */
-async function githubImportRestoreCommands(config: Parameters<typeof commitGithubImportTransactionUnchecked>[0]): Promise<string[]> {
+async function githubImportRestoreCommands(config: GithubImportRecoverySource): Promise<string[]> {
   const prior = new Set(config.entries.map(entry => entry.match?.id));
   const commands: string[] = [];
-  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId);
+  const journalOwns = await readGithubImportJournalOwnership(config.pmRoot, config.transactionId).catch((error: unknown) => {
+    if (classifyImportError(error, ["ENOENT"]) === "recoverable-skip") return undefined;
+    throw error;
+  });
+  if (!journalOwns) return commands;
   for (const { id } of config.mutations.filter(row => row.op === "create" && !prior.has(row.id))) {
     const { entries, birth, isBirthDeletion } = await readGithubImportHistory(config.pmRoot, id, journalOwns);
     if (birth && isBirthDeletion(entries.at(-1))) {
@@ -4471,7 +4493,13 @@ async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImp
   const report = runCommandTrackerGate({ pmRoot });
   if (report.verdict === "pass") return;
   const mutations = githubImportSdkMutations(record);
-  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github", ...githubImportControls });
+  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github", ...githubImportControls })
+    .catch(async (error: unknown) => {
+      const conflict = githubImportPlanConflict(importErrorCode(error));
+      if (!conflict) throw error;
+      const label = githubImportTransactionLabel(record.transactionId, record.updateOnly !== false);
+      throw await githubImportPlanDrift(conflict, { ...record, pmRoot }, label);
+    });
   const workspace = await readGithubWorkspace(pmRoot);
   const records: readonly { index: number; execution: "applied" | "adopted" }[] | undefined =
     "records" in preview ? preview.records as readonly { index: number; execution: "applied" | "adopted" }[] : undefined;

@@ -6,14 +6,14 @@ status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#402"
 created_at: "2026-12-22T14:52:24.880Z"
-updated_at: "2026-12-22T15:53:47.391Z"
+updated_at: "2026-12-22T16:40:41.503Z"
 closed_at: "2026-12-22T15:53:47.331Z"
 completed_at: "2026-12-22T15:53:47.331Z"
 author: codex-sol
 resolution: "Import recovery keeps its guards on current pm-cli releases: a compensated create needs an explicit restore, a foreign tombstone keeps the recovery plan, and both published journal formats are verified exactly."
 expected_result: "The same recovery refusals on pm-cli 2026.10.23, 2026.12.7 and 2026.12.20."
 actual_result: The packaged extension passed all three safety scenarios on each of the three releases with a fake API.
-comments[10]{created_at,author,text}:
+comments[12]{created_at,author,text}:
   "2026-12-22T14:52:49.680Z",codex-sol,"Investigating #402 on the published SDKs. Compare journal controls, transaction step identity, create compensation and body gate inputs, then rerun the packaged importer against real scratch trackers and the repository fakes. Keep the peer range and refusal assertions."
   "2026-12-22T14:56:01.472Z",codex-sol,"Reproduced 11 failures across five files on 2026.12.20. The published dist/sdk/item-transaction.js and workspace-transaction.js change between 2026.12.8 and .9 and remain identical at .14 and .20. The new create disposition reapplied automatically restores a step-owned deletion. Original retry returned success without an explicit operator restore, a real lost refusal. A foreign tombstone still refuses, now as transaction_create_reserved. The terminal checks hit the Git gate and dirty-body preview refuses mismatched controls before scanning. Node 22 also took the Git gate."
   "2026-12-22T14:58:56.576Z",codex-sol,"Cause 1. Native create retry at .9+ now reports disposition reapplied. npm pack baseline on .20 with one fake issue, throw at step_recorded and compensating, then resume: create, delete, restore, import and the saved plan vanished. This violates our explicit restore contract. The SDK supplies a synthetic before document without an id for a deleted target. Resolve the after id and refuse implicit restore of a missing create under the native lock. Previous function fails atomic.test.ts and all three compensated create cases with missing rejection. Fixed .20 passes all four including exact restore, changed version, foreign ABA and repeated retry with byte-identical history. No SDK defect inferred."
@@ -24,6 +24,8 @@ comments[10]{created_at,author,text}:
   "2026-12-22T15:25:10.432Z",codex-sol,"Verified the release boundary using packed originals and npm pack SDKs: the compensation and foreign tombstone scenarios, prepared stale body, terminal receipt, gated restore and deletion-before-publication pass on .8 and fail on .9. Git-backed restored adoption still refuses on both. The fixed floor consumer passes the repeated-compensation case and all four stale-body cases after matching its own development pin. All five linked commands passed via pm test --run --progress, 15 cases with no skips. Additional shared-store privacy scan reports the seven identity findings on four commits already described in #418. No ref contains any of the four. Checking branch history separately without changing the store."
   "2026-12-22T15:46:17.683Z",codex-sol,"Final source checks on 2026.12.20 and 2026.12.7 with Node 24, CI quick depth and one file per node --test --test-concurrency=1 invocation: atomic 11, import-workflow-policy 148, review-round3-identity 53, round-seventeen 57, import-gate 86. Each host passed 355/355, no skips. CI depth registers 25 of the 50 workflow cases. The separate minimum-sdk-consumer test also passed installation, authored and declaration type checks, and four stale-body replays on 2026.10.23. Identity inventory passed, no tracked build output. No full suite, coverage or remote publication."
   "2026-12-22T15:53:45.499Z",claude-orchestrator,"Orchestrator review of 227bf42: read the complete source diff. With the new restore guard disabled, the test for incomplete compensation in test/atomic.test.ts fails; with it, 11 of 11 pass. The guard and the plan retention fix are the two real losses of protection; the other two causes were false refusals."
+  "2026-12-22T16:18:10.537Z",codex-sol,"Follow-up for #436 on base 920c0d1. The new import-gate regression leaves a prepared create plan, reserves its target by native foreign create and delete, and adds an unrelated synthetic path finding to make the first Git scan fail. Before the fix it reports raw transaction_create_reserved on 2026.12.20 and item_identity_reserved on 2026.12.7. Both now pass with github_import_plan_drift and the same reconciliation text as the commit path. The fixture verifies no restore instruction, provider request or durable tracker change, including the saved plan and native journal. It also checks a mismatched native journal and a retained plan whose source journal is absent. Shared translation reads only source history for restore guidance. Terminal receipt validation continues to fail closed. Both import SDK commit routes converge on the existing handler. Discussion preview handles native refusal in its own report, and identity repair commits and previews submit update rows under a separate namespace and approval contract."
+  "2026-12-22T16:40:41.502Z",codex-sol,"Follow-up verification. With only the replay preview catch removed in a disposable copy, the new test fails with transaction_create_reserved again. The fixed regression passes on 2026.12.20 and 2026.12.7 and through pm test --run --progress. On 2026.12.20, separate node --test --test-concurrency=1 invocations at CI quick depth passed atomic 11, import-workflow-policy 148, review-import-identity 35, review-round3-identity 53, round-seventeen 57 and import-gate 87. Total 391, zero failures or skips. Build, build:test, typecheck, lint, docstring, duplication, regenerated ownership inventory and changelog:check passed. The tracker item remains closed."
 files[7]{path,scope}:
   import-ownership.ts,project
   index.ts,project
@@ -32,12 +34,13 @@ files[7]{path,scope}:
   test/import-workflow-policy.test.ts,project
   test/review-round3-identity.test.ts,project
   test/round-seventeen.test.ts,project
-tests[5]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[6]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-concurrency=1 --test-name-pattern=\"incomplete compensation is reported\" test/atomic.test.ts",project,codex-sol,"2026-12-22T14:57:10.124Z",local_mutation,fix/import-recovery-current-host
   node --test --test-concurrency=1 --test-name-pattern=github_import_plan_drift test/import-workflow-policy.test.ts,project,codex-sol,"2026-12-22T15:01:17.176Z",local_mutation,fix/import-recovery-current-host
   "node --test --test-concurrency=1 --test-name-pattern=\"gated stale-body recovery checks\" test/import-gate.test.ts",project,codex-sol,"2026-12-22T15:02:11.821Z",local_mutation,fix/import-recovery-current-host
   "node --test --test-concurrency=1 --test-name-pattern=\"gated recovery retires|completed import recovery requires\" test/review-round3-identity.test.ts",project,codex-sol,"2026-12-22T15:03:54.669Z",local_mutation,fix/import-recovery-current-host
   "node --test --test-concurrency=1 --test-name-pattern=\"a recovered target deleted\" test/round-seventeen.test.ts",project,codex-sol,"2026-12-22T15:03:58.349Z",local_mutation,fix/import-recovery-current-host
+  "node --test --test-concurrency=1 --test-name-pattern=\"gated recovery translates\" test/import-gate.test.ts",project,codex-sol,"2026-12-22T16:39:06.611Z",local_mutation,fix/import-recovery-current-host
 docs[1]{path,scope}:
   docs/identity-ownership-inventory.md,project
 close_reason: Reviewed by the orchestrator at 227bf42; 355 tests pass on pm-cli 2026.12.7 and on 2026.12.20.

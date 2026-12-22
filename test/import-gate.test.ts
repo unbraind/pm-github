@@ -23,15 +23,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { init, comments, create, get, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { init, comments, create, deleteItem, get, getItemPath, mutateItem, readSettings, normalizeItemId, readLocatedItem, serializeItemDocument, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
 import extension, {
   CommandError,
   deriveAtomicItemId,
   importGithubAtomic,
+  listRetainedGithubImportPlans,
   scanGithubImportPreflight,
   parseImportOptions,
+  runCommandTrackerGate,
   runImport,
   verifyImportPlanCompleteness,
   verifyImportIdempotency,
@@ -449,6 +451,77 @@ for (const mode of ["prepared", "prepared with public body", "step_applied", "co
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
   });
 }
+
+test("gated recovery translates a foreign tombstone refusal from the SDK preview", async () => {
+  const { root, base } = initSyncRepo();
+  const pmRoot = path.join(root, ".agents/pm");
+  const repo = "acme/widgets";
+  try {
+    const incoming = issue(46, "Pending mirror", "Public body");
+    const options = parseImportOptions({ gate: true, atomic: true });
+    await withMockGithub(githubHandler([incoming]), async server => {
+      await assert.rejects(() => runImport(repo, root, options, {
+        commitAtomic: (tracker, repository, entries) => importGithubAtomic(tracker, repository, entries, {
+          onTransition: ({ transition }) => {
+            if (transition === "prepared") throw new WorkspaceTransactionInterruptedError("Stop before the create");
+          },
+        }),
+      }), /was interrupted/);
+      const [record] = await listRetainedGithubImportPlans(pmRoot);
+      const [number, id] = record!.itemIds![0]!;
+      assert.equal(number, incoming.number);
+      await create({ id, type: "Issue", title: "Native item", author: "fixture" }, { pmRoot });
+      await deleteItem(id, { force: true, author: "fixture" }, { pmRoot });
+      const unrelated = (await create({ type: "Task", title: "Local work", body: "Public body" }, { pmRoot })).item;
+      const unrelatedPath = getItemPath(pmRoot, unrelated.type, unrelated.id);
+      fs.writeFileSync(unrelatedPath, fs.readFileSync(unrelatedPath, "utf8").replace("Public body", "/" + "tmp/dirty-gate-fixture"));
+      assert.notEqual(runCommandTrackerGate({ pmRoot }).verdict, "pass", "recovery must enter the SDK preview");
+
+      /** Compare durable tracker bytes, including both transaction files, and ignore derived caches. */
+      const snapshot = () => fs.readdirSync(pmRoot, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile())
+        .map(entry => path.relative(pmRoot, path.join(entry.parentPath, entry.name)))
+        .filter(file => !["runtime", "locks", "search"].includes(file.split(path.sep)[0]!))
+        .sort()
+        .map(file => [file, fs.readFileSync(path.join(pmRoot, file))]);
+      const before = snapshot();
+      const requests = server.requests.length;
+      let guidance: string | undefined;
+      await assert.rejects(() => runImport(repo, root, options), (error: Error) => {
+        assert.equal(Reflect.get(error, "code"), "github_import_plan_drift");
+        assert.match(error.message, /reconcile the reserved identity/);
+        assert.doesNotMatch(error.message, /pm restore/);
+        guidance = error.message;
+        return true;
+      });
+      assert.deepEqual(snapshot(), before, "preview refusal must preserve the plan, journal and tracker");
+
+      const journalPath = path.join(pmRoot, "transactions", "sdk", `${record!.transactionId}.json`);
+      const originalJournal = fs.readFileSync(journalPath);
+      const journal = JSON.parse(originalJournal.toString()) as { stepIds: string[] };
+      journal.stepIds[0] += "-different";
+      fs.writeFileSync(journalPath, JSON.stringify(journal));
+      const mismatched = snapshot();
+      await assert.rejects(() => runImport(repo, root, options), (error: Error) => {
+        assert.equal(Reflect.get(error, "code"), "github_import_plan_drift");
+        assert.match(error.message, /Restore its original recorded plan before retrying/);
+        assert.doesNotMatch(error.message, /pm restore/);
+        return true;
+      });
+      assert.deepEqual(snapshot(), mismatched);
+      fs.writeFileSync(journalPath, originalJournal);
+
+      await assert.rejects(() => runImport(repo, root, parseImportOptions({ atomic: true })), {
+        code: "github_import_plan_drift", message: guidance,
+      });
+      fs.rmSync(journalPath);
+      const withoutJournal = snapshot();
+      await assert.rejects(() => runImport(repo, root, options), { code: "github_import_plan_drift", message: guidance });
+      assert.deepEqual(snapshot(), withoutJournal, "a disposable preview must not create a source journal");
+      assert.equal(server.requests.length, requests, "recovery must refuse before fetching");
+    });
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
 
 test("gated import refuses the unsafe replacement body before writing", async () => {
   const { root, base, git } = initSyncRepo();
