@@ -12,7 +12,8 @@
 
 ### Dependencies
 
-- Bump the dependencies group across 1 directory with 5 updates
+- Bump the dependencies group across 1 directory with 5 updates ([#433](https://github.com/unbraind/pm-github/pull/433))
+- Bump actions/setup-node from 7.0.0 to 7.2.0
 
 ## 2026.12.22 - 2026-12-22
 
