@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Preserve atomic import recovery guards across pm-cli transaction changes ([pm-github-q6dc](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-q6dc.toon))
+
 ## 2026.12.22 - 2026-12-22
 
 ### Other
