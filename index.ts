@@ -1947,6 +1947,9 @@ async function removeGithubImportPlan(pmRoot: string, transactionId: string): Pr
   await syncGithubStatePath(importPlanDir(pmRoot), true);
 }
 
+/** Since 2026.12.9 the SDK checks these controls even for a read-only replay. */
+const githubImportControls = { createCompensation: "delete", createConflict: "adopt" } as const;
+
 /** Finalize source metadata and commit one github-import transaction through the SDK. */
 async function commitGithubImportTransactionUnchecked(config: {
   pmRoot: string;
@@ -1992,7 +1995,7 @@ async function commitGithubImportTransactionUnchecked(config: {
       // commitItemMutations contract independently snapshots and version-
       // restores every UPDATE and CLOSE step (covered by the mixed rollback
       // integration test below this implementation).
-      createCompensation: "delete",
+      ...githubImportControls,
       onTransition: async context => {
         if (!ownsFinalization && context.transition === "committing") await finalizeLegacy(true);
         await opts.onTransition?.(context);
@@ -2739,7 +2742,7 @@ async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlan
   const mutations = githubImportSdkMutations(record);
   if (!isDeepStrictEqual(journal.recoveryData, { kind: "item-mutations-v1", createCompensation: "delete", mutations })) return false;
   try {
-    const preview = await sdkPreviewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations });
+    const preview = await sdkPreviewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations, ...githubImportControls });
     return preview.state === "replayed_committed_plan";
   } catch {
     throw new GithubImportRecoveryError("github_import_plan_drift",
@@ -4462,7 +4465,7 @@ async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImp
   const report = runCommandTrackerGate({ pmRoot });
   if (report.verdict === "pass") return;
   const mutations = githubImportSdkMutations(record);
-  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github" });
+  const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github", ...githubImportControls });
   const workspace = await readGithubWorkspace(pmRoot);
   const records: readonly { index: number; execution: "applied" | "adopted" }[] | undefined =
     "records" in preview ? preview.records as readonly { index: number; execution: "applied" | "adopted" }[] : undefined;

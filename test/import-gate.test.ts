@@ -422,6 +422,8 @@ for (const mode of ["prepared", "prepared with public body", "step_applied", "co
       const plans = path.join(pmRoot, "transactions", "pm-github");
       const saved = fs.readdirSync(plans);
       assert.equal(saved.length, 1);
+      const journal = path.join(pmRoot, "transactions", "sdk", saved[0]!);
+      const checkpoint = fs.readFileSync(journal);
       if (interruption === "step_applied" || interruption === "committed") {
         const updated = fs.readFileSync(file, "utf8");
         assert.ok(updated.includes(incoming.body!));
@@ -430,11 +432,13 @@ for (const mode of ["prepared", "prepared with public body", "step_applied", "co
         await assert.rejects(() => runImport("acme/widgets", root, options, source), /FAIL before write/);
         assert.equal(fs.readFileSync(file, "utf8"), retained);
         assert.deepEqual(fs.readdirSync(plans), saved);
+        assert.deepEqual(fs.readFileSync(journal), checkpoint, "the failed gate must not advance native recovery");
       } else {
         if (mode === "prepared") {
           assert.equal(git(["add", "--", relative]).status, 0);
           await assert.rejects(() => runImport("acme/widgets", root, options, source), /FAIL before write/);
           assert.deepEqual(fs.readdirSync(plans), saved);
+          assert.deepEqual(fs.readFileSync(journal), checkpoint, "a staged leak must leave the retry position unchanged");
           assert.equal(git(["reset", "HEAD", "--", relative]).status, 0);
         }
         const recovered = await runImport("acme/widgets", root, options, source);
