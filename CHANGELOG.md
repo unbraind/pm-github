@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Bump the dependencies group across 1 directory with 5 updates
+
 ## 2026.12.19 - 2026-12-19
 
 ### Fixed

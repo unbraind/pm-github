@@ -256,6 +256,14 @@ function locators(value: unknown, canonicalize = true): string[] {
   });
 }
 
+/** Field names that carry a linear, jira or ado identity value. */
+const PROVIDER_IDENTITY_FIELD = /^(linear|jira|ado)_(?:.*_)?(?:id|key|url|identifier)$/i;
+
+/** Entries whose key names a provider identity and whose value is present. */
+export function providerIdentityEntries(item: Record<string, unknown>): readonly (readonly [string, unknown])[] {
+  return Object.entries(item).filter(([key, value]) => PROVIDER_IDENTITY_FIELD.test(key) && Boolean(value) && (typeof value !== "string" || value.trim() !== ""));
+}
+
 /** Copied body text and labels cannot transfer an established GitHub import to another owner. */
 function copiedProviderMarkersOwnItem(item: PmItem): boolean {
   return item.github_link_only !== false && !githubOwnershipClaims(item).direct;
@@ -263,9 +271,7 @@ function copiedProviderMarkersOwnItem(item: PmItem): boolean {
 
 /** Extract declared provider fields and the description/body markers used by provider exporters. */
 function providerProvenance(item: PmItem): string {
-  const identities = new Set(Object.entries(item).filter(([key, value]) =>
-    /^(linear|jira|ado)_(?:.*_)?(?:id|key|url|identifier)$/i.test(key) && Boolean(value) &&
-    (typeof value !== "string" || value.trim() !== "")).map(([key]) => key));
+  const identities = new Set(providerIdentityEntries(item).map(([key]) => key));
   const declared = identities.size > 0 || (copiedProviderMarkersOwnItem(item) && item.tags?.some(tag => /^(linear|jira|ado):/i.test(tag))) ||
     Object.entries(item).some(([key, value]) => /^(provider|source|provenance)$/i.test(key) && (typeof value === "string"
       ? /^(?:pm-)?(?:linear|jira|ado)$/i.test(value.trim())
