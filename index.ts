@@ -2740,7 +2740,13 @@ async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlan
     .catch(() => undefined);
   if (journal?.status !== "committed" || journal.transactionId !== record.transactionId) return false;
   const mutations = githubImportSdkMutations(record);
-  if (!isDeepStrictEqual(journal.recoveryData, { kind: "item-mutations-v1", createCompensation: "delete", mutations })) return false;
+  // Accept exactly the released shapes. A partial control set, another
+  // namespace or extra fields cannot authorize skipping the Git write gate.
+  const legacy = { kind: "item-mutations-v1", createCompensation: githubImportControls.createCompensation, mutations };
+  if (!isDeepStrictEqual(journal.recoveryData, legacy)) {
+    const idPrefix = sdkNormalizeItemId("", (await sdkReadSettings(pmRoot)).id_prefix);
+    if (!isDeepStrictEqual(journal.recoveryData, { ...legacy, ...githubImportControls, idPrefix })) return false;
+  }
   try {
     const preview = await sdkPreviewItemMutations({ pmRoot, transactionId: record.transactionId, author: "pm-github", mutations, ...githubImportControls });
     return preview.state === "replayed_committed_plan";
