@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Preserve atomic import recovery guards across pm-cli transaction changes ([pm-github-q6dc](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-q6dc.toon))
+
 ### Other
 
 - Move the release caller to the newest pm-ops daily-release pin ([pm-github-release-caller-contract](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-contract.toon))

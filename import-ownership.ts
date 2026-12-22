@@ -421,7 +421,8 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
   const byId = new Map(targets.map(target => [target.id, target]));
   const scope = { root, targets, snapshot, active: true };
   return withGithubOwnershipHooks(pmRoot, "github-import-owner", "github-owner-delegate", async context => {
-    const id = (context.before ?? context.after)?.metadata.id;
+    // Restoring a deleted item supplies a synthetic before document with no id.
+    const id = context.before?.metadata.id ?? context.after?.metadata.id;
     const target = id && byId.get(id);
     if (target) {
       try {
@@ -444,6 +445,12 @@ async function withGithubImportOwnersUnderLease<T>(pmRoot: string, targets: read
           if (observed && observed !== work) observed.corpusReads = (observed.corpusReads ?? 0) + 1;
           return buildGithubOwnershipIndex(items, targets.map(target => target.repo));
         });
+        // Since 2026.12.9 a create can restore its own compensated deletion.
+        // Require an explicit restore, while allowing normal update rollback.
+        if (target.allowCreate && context.operation === "restore" && !peers.byId.has(target.id)) {
+          throw new PmCliError(`Explicitly restore the compensated create ${target.id} before retrying.`,
+            EXIT_CODE.CONFLICT, { code: "item_identity_reserved" });
+        }
         target.verifyPeers?.(peers, context.before ? { ...context.before.metadata, body: context.before.body } : undefined, after);
         for (const related of target.related ?? []) {
           const item = peers.byId.get(related.id);
