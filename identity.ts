@@ -10,7 +10,7 @@ import {
 } from "@unbrained/pm-cli/sdk";
 import { readRefreshItems } from "./refresh.ts";
 import { buildGithubOwnershipIndex, ownershipStateOf } from "./import-ownership.ts";
-import { serializeImportTags, githubLinkReferences, legacyGithubDescriptionIdentity } from "./import-fidelity.ts";
+import { serializeImportTags, githubLinkReferences, legacyGithubDescriptionIdentity, providerIdentityEntries } from "./import-fidelity.ts";
 
 /** Full certified metadata plus the explicitly requested body projection. */
 type IdentityItem = ItemMetadata & { body: string };
@@ -49,7 +49,7 @@ function graph(items: readonly IdentityItem[]): { nodes: IdentityNode[]; edges: 
   const index = buildGithubOwnershipIndex(items);
   for (const item of items) {
     const id = item.id!;
-    const providers = [...new Set(Object.entries(item).filter(([key, value]) => /^(linear|jira|ado)_(?:.*_)?(?:id|key|url|identifier)$/i.test(key) && Boolean(value) && (typeof value !== "string" || value.trim() !== "")).map(([key]) => key.split("_")[0]!.toLowerCase()))].sort();
+    const providers = [...new Set(providerIdentityEntries(item).map(([key]) => key.split("_")[0]!.toLowerCase()))].sort();
     const claims: IdentityEdge[] = [];
     for (const tag of item.tags) if (/^gh:[^/\s]+\/[^#\s]+#[1-9]\d*$/i.test(tag)) claims.push({ item: id, identity: identity(tag), source: "tag", strength: "mention" });
     const ownership = ownershipStateOf(index, item);
