@@ -231,7 +231,19 @@ test("gated recovery retires a verified terminal receipt without replaying track
   const withoutProof = durable();
   await assert.rejects(recover, /not inside a Git work tree/);
   assert.deepEqual(durable(), withoutProof);
-  const terminal = JSON.parse(originalJournal) as { stepIds: string[]; completedStepIds: string[] };
+  const terminal = JSON.parse(originalJournal) as { stepIds: string[]; completedStepIds: string[]; recoveryData: { mutations: unknown[] } };
+  const legacy = { kind: "item-mutations-v1", mutations: terminal.recoveryData.mutations, createCompensation: "delete" };
+  const current = { ...legacy, createConflict: "adopt", idPrefix: "fixture-" };
+  for (const recoveryData of [
+    { ...legacy, createConflict: "adopt" }, { ...legacy, idPrefix: "fixture-" },
+    { ...current, createConflict: "refuse" }, { ...current, idPrefix: "other-" },
+    { ...current, createCompensation: "close" }, { ...current, unknownControl: true },
+  ]) {
+    writeFileSync(journal, JSON.stringify({ ...terminal, recoveryData }));
+    const before = durable();
+    await assert.rejects(recover, /not inside a Git work tree/);
+    assert.deepEqual(durable(), before, "Unverified controls cannot retire the plan");
+  }
   for (const damaged of [
     { ...terminal, completedStepIds: [] },
     { ...terminal, completedStepIds: [...terminal.completedStepIds, terminal.completedStepIds[0]] },
@@ -242,12 +254,15 @@ test("gated recovery retires a verified terminal receipt without replaying track
     await assert.rejects(recover, { code: "github_import_plan_drift" });
     assert.deepEqual(durable(), before, "An invalid native journal cannot retire its recovery receipt");
   }
-  writeFileSync(journal, originalJournal);
-  const before = durable();
-  await assert.rejects(recover, /not inside a Git work tree/);
-  const { [`transactions/pm-github/${name}`]: retired, ...documents } = before;
-  assert.ok(retired);
-  assert.deepEqual(durable(), documents, "The terminal path may retire only its own operational receipt");
+  for (const receipt of [originalJournal, ...[legacy, current].map(recoveryData => JSON.stringify({ ...terminal, recoveryData }))]) {
+    writeFileSync(file, JSON.stringify(record));
+    writeFileSync(journal, receipt);
+    const before = durable();
+    await assert.rejects(recover, /not inside a Git work tree/);
+    const { [`transactions/pm-github/${name}`]: retired, ...documents } = before;
+    assert.ok(retired);
+    assert.deepEqual(durable(), documents, "The terminal path may retire only its own operational receipt");
+  }
 }));
 
 for (const route of ["gated API", "gated command", "ungated API", "legacy API"] as const) {

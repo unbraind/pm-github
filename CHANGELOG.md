@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- Preserve atomic import recovery guards across pm-cli transaction changes ([pm-github-q6dc](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-q6dc.toon))
+
+### Other
+
+- Reuse the provider-identity field scan instead of the copy that jscpd 5.4.4 counts ([pm-github-f2w7](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-f2w7.toon))
+
+### Dependencies
+
+- Bump the dependencies group across 1 directory with 5 updates
+
+## 2026.12.22 - 2026-12-22
+
 ### Other
 
 - Move the release caller to the newest pm-ops daily-release pin ([pm-github-release-caller-contract](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-release-caller-contract.toon))

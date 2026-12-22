@@ -420,6 +420,11 @@ test("incomplete compensation is reported as potentially partial and resumable",
     assert.equal(originalPlan.entries[0]!.title, "Original recovery plan");
     assert.equal(itemCount(root), 0);
     const originalId = originalPlan.itemIds![0]![1];
+    const historyPath = sdk.getHistoryPath(root, originalId);
+    const deleted = fs.readFileSync(historyPath);
+    await assert.rejects(() => importGithubAtomic(root, "acme/widgets", [entry(50, "Another retry")]), { code: "github_import_plan_drift" });
+    assert.deepEqual(fs.readFileSync(historyPath), deleted, "retry cannot silently restore a compensated creation");
+    assert.equal(itemCount(root), 0);
     await sdk.restore(originalId, "1", { author: "fixture", message: "Explicitly restore original transaction birth" }, { pmRoot: root });
     const recovered = await importGithubAtomic(root, "acme/widgets", [entry(50, "Changed retry input")]);
     assert.equal(recovered.transactionId, pending[0]!.transactionId);

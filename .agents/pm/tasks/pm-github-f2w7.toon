@@ -1,0 +1,26 @@
+id: pm-github-f2w7
+title: Reuse the provider-identity field scan instead of the copy that jscpd 5.4.4 counts
+description: ""
+type: Task
+status: closed
+priority: 2
+tags[1]: "gh:unbraind/pm-github#433"
+created_at: "2026-12-22T12:36:56.596Z"
+updated_at: "2026-12-22T12:41:47.350Z"
+closed_at: "2026-12-22T12:41:47.323Z"
+completed_at: "2026-12-22T12:41:47.323Z"
+author: pi-glm
+resolution: One shared provider-identity scan; no threshold or ignore was changed.
+expected_result: The duplication gate passes.
+actual_result: 0 duplicated lines over 40 modules.
+comments[1]{created_at,author,text}:
+  "2026-12-22T12:38:22.677Z",pi-glm,"jscpd 5.4.4, pulled in by the dependency-group bump, counts clones of exactly one line of 57 tokens, and the release gate failed at 0.0% over the 0.0% threshold on identity.ts:52 versus import-fidelity.ts:266-268: both scanned item entries for the same linear/jira/ado identity-field pattern. import-fidelity.ts now exports providerIdentityEntries, and identity.ts imports it instead of copying the filter. The generated identity-ownership inventory ledger was regenerated for the shifted line anchors. Revert proof: restoring identity.ts and import-fidelity.ts to HEAD makes npm run duplication report the clone and exit non-zero; with the fix it reports 40 authored modules, 19354 lines, zero duplicated lines. typecheck, lint and the docstring gate (42 files, 458 declarations) pass. Focused tests: identity, import-fidelity, import-ownership and identity-inventory pass 122/122 after a fresh build (the earlier failures were stale dist/ behaviour). The full release:check suite is left to the PR's CI."
+files[3]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  identity.ts,project
+  import-fidelity.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run duplication,project,pi-glm,"2026-12-22T12:38:19.069Z",local_mutation,dependabot/npm_and_yarn/dependencies-f18dc92827
+  node --test --test-concurrency=2 test/identity.test.ts test/import-fidelity.test.ts test/import-ownership.test.ts test/identity-inventory.test.ts,project,pi-glm,"2026-12-22T12:38:20.839Z",local_mutation,dependabot/npm_and_yarn/dependencies-f18dc92827
+close_reason: identity.ts reuses providerIdentityEntries from import-fidelity.ts; the duplication gate reports zero duplicated lines with jscpd 5.4.4 and the related suites pass.
+body: ""
