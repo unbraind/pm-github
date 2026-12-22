@@ -509,6 +509,12 @@ test("gated recovery translates a foreign tombstone refusal from the SDK preview
         return true;
       });
       assert.deepEqual(snapshot(), mismatched);
+
+      // A journal the SDK refuses is not a plan conflict: its own error must reach the caller.
+      fs.writeFileSync(journalPath, JSON.stringify({ ...JSON.parse(originalJournal.toString()), schemaVersion: 999 }));
+      const refused = snapshot();
+      await assert.rejects(() => runImport(repo, root, options), { code: "transaction_journal_invalid" });
+      assert.deepEqual(snapshot(), refused);
       fs.writeFileSync(journalPath, originalJournal);
 
       await assert.rejects(() => runImport(repo, root, parseImportOptions({ atomic: true })), {
