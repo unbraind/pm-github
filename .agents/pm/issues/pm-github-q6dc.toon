@@ -6,19 +6,23 @@ status: in_progress
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#402"
 created_at: "2026-12-22T14:52:24.880Z"
-updated_at: "2026-12-22T14:58:56.577Z"
+updated_at: "2026-12-22T15:01:21.576Z"
 assignee: codex-sol
 claim_principal: codex-sol
 author: codex-sol
-comments[3]{created_at,author,text}:
+comments[4]{created_at,author,text}:
   "2026-12-22T14:52:49.680Z",codex-sol,"Investigating #402 on the published SDKs. Compare journal controls, transaction step identity, create compensation and body gate inputs, then rerun the packaged importer against real scratch trackers and the repository fakes. Keep the peer range and refusal assertions."
   "2026-12-22T14:56:01.472Z",codex-sol,"Reproduced 11 failures across five files on 2026.12.20. The published dist/sdk/item-transaction.js and workspace-transaction.js change between 2026.12.8 and .9 and remain identical at .14 and .20. The new create disposition reapplied automatically restores a step-owned deletion. Original retry returned success without an explicit operator restore, a real lost refusal. A foreign tombstone still refuses, now as transaction_create_reserved. The terminal checks hit the Git gate and dirty-body preview refuses mismatched controls before scanning. Node 22 also took the Git gate."
   "2026-12-22T14:58:56.576Z",codex-sol,"Cause 1. Native create retry at .9+ now reports disposition reapplied. npm pack baseline on .20 with one fake issue, throw at step_recorded and compensating, then resume: create, delete, restore, import and the saved plan vanished. This violates our explicit restore contract. The SDK supplies a synthetic before document without an id for a deleted target. Resolve the after id and refuse implicit restore of a missing create under the native lock. Previous function fails atomic.test.ts and all three compensated create cases with missing rejection. Fixed .20 passes all four including exact restore, changed version, foreign ABA and repeated retry with byte-identical history. No SDK defect inferred."
-files[2]{path,scope}:
+  "2026-12-22T15:01:21.572Z",codex-sol,"Cause 2. A native delete by another writer reserves the id. Through 2026.12.8 the SDK returned item_identity_reserved. Since .9 the item transaction inspects history and reports transaction_create_reserved. The packed .20 importer refused but lost the original plan and reconciliation diagnostic. Map both codes to the existing ownership-aware handling. Reverting the mapping gives an untyped error instead of github_import_plan_drift. With it the fake-source deletion case passes, keeps the tombstone byte-for-byte, retains the plan and emits no restore command."
+files[4]{path,scope}:
   import-ownership.ts,project
+  index.ts,project
   test/atomic.test.ts,project
-tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  test/import-workflow-policy.test.ts,project
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-concurrency=1 --test-name-pattern=\"incomplete compensation is reported\" test/atomic.test.ts",project,codex-sol,"2026-12-22T14:57:10.124Z",local_mutation,fix/import-recovery-current-host
+  node --test --test-concurrency=1 --test-name-pattern=github_import_plan_drift test/import-workflow-policy.test.ts,project,codex-sol,"2026-12-22T15:01:17.176Z",local_mutation,fix/import-recovery-current-host
 docs[1]{path,scope}:
   docs/identity-ownership-inventory.md,project
 body: ""

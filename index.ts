@@ -2051,7 +2051,7 @@ async function commitGithubImportTransactionUnchecked(config: {
       throwImportError(err, { preview: config.staged });
     }
     const sdkCode = importErrorCode(err);
-    const reservedIdentity = sdkCode === "item_identity_reserved";
+    const reservedIdentity = sdkCode === "item_identity_reserved" || sdkCode === "transaction_create_reserved";
     const mismatchedPlan = sdkCode === "transaction_plan_mismatch";
     let compensating = false;
     // A committed legacy journal can still need source finalization. Annotation failures
