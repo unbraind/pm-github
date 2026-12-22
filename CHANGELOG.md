@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Other
+
+- Reuse the provider-identity field scan instead of the copy that jscpd 5.4.4 counts ([pm-github-f2w7](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-f2w7.toon))
+
 ### Dependencies
 
 - Bump the dependencies group across 1 directory with 5 updates
