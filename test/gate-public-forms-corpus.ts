@@ -102,6 +102,7 @@ export const PUBLIC_FORMS_MUST_ALLOW: readonly PublicFormRow[] = [
   { id: "slashes-url-host", line: "open https:/" + posix("data", "sets", "x") + " and s3:/" + posix("private", "x"), allowGroup: "repeated-slash" },
   { id: "slashes-protocol-relative", line: "load /" + posix("media.example.com", "x.js"), allowGroup: "repeated-slash" },
   { id: "slashes-url-after-permitted-path", line: "read " + posix("proc", "self", "status") + "|https:/" + posix("data", "sets", "x"), allowGroup: "repeated-slash" },
+  { id: "slashes-scheme-ending-in-file", line: "open https://example.com/profile:///" + posix("root"), allowGroup: "repeated-slash" },
   { id: "slashes-placeholder-home", line: "see /" + posix("home", "<user>", "x"), allowGroup: "placeholder-home-posix" },
   // --- reserved-domain fixture emails -----------------------------------
   { id: "pm-context-fixture", line: "user.email=fixture@example.invalid", allowGroup: "reserved-email" },
@@ -196,6 +197,8 @@ export const PUBLIC_FORMS_MUST_REFUSE: readonly PublicFormRefuseRow[] = [
   { id: "slashes-file-url", line: "open file:///" + posix("home", "alice", "x"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
   { id: "slashes-behind-permitted-path", line: "read " + posix("proc", "self", "status") + "|/" + posix("var", "log", "x"), rule: "absolute-host-path", refuseGroup: "embedded-identity" },
   { id: "slashes-file-url-bare-root", line: "open file:///" + posix("root"), rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-behind-empty-list-entry", line: "PATHS=" + posix("proc", "self", "fd") + "::/" + posix("var", "log"), rule: "absolute-host-path", refuseGroup: "embedded-identity" },
+  { id: "slashes-behind-list-entry", line: "PATHS=" + posix("proc", "self", "fd") + ":/" + posix("var", "log"), rule: "absolute-host-path", refuseGroup: "embedded-identity" },
   { id: "slashes-root-key", line: "read /" + posix("root", ".ssh", "id"), rule: "absolute-host-path", refuseGroup: "root-and-temp" },
   { id: "tilde-alice", line: "see ~alice/report.txt", rule: "home-username", refuseGroup: "concrete-home" },
   // A `]`, `)` or `;` ends the host-path match; the tilde path written straight after it is still a username leak.
