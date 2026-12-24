@@ -455,13 +455,10 @@ function refusedHostPathAfterDelimiter(rest: string): boolean {
   const posix = STICKY_HOST_PATH_PATTERNS.get("absolute-host-path")!;
   const windows = STICKY_HOST_PATH_PATTERNS.get("windows-host-path")!;
   const tilde = STICKY_HOST_PATH_PATTERNS.get("home-username")!;
-  if (rest.startsWith("file://")) {
-    posix.lastIndex = "file://".length;
-    const hit = posix.exec(rest);
-    return hit !== null && !isPublicPosixPath(hit[0]);
-  }
-  if (rest[0] === "/") {
-    posix.lastIndex = 0;
+  const leadIn = /^(?:file:\/\/)?\/+/.exec(rest);
+  if (leadIn) {
+    // Of repeated leading slashes, the last one starts the path.
+    posix.lastIndex = leadIn[0].length - 1;
     const hit = posix.exec(rest);
     return hit !== null && !isPublicPosixPath(hit[0]);
   }
@@ -624,7 +621,11 @@ const HOST_PATH_RULES: readonly ContentRule[] = [
     // that names one bare word (`</var>`, `</root>`) is markup, not a path:
     // its slash never starts a match, and a match ends before it, so the tag
     // can never pass as a path segment. `</home/alice>` is still matched.
-    pattern: /(?<=^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
+    // POSIX reads repeated leading slashes as one, so the lead-in may end with
+    // extra ones (the match, and so its hash, starts at the last slash), but
+    // then a path below the root must follow: `//run tests` is a comment. Two
+    // slashes after a colon start a URL host (`https://data/x`).
+    pattern: /(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=file:\/\/)|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
     confirm: (matched) => !isPublicPosixPath(matched) || hidesHostPathBehindDelimiter(matched),
   },
   {

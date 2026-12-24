@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Refuse host paths written with a doubled leading slash ([pm-github-8l0i](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-8l0i.toon))
 - Refuse a changelog generator call whose entry is held in a variable ([pm-github-vcdc](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-vcdc.toon))
 
 ## 2026.12.23 - 2026-12-23

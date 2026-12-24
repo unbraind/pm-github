@@ -313,6 +313,7 @@ test("host-path rules see paths behind file:// URLs and label colons, hashing on
   assert.deepStrictEqual(hitsOf(`open file://${home}`), [`absolute-host-path ${home}`]);
   assert.deepStrictEqual(hitsOf("file://" + "/" + "Users/someone/x"), ["absolute-host-path /" + "Users/someone/x"]);
   assert.deepStrictEqual(hitsOf(`cwd:${home}`), [`absolute-host-path ${home}`]);
+  assert.deepStrictEqual(hitsOf(`crash at //${home}`), [`absolute-host-path ${home}`], "extra slashes keep the reviewed hash");
   assert.deepStrictEqual(hitsOf("log:/" + "tmp/x"), ["absolute-host-path /" + "tmp/x"]);
   const drive = "C:/" + "Users/someone/x";
   assert.deepStrictEqual(hitsOf(`file:///${drive}`), [`windows-host-path ${drive}`]);
