@@ -102,6 +102,7 @@ const refused = [
   ["conflicting policies", `${generator} ${versionDate} --date-fallback=2026-12-09`, "", /mutually exclusive/],
   ["node-launched generator beside a compliant direct call", `${generator} ${versionDate} && node ./node_modules/pm-changelog/dist/cli.js --release-version-from-package`, "", missing],
   ["opaque node entry beside a compliant call", `${generator} ${versionDate} && node "$CHANGELOG_CLI" --release-version-from-package`, "", /entry must be a literal path/],
+  ["opaque entry with an explicit release version", `${generator} ${versionDate} && node "$CHANGELOG_CLI" --release-version=2026.1.2`, "", /entry must be a literal path/],
   ["opaque bun entry with its own date policy", `${generator} ${versionDate} && bun "$(pick-cli)" --until-release-tag ${versionDate}`, "", /entry must be a literal path/],
   ["explicit heading override", `${generator} ${versionDate} --date=2026-12-09`, "", /explicit --date overrides/],
   ["another invocation's flag", `${generator} ${versionDate} && ${generator}`, "", missing],

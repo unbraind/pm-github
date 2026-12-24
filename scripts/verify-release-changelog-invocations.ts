@@ -9,7 +9,7 @@ const FALLBACK = "--date-fallback";
 const VERSION_INPUT = /^(?:--release-version-from-package$|--(?:release-)?version(?:=|$))/;
 const GENERATOR = /(?:^|\/)pm-changelog$/;
 const RUNTIME = /(?:^|\/)(?:node|bun|deno)$/;
-const GENERATOR_ONLY = /^--(?:release-version-from-package|since-previous-tag|until-release-tag)(?:=|$)/;
+const GENERATOR_ONLY = /^--(?:release-version(?:-from-package)?|since-previous-tag|until-release-tag)(?:=|$)/;
 const GENERATOR_SCRIPT = /(?:^|\/)pm-changelog\/.+\.[cm]?[jt]s$/;
 
 /**
