@@ -9,6 +9,7 @@ const FALLBACK = "--date-fallback";
 const VERSION_INPUT = /^(?:--release-version-from-package$|--(?:release-)?version(?:=|$))/;
 const GENERATOR = /(?:^|\/)pm-changelog$/;
 const RUNTIME = /(?:^|\/)(?:node|bun|deno)$/;
+const GENERATOR_ONLY = /^--(?:release-version(?:-from-package)?|since-previous-tag|until-release-tag)(?:=|$)/;
 const GENERATOR_SCRIPT = /(?:^|\/)pm-changelog\/.+\.[cm]?[jt]s$/;
 
 /**
@@ -20,6 +21,12 @@ function generatorArgs(command: readonly ShellToken[]): readonly ShellToken[] | 
   if (!RUNTIME.test(command[0].value)) return undefined;
   const script = command.findIndex(({ value, unresolved }, index) => index > 0 && !unresolved && GENERATOR_SCRIPT.test(value));
   return script < 0 ? undefined : command.slice(script + 1);
+}
+
+/** A runtime entry held in a variable cannot be audited; generator-only options give the call away. */
+function opaqueEntry(command: readonly ShellToken[]): boolean {
+  const flag = command.findIndex(({ value }) => GENERATOR_ONLY.test(value));
+  return RUNTIME.test(command[0].value) && command.slice(1, Math.max(flag, 1)).some(({ unresolved }) => unresolved);
 }
 
 /** Check a literal ISO day by round-tripping it through the UTC calendar. */
@@ -81,7 +88,13 @@ for (const file of tracked) {
     for (const words of tokenizeCommands(body.text)) {
       const command = releaseHookCommand(words);
       const args = command && generatorArgs(command);
-      if (!args) continue;
+      if (!args) {
+        if (command && opaqueEntry(command)) {
+          console.error(`FAIL: ${file}:${body.line}: the generator entry must be a literal path to the pm-changelog CLI`);
+          process.exitCode = 1;
+        }
+        continue;
+      }
       const invocation = versionedInvocation(args);
       if (!invocation) continue;
       count += 1;
