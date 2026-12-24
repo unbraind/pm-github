@@ -532,6 +532,8 @@ function hidesHostPathBehindDelimiter(matched: string): boolean {
       judgedPlaceholder = isHomePlaceholderSegment(segment);
     }
     if (judgedPlaceholder || !startsWithHostPathStart(matched, index + 1)) continue;
+    // Exactly two slashes after a colon start a URL host, as in the rule itself.
+    if (character === ":" && matched.startsWith("//", index + 1) && matched[index + 3] !== "/") continue;
     // Each judgment copies and checks the remaining suffix, so bound how many
     // one match may request; a match needing more fails closed.
     judgments += 1;
@@ -624,8 +626,9 @@ const HOST_PATH_RULES: readonly ContentRule[] = [
     // POSIX reads repeated leading slashes as one, so the lead-in may end with
     // extra ones (the match, and so its hash, starts at the last slash), but
     // then a path below the root must follow: `//run tests` is a comment. Two
-    // slashes after a colon start a URL host (`https://data/x`).
-    pattern: /(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=file:\/\/)|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
+    // slashes after a colon start a URL host (`https://data/x`). A slash run
+    // is walked once, at its last slash, which the first lookahead selects.
+    pattern: /(?=\/[A-Za-z])(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=file:\/{2,})|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
     confirm: (matched) => !isPublicPosixPath(matched) || hidesHostPathBehindDelimiter(matched),
   },
   {
