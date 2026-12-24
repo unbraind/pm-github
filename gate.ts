@@ -626,10 +626,11 @@ const HOST_PATH_RULES: readonly ContentRule[] = [
     // can never pass as a path segment. `</home/alice>` is still matched.
     // POSIX reads repeated leading slashes as one, so the lead-in may end with
     // extra ones (the match, and so its hash, starts at the last slash), but
-    // then a path below the root must follow: `//run tests` is a comment. Two
+    // then a path below the root must follow: `//run tests` is a comment. That
+    // path starts with the same characters the match itself continues with. Two
     // slashes after a colon start a URL host (`https://data/x`). A slash run
     // is walked once, at its last slash, which the first lookahead selects.
-    pattern: /(?=\/[A-Za-z])(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=(?<![A-Za-z0-9])file:\/{2,})|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
+    pattern: /(?=\/[A-Za-z])(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=(?<![A-Za-z0-9])file:\/{2,})|(?=\/[A-Za-z]+\/(?!<\/[A-Za-z]+>)[^\s"'`),;\]]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
     confirm: (matched) => !isPublicPosixPath(matched) || hidesHostPathBehindDelimiter(matched),
   },
   {

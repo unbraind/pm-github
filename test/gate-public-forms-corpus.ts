@@ -105,6 +105,7 @@ export const PUBLIC_FORMS_MUST_ALLOW: readonly PublicFormRow[] = [
   { id: "slashes-url-with-inner-scheme", line: "read " + posix("proc", "self", "status") + "|https://example.com/archive/fd:/" + posix("var", "log"), allowGroup: "repeated-slash" },
   { id: "slashes-url-after-plus", line: "read " + posix("proc", "self", "status") + "+https:/" + posix("data", "sets", "x"), allowGroup: "repeated-slash" },
   { id: "slashes-scheme-ending-in-file", line: "open https://example.com/profile:///" + posix("root"), allowGroup: "repeated-slash" },
+  { id: "slashes-before-closing-tag", line: "<b>/" + posix("run") + "/</b>", allowGroup: "repeated-slash" },
   { id: "slashes-placeholder-home", line: "see /" + posix("home", "<user>", "x"), allowGroup: "placeholder-home-posix" },
   // --- reserved-domain fixture emails -----------------------------------
   { id: "pm-context-fixture", line: "user.email=fixture@example.invalid", allowGroup: "reserved-email" },
@@ -193,6 +194,8 @@ export const PUBLIC_FORMS_MUST_REFUSE: readonly PublicFormRefuseRow[] = [
   { id: "win-users-alice-fwd", line: "crash at " + winFwd("C", "Users", "alice", "debug.log"), rule: "windows-host-path", refuseGroup: "concrete-home" },
   { id: "win-users-alice-mixed", line: "crash at " + winFwd("C", "Users") + "\\alice/debug.log", rule: "windows-host-path", refuseGroup: "concrete-home" },
   { id: "closing-tag-concrete-home", line: "see <" + posix("home", "alice") + ">", rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-brace-name", line: "see `/" + posix("tmp", "}fixture") + "`", rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-angle-name", line: "see `/" + posix("tmp", ">fixture") + "`", rule: "absolute-host-path", refuseGroup: "root-and-temp" },
   { id: "slashes-double", line: "crash at /" + posix("home", "alice", "x"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
   { id: "slashes-triple", line: "crash at //" + posix("Users", "alice"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
   { id: "slashes-label", line: "cwd:///" + posix("home", "alice", "x").slice(1), rule: "absolute-host-path", refuseGroup: "concrete-home" },
