@@ -479,25 +479,6 @@ function refusedHostPathAfterDelimiter(rest: string): boolean {
 const MAX_DELIMITER_PATH_JUDGMENTS = 64;
 
 /**
- * Whether a colon ends a URL scheme and exactly two slashes start its host.
- *
- * The scheme name must begin directly after a delimiter. An empty entry of a
- * path list (`::`) and a path segment (`/fd:`) are no scheme, so a doubled
- * slash behind them starts a host path. Walking back over one name stops at
- * the previous colon, so a match is walked at most once in total.
- *
- * @param matched - The complete matched path.
- * @param colon - Index of the colon.
- * @returns True for `https://host`, false for `:://var` or `/fd://var`.
- */
-function startsUrlHost(matched: string, colon: number): boolean {
-  if (!matched.startsWith("//", colon + 1) || matched[colon + 3] === "/") return false;
-  let start = colon;
-  while (/[A-Za-z0-9+.-]/.test(matched[start - 1]!)) start--;
-  return /[A-Za-z]/.test(matched[start]!) && !/[\\/]/.test(matched[start - 1]!);
-}
-
-/**
  * Whether a delimiter inside a matched path begins a second host path that
  * would be refused on its own.
  *
@@ -551,7 +532,9 @@ function hidesHostPathBehindDelimiter(matched: string): boolean {
       judgedPlaceholder = isHomePlaceholderSegment(segment);
     }
     if (judgedPlaceholder || !startsWithHostPathStart(matched, index + 1)) continue;
-    if (character === ":" && startsUrlHost(matched, index)) continue;
+    // As in the rule itself, exactly two slashes after `name:` start a URL host.
+    // An empty entry of a path list (`::`) names no scheme, so it is judged.
+    if (character === ":" && /^[A-Za-z0-9]:\/\/[^/]/.test(matched.slice(index - 1, index + 4))) continue;
     // Each judgment copies and checks the remaining suffix, so bound how many
     // one match may request; a match needing more fails closed.
     judgments += 1;
@@ -646,7 +629,7 @@ const HOST_PATH_RULES: readonly ContentRule[] = [
     // then a path below the root must follow: `//run tests` is a comment. Two
     // slashes after a colon start a URL host (`https://data/x`). A slash run
     // is walked once, at its last slash, which the first lookahead selects.
-    pattern: /(?=\/[A-Za-z])(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=(?<![A-Za-z0-9+.-])file:\/{2,})|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
+    pattern: /(?=\/[A-Za-z])(?<=(?:^|[\s"'`([=,{<>),;\]}]|[A-Za-z0-9_]{2}:|file:\/\/)(?:(?<!:)\/|\/{2,})?)(?:(?<!\/)|(?<=(?<![A-Za-z0-9])file:\/{2,})|(?=\/[A-Za-z]+\/[^\s"'`>),;\]}]))(?!(?<=<)\/[A-Za-z]+>)\/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|Volumes|usr|run|proc|sys|data|nix|scratch|workspace|builds|Library|System)(?=\/|$|[\s"'`<>),;\]}])(?:\/(?:(?!<\/[A-Za-z]+>)[^\s"'`),;\]])*)?/g,
     confirm: (matched) => !isPublicPosixPath(matched) || hidesHostPathBehindDelimiter(matched),
   },
   {
