@@ -141,7 +141,10 @@ test("the delimiter check answers adversarial bracket chains in bounded time", (
   // A long run of delimiters that never start a path stays linear: no suffix is
   // copied or judged, and no segment end is searched twice (quadratic before).
   const colonRun = "read " + procSegment + ":".repeat(20000);
-  for (const line of [chain, bracketRun, colonRun]) {
+  // Slash runs are walked once, not once per slash, and URL hosts copy no suffix.
+  const slashRun = "x " + "/".repeat(50000);
+  const urlRun = "read " + procSegment + "|https://data".repeat(10000);
+  for (const line of [chain, bracketRun, colonRun, slashRun, urlRun]) {
     const started = performance.now();
     const hits = scanLineForRuleHits(line);
     const elapsed = performance.now() - started;

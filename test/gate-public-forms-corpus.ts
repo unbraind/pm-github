@@ -21,7 +21,8 @@ export type PublicAllowGroup =
   | "toolcache"
   | "placeholder-home-posix"
   | "placeholder-home-windows"
-  | "markup-closing-tag";
+  | "markup-closing-tag"
+  | "repeated-slash";
 
 /** Refusal family a must-refuse row guards (used by the broadening mutations). */
 export type PublicRefuseGroup =
@@ -96,6 +97,16 @@ export const PUBLIC_FORMS_MUST_ALLOW: readonly PublicFormRow[] = [
   { id: "proc-self-root-entry", line: "resolve " + posix("proc", "self", "root"), allowGroup: "procfs" },
   { id: "sys-bare", line: "enumerate " + posix("sys"), allowGroup: "sysfs" },
   { id: "sys-tree", line: "read " + posix("sys", "class", "net", "eth0", "type"), allowGroup: "sysfs" },
+  // --- repeated leading slashes that name no host path -----------------
+  { id: "slashes-comment", line: "add /" + posix("run") + " tests, then /" + posix("data") + ", as comments", allowGroup: "repeated-slash" },
+  { id: "slashes-url-host", line: "open https:/" + posix("data", "sets", "x") + " and s3:/" + posix("private", "x"), allowGroup: "repeated-slash" },
+  { id: "slashes-protocol-relative", line: "load /" + posix("media.example.com", "x.js"), allowGroup: "repeated-slash" },
+  { id: "slashes-url-after-permitted-path", line: "read " + posix("proc", "self", "status") + "|https:/" + posix("data", "sets", "x"), allowGroup: "repeated-slash" },
+  { id: "slashes-url-with-inner-scheme", line: "read " + posix("proc", "self", "status") + "|https://example.com/archive/fd:/" + posix("var", "log"), allowGroup: "repeated-slash" },
+  { id: "slashes-url-after-plus", line: "read " + posix("proc", "self", "status") + "+https:/" + posix("data", "sets", "x"), allowGroup: "repeated-slash" },
+  { id: "slashes-scheme-ending-in-file", line: "open https://example.com/profile:///" + posix("root"), allowGroup: "repeated-slash" },
+  { id: "slashes-before-closing-tag", line: "<b>/" + posix("run") + "/</b>", allowGroup: "repeated-slash" },
+  { id: "slashes-placeholder-home", line: "see /" + posix("home", "<user>", "x"), allowGroup: "placeholder-home-posix" },
   // --- reserved-domain fixture emails -----------------------------------
   { id: "pm-context-fixture", line: "user.email=fixture@example.invalid", allowGroup: "reserved-email" },
   { id: "reserved-example-com", line: "contact user@example.com", allowGroup: "reserved-email" },
@@ -183,6 +194,17 @@ export const PUBLIC_FORMS_MUST_REFUSE: readonly PublicFormRefuseRow[] = [
   { id: "win-users-alice-fwd", line: "crash at " + winFwd("C", "Users", "alice", "debug.log"), rule: "windows-host-path", refuseGroup: "concrete-home" },
   { id: "win-users-alice-mixed", line: "crash at " + winFwd("C", "Users") + "\\alice/debug.log", rule: "windows-host-path", refuseGroup: "concrete-home" },
   { id: "closing-tag-concrete-home", line: "see <" + posix("home", "alice") + ">", rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-brace-name", line: "see `/" + posix("tmp", "}fixture") + "`", rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-angle-name", line: "see `/" + posix("tmp", ">fixture") + "`", rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-double", line: "crash at /" + posix("home", "alice", "x"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-triple", line: "crash at //" + posix("Users", "alice"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-label", line: "cwd:///" + posix("home", "alice", "x").slice(1), rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-file-url", line: "open file:///" + posix("home", "alice", "x"), rule: "absolute-host-path", refuseGroup: "concrete-home" },
+  { id: "slashes-behind-permitted-path", line: "read " + posix("proc", "self", "status") + "|/" + posix("var", "log", "x"), rule: "absolute-host-path", refuseGroup: "embedded-identity" },
+  { id: "slashes-file-url-bare-root", line: "open file:///" + posix("root"), rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-behind-empty-list-entry", line: "PATHS=" + posix("proc", "self", "fd") + "::/" + posix("var", "log"), rule: "absolute-host-path", refuseGroup: "embedded-identity" },
+  { id: "slashes-prefixed-file-url", line: "clone git+file://" + posix("root"), rule: "absolute-host-path", refuseGroup: "root-and-temp" },
+  { id: "slashes-root-key", line: "read /" + posix("root", ".ssh", "id"), rule: "absolute-host-path", refuseGroup: "root-and-temp" },
   { id: "tilde-alice", line: "see ~alice/report.txt", rule: "home-username", refuseGroup: "concrete-home" },
   // A `]`, `)` or `;` ends the host-path match; the tilde path written straight after it is still a username leak.
   { id: "tilde-after-square-close", line: "see " + posix("home", "example", "x") + "]~alice/report", rule: "home-username", refuseGroup: "concrete-home" },
