@@ -1,0 +1,27 @@
+id: pm-github-vcdc
+title: Refuse a changelog generator call whose entry is held in a variable
+description: "The release date verifier skipped runtime calls such as node \"$CHANGELOG_CLI\" --release-version-from-package, so a call without a date policy could pass beside a compliant one. Follow-up of unbraind/pm-ops#487."
+type: Issue
+status: closed
+priority: 2
+tags[2]: changelog,ci
+created_at: "2026-12-24T05:00:57.907Z"
+updated_at: "2026-12-24T05:01:04.282Z"
+deadline: "2026-12-24T00:00:00.000Z"
+closed_at: "2026-12-24T05:01:04.261Z"
+completed_at: "2026-12-24T05:01:04.261Z"
+author: claude-orchestrator
+estimated_minutes: 30
+acceptance_criteria: Opaque node and bun entries with generator-only options are refused; other runtime calls with variables stay allowed; this repository passes
+resolution: "The verifier refuses a node, bun or deno call with a generator-only option when its entry is not literal"
+expected_result: Opaque entries fail the check
+actual_result: "Both forms fail in tests, unrelated calls pass, and this repository passes"
+comments[1]{created_at,author,text}:
+  "2026-12-24T05:01:03.275Z",claude-orchestrator,"The shared pm-ops verifier was tried first. It cannot read two reusable workflows, because they load the verified scope script with source /dev/stdin. That step protects the sync and stays as it is, so the small local verifier got the missing rule."
+files[2]{path,scope}:
+  scripts/verify-release-changelog-invocations.ts,project
+  test/changelog-date.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=1 test/changelog-date.test.ts,project,240,claude-orchestrator,"2026-12-24T05:01:02.082Z",local_mutation,fix/refuse-opaque-changelog-entry
+close_reason: "Fixed a gap in the release date check: generator calls through a variable are now refused"
+body: ""

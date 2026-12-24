@@ -76,6 +76,7 @@ const accepted = [
   ["equals-form leap-day pin", `${generator} "--date-fallback=2000-02-29"`, "", 1],
   ["one valid policy per invocation", `${generator} ${versionDate} && ${generator} --date-fallback 2026-12-09`, "", 2],
   ["workflow continuation and quoted day", "", workflowStep(`npx --no-install ${generator} \\\n  --date-fallback '2026-12-09'`), 1],
+  ["other runtime calls with variables", `node "$TOOL" --release-notes && node other.js --since-previous-tag "$DAY" && ${generator} ${versionDate}`, "", 1],
   ["node-launched generator with a pinned day", `node ./node_modules/pm-changelog/dist/cli.js --release-version-from-package --date-fallback 2026-12-09`, "", 1],
 ] as const;
 
@@ -100,6 +101,8 @@ const refused = [
   ["out-of-range day", `${generator} --date-fallback=2026-13-01`, "", impossible],
   ["conflicting policies", `${generator} ${versionDate} --date-fallback=2026-12-09`, "", /mutually exclusive/],
   ["node-launched generator beside a compliant direct call", `${generator} ${versionDate} && node ./node_modules/pm-changelog/dist/cli.js --release-version-from-package`, "", missing],
+  ["opaque node entry beside a compliant call", `${generator} ${versionDate} && node "$CHANGELOG_CLI" --release-version-from-package`, "", /entry must be a literal path/],
+  ["opaque bun entry with its own date policy", `${generator} ${versionDate} && bun "$(pick-cli)" --until-release-tag ${versionDate}`, "", /entry must be a literal path/],
   ["explicit heading override", `${generator} ${versionDate} --date=2026-12-09`, "", /explicit --date overrides/],
   ["another invocation's flag", `${generator} ${versionDate} && ${generator}`, "", missing],
   ["a trailing shell comment's flag", `${generator} # ${versionDate}`, "", missing],
