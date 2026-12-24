@@ -269,7 +269,7 @@ test("pm-web 218 public regex and deep GitHub URLs pass gated import in a real t
         fetchIssueComments: async () => fixture.comments, fetchIssueTimeline: async () => [],
       });
       assert.equal("imported" in result ? result.imported : undefined, 1);
-      const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon"));
+      const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon")).sort();
       assert.equal(items.length, 1);
       const published = fs.readFileSync(path.join(root, ".agents/pm/issues", items[0]!), "utf8");
       assert.ok(published.includes("private paused = true;/.test(source)"));
@@ -1986,7 +1986,7 @@ for (const attributes of ["missing", "outdated"] as const) {
           const split = WORKFLOW_IMPORT_SEQUENCE.indexOf("Verify repeat import is a no-op");
           const first = await executeWorkflow(workflowShell(WORKFLOW_IMPORT_SEQUENCE.slice(0, split)), root, runEnv);
           assert.equal(first.code, 0, first.stdout + first.stderr);
-          const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon"));
+          const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon")).sort();
           assert.equal(items.length, 1, "the first import must be nonempty");
           const expected = [`.agents/pm/issues/${items[0]}`, `.agents/pm/history/${items[0]!.replace(/\.toon$/, ".jsonl")}`].sort();
           const before = expected.map(file => fs.readFileSync(path.join(root, file)));
@@ -2171,7 +2171,7 @@ workflowTest("strict gated sync reports new deferred mirrors in the review and s
     }, async server => {
       const result = await executeWorkflow(workflowShell(WORKFLOW_IMPORT_SEQUENCE), root, { ...env, PM_GITHUB_API_BASE: server.baseUrl });
       assert.equal(result.code, 0, result.stderr + "\n" + result.stdout);
-      const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon"));
+      const items = fs.readdirSync(path.join(root, ".agents/pm/issues")).filter(file => file.endsWith(".toon")).sort();
       assert.equal(items.length, 2);
       const section = "### Needs curation\n\n" + items.map((file, index) =>
         `- \`${file.slice(0, -5)}\` · GitHub issue #${index + 1} · deadline, acceptance_criteria, estimated_minutes, assignee\n`).join("");
@@ -2189,7 +2189,7 @@ workflowTest("the executable reusable workflow pushes only a clean import and cr
     fs.mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
     for (const file of ["ci.yml", "codeql.yaml"]) fs.writeFileSync(path.join(root, ".github/workflows", file), "on: workflow_dispatch\n");
     fs.writeFileSync(path.join(root, "generate-changelog.cjs"), `const fs = require("node:fs");
-const items = fs.readdirSync(".agents/pm/issues").filter(file => file.endsWith(".toon"));
+const items = fs.readdirSync(".agents/pm/issues").filter(file => file.endsWith(".toon")).sort();
 if (items.length !== 1) process.exit(1);
 fs.writeFileSync("CHANGELOG.md", "# Changelog\\n- " + items[0] + "\\n");
 `);
