@@ -1,0 +1,22 @@
+id: pm-github-scan-budget
+title: Keep the long-line scan checks stable on busy hosts
+description: The nightly run failed because one scan took 216.8 ms with 200 ms allowed.
+type: Chore
+status: closed
+priority: 2
+tags[2]: ci,tests
+created_at: "2026-12-24T22:19:45.228Z"
+updated_at: "2026-12-24T22:19:55.556Z"
+deadline: "2026-12-25T00:00:00.000Z"
+closed_at: "2026-12-24T22:19:55.511Z"
+completed_at: "2026-12-24T22:19:55.511Z"
+author: claude-orchestrator
+estimated_minutes: 20
+acceptance_criteria: "A single paused run no longer fails the check, and a scan that needs more than 200 ms every time still does."
+resolution: The two checks accept the fastest of up to five runs.
+expected_result: One paused run does not fail the check; a slow scan does.
+actual_result: "All 11 tests pass on Node.js and Bun, and a scan slowed by 250 ms still fails."
+files[1]{path,scope}:
+  test/gate-public-forms.test.ts,project
+close_reason: Fixed long-line scan checks failing when a busy host pauses one run
+body: "The deep run of 2026-12-24 failed in one Bun job: a 130,017-character line took 216.8 ms, and the limit is 200 ms. The check now accepts the fastest of up to five runs, as the import-regex tests already do. The slow predecessors took 934 ms or more on every run, so they still fail."

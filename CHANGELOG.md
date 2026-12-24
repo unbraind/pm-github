@@ -7,6 +7,10 @@
 - Import gate test depends on the directory order that Bun returns ([pm-github-bun-directory-order](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bun-directory-order.toon))
 - Refuse host paths written with a doubled leading slash ([pm-github-8l0i](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-8l0i.toon))
 
+### Other
+
+- Keep the long-line scan checks stable on busy hosts ([pm-github-scan-budget](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-scan-budget.toon))
+
 ## 2026.12.24 - 2026-12-24
 
 ### Fixed

@@ -128,6 +128,20 @@ test("a synthetic tracker change refuses every must-refuse row with its listed r
   assert.ok(JSON.stringify({ excerpt: echoedWindowsToken }).includes(escapedToken(echoedWindowsToken)), "the escaped no-echo assertion must be able to fail");
 });
 
+/** Scan a long line, which must take less than 200 ms in one of five runs.
+ * A busy host can pause a single run. A superlinear scan is slow every time. */
+function scanWithinBudget(line: string): ReturnType<typeof scanLineForRuleHits> {
+  let fastest = Infinity;
+  let hits: ReturnType<typeof scanLineForRuleHits> = [];
+  for (let run = 0; run < 5 && fastest >= 200; run++) {
+    const started = performance.now();
+    hits = scanLineForRuleHits(line);
+    fastest = Math.min(fastest, performance.now() - started);
+  }
+  assert.ok(fastest < 200, `${line.length}-character line took at least ${fastest.toFixed(1)} ms`);
+  return hits;
+}
+
 test("the delimiter check answers adversarial bracket chains in bounded time", () => {
   // Two pathological inputs for the path-behind-a-delimiter check: a chain of
   // repeated procfs-style segments each ending in a delimiter (exponential
@@ -145,11 +159,7 @@ test("the delimiter check answers adversarial bracket chains in bounded time", (
   const slashRun = "x " + "/".repeat(50000);
   const urlRun = "read " + procSegment + "|https://data".repeat(10000);
   for (const line of [chain, bracketRun, colonRun, slashRun, urlRun]) {
-    const started = performance.now();
-    const hits = scanLineForRuleHits(line);
-    const elapsed = performance.now() - started;
-    assert.deepStrictEqual(hits, []);
-    assert.ok(elapsed < 200, `${line.length}-character adversarial line took ${elapsed.toFixed(1)} ms`);
+    assert.deepStrictEqual(scanWithinBudget(line), []);
   }
 });
 
@@ -159,11 +169,7 @@ test("the email signature scans a long label run in linear time", () => {
   // quadratically (1,282 ms at 16,000 letters, 4x per doubling). Both lines are
   // far beyond any real address, and neither is one.
   for (const line of ["mail a@x." + "b".repeat(64000) + ".1", "mail a@" + "b.".repeat(16000) + "c".repeat(32000) + ".1"]) {
-    const started = performance.now();
-    const hits = scanLineForRuleHits(line).filter(hit => hit.rule === "email-address");
-    const elapsed = performance.now() - started;
-    assert.deepStrictEqual(hits, []);
-    assert.ok(elapsed < 200, `${line.length}-character email-shaped line took ${elapsed.toFixed(1)} ms`);
+    assert.deepStrictEqual(scanWithinBudget(line).filter(hit => hit.rule === "email-address"), []);
   }
 });
 
