@@ -244,6 +244,8 @@ export interface ImportOptions {
   commentsMode: CommentsMode;
   /** pm item type assigned to every created item (default `Issue`). */
   itemType: string;
+  /** The caller gave no type, so an existing item keeps its own. */
+  keepItemType?: boolean;
   /** When true, preview the plan without writing to the tracker or GitHub. */
   dryRun: boolean;
   /** When true, commit the batch as one crash-resumable SDK transaction. */
@@ -3700,6 +3702,7 @@ export function parseImportOptions(options: Record<string, unknown>): ImportOpti
     withComments: withCommentsResolved,
     commentsMode,
     itemType: optionString(options, "type") || "Issue",
+    ...(optionString(options, "type") ? {} : { keepItemType: true }),
     dryRun: optionEnabled(options, "dry-run", "dryRun"),
     atomic: optionEnabled(options, "atomic"),
     linkDeps: optionEnabled(options, "link-deps", "linkDeps"),
@@ -4181,7 +4184,7 @@ export async function prepareGithubImport(
   return {
     issueNumber: issue.number,
     title,
-    itemType: opts.itemType,
+    itemType: opts.keepItemType && match?.type ? String(match.type) : opts.itemType,
     status: identity.linkOnly ? match!.status! : targetStatus,
     description:
       `GH ${kind} #${issue.number}: ${issue.html_url}` +
@@ -9414,7 +9417,7 @@ const IMPORT_FLAGS = [
   { long: "--gate", description: "Fail-closed privacy gate: verify plan completeness and explicit-identity idempotency before writing, and validate workflow policy in a staged tracker when available. An atomic preview reports mutationValidation: unavailable when a matched item needs an update and has no restorable history. Scan the tracker diff before and after the import write phase for credentials, personal data, and host paths. Any finding or unreadable scan input fails the import." },
   { long: "--expect-source", value_name: "sha256", description: "Require the source_snapshot returned by a gated preview before writing items, comments or dependencies" },
   { long: "--dry-run", description: "Preview without writing" },
-  { long: "--type", value_name: "type", description: "Override pm item type (default: Issue)" },
+  { long: "--type", value_name: "type", description: "Set the pm item type (default: Issue for new items; existing items keep theirs)" },
 ];
 
 const EXPORT_FLAGS = [
