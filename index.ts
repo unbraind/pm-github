@@ -1843,10 +1843,10 @@ async function readSdkJournal(pmRoot: string, transactionId: string): Promise<Wo
 }
 
 /** Extract the mutation target ids from journal step ids like `1-update-<item>-<hash>`. @internal */
-export function journalStepItemIds(stepIds: readonly unknown[]): string[] {
+export function journalStepItemIds(stepIds: readonly string[]): string[] {
   const ids = new Set<string>();
   for (const step of stepIds) {
-    const id = typeof step === "string" ? /^\d+-(?:create|update|close|release|finalize)-(.+)-[0-9a-f]{12}$/.exec(step)?.[1] : undefined;
+    const id = /^\d+-(?:create|update|close|release|finalize)-(.+)-[0-9a-f]{12}$/.exec(step)?.[1];
     if (id !== undefined) ids.add(id);
   }
   return [...ids];

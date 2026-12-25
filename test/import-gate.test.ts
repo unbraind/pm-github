@@ -517,6 +517,14 @@ test("gated recovery translates a foreign tombstone refusal from the SDK preview
       assert.deepEqual(snapshot(), refused);
       fs.writeFileSync(journalPath, originalJournal);
 
+      // A preview refusal about the tracker itself is no plan conflict either, so it keeps its own code.
+      const link = path.join(path.dirname(unrelatedPath), "linked.toon");
+      fs.symlinkSync(unrelatedPath, link);
+      const linked = snapshot();
+      await assert.rejects(() => runImport(repo, root, options), { code: "transaction_preview_non_regular_file" });
+      assert.deepEqual(snapshot(), linked);
+      fs.rmSync(link);
+
       await assert.rejects(() => runImport(repo, root, parseImportOptions({ atomic: true })), {
         code: "github_import_plan_drift", message: guidance,
       });
