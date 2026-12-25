@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Bump the codeql-action group with 2 updates
+
 ## 2026.12.25 - 2026-12-25
 
 ### Fixed
@@ -10,10 +16,6 @@
 ### Other
 
 - Keep the long-line scan checks stable on busy hosts ([pm-github-scan-budget](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-scan-budget.toon))
-
-### Dependencies
-
-- Bump the codeql-action group with 2 updates
 
 ## 2026.12.24 - 2026-12-24
 
