@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { create, get } from "@unbrained/pm-cli/sdk";
+import { create, get, update } from "@unbrained/pm-cli/sdk";
 import { parseImportOptions, runImport, type GhIssue } from "../index.ts";
 import { captureStderr, withEnv } from "./helpers/mock-github-server.ts";
 
@@ -120,4 +120,37 @@ test("gated preview and apply share privacy verdicts for generated non-git sourc
       if (refuses) assert.deepEqual(snapshot(root), before, "refused plans write no items or history");
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+for (const atomic of [false, true]) test(`a sync keeps the type someone gave an imported item (${atomic ? "atomic" : "plain"})`, async () => {
+  const root = mkdtempSync(join(tmpdir(), "daily-sync-type-"));
+  try {
+    await withEnv({ PATH: join(packageRoot, "node_modules/.bin") + delimiter + process.env.PATH,
+      PM_AUTHOR: "fixture", GIT_CEILING_DIRECTORIES: tmpdir() }, async () => {
+      const initialized = spawnSync(join(packageRoot, "node_modules/.bin/pm"), ["--path", root, "init", "fixture"], { encoding: "utf8" });
+      assert.equal(initialized.status, 0, initialized.stderr);
+      const [first] = issues(17);
+      const source = [first!];
+      const sync = (type?: string) => captureStderr(() => runImport("fixture/project", root, parseImportOptions({ atomic, type }),
+        { fetchIssues: async () => source, resolveToken: () => undefined }));
+      const files = () => [...snapshot(root).keys()].filter(file => file.endsWith(".toon"));
+      await sync();
+      const [imported] = files();
+      assert.match(imported!, /^issues\//, "new items are issues by default");
+      const id = imported!.replace(/^issues\/|\.toon$/g, "");
+      await update(id, { type: "Chore" }, { pmRoot: root, noExtensions: true });
+      const curated = snapshot(root);
+      assert.deepEqual(files(), [`chores/${id}.toon`]);
+      await sync();
+      assert.deepEqual(snapshot(root), curated, "an unchanged issue leaves the item alone");
+      source[0] = { ...first!, title: "Renamed on GitHub" };
+      await sync();
+      assert.deepEqual(files(), [`chores/${id}.toon`], "links to the item file stay valid");
+      const { item } = await get(id, {}, { pmRoot: root });
+      assert.deepEqual([item.type, item.title], ["Chore", "Renamed on GitHub"]);
+      source[0] = { ...first!, title: "Renamed again" };
+      await sync("Issue");
+      assert.deepEqual(files(), [`${atomic ? "issues" : "chores"}/${id}.toon`], "only an explicit type converts, and only an atomic import");
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
