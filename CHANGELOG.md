@@ -8,6 +8,7 @@
 
 ### Dependencies
 
+- Bump the codeql-action group with 2 updates ([#445](https://github.com/unbraind/pm-github/pull/445))
 - Bump actions/create-github-app-token from 3.4.0 to 3.5.0
 
 ## 2026.12.25 - 2026-12-25
