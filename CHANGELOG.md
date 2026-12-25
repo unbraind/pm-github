@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Dependencies
+
+- Bump pm-ops
+
+## 2026.12.25 - 2026-12-25
+
 ### Fixed
 
 - Import gate test depends on the directory order that Bun returns ([pm-github-bun-directory-order](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-bun-directory-order.toon))
