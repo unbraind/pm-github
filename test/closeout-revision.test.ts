@@ -185,7 +185,7 @@ test("closeout refuses a removed authoritative snapshot before fetching or mutat
 });
 
 /** Exercise implicit SDK unblocking, including refused side effects during a re-selection. */
-async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | "retry_changed" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "competing_owner" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
+async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | "retry_changed" | "edited" | "retry_edited" | "retry_handled" | "retry_separate_pr" | "handled" | "foreign" | "foreign_race" | "competing_owner" | "revision_then_foreign" | "owner_corrected" | "owner_still_foreign") {
   const root = mkdtempSync(join(tmpdir(), "closeout-dependent-"));
   const sdk = { pmRoot: root, noExtensions: true };
   try {
@@ -217,7 +217,8 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
     const separatePr = mode === "retry_separate_pr";
     const revisionThenForeign = mode === "revision_then_foreign";
     const separatelyAuthorized = mode === "handled" || mode === "retry_handled" || separatePr || ownerCorrected;
-    const retryBlocker = mode === "retry_changed" || mode === "retry_handled" || separatePr;
+    const peerEdit = mode === "edited" || mode === "retry_edited";
+    const retryBlocker = mode === "retry_changed" || mode === "retry_edited" || mode === "retry_handled" || separatePr;
     let locks = 0;
     let attempts = 0;
     const api: CloseoutApi = { base: "https://api.github.com", next: () => undefined, get: async endpoint => {
@@ -264,8 +265,8 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
       }
       if (point !== "locked") return;
       locks++;
-      if ((mode === "changed" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && attempts === 2 && locks === 1) {
-        await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, { blockedBy: other }, sdk));
+      if ((mode === "changed" || mode === "edited" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && attempts === 2 && locks === 1) {
+        await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, peerEdit ? { title: "Peer edit of the dependent" } : { blockedBy: other }, sdk));
       }
     });
     const item = (await get(dependent, { depth: "full" }, sdk)).item;
@@ -290,11 +291,16 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
     }
     if (mode === "changed" || mode === "retry_changed") {
       assert.equal(item.blocked_by, other);
+      // Since pm CLI 2026.12.25 the SDK itself judges the locked dependent, so a new blocker leaves nothing to refuse or review.
+      assert.equal(report.plan.some(row => row.item === dependent), false);
+    }
+    if (peerEdit) {
+      assert.equal(item.blocked_by, blocker);
       const held = report.plan.find(row => row.item === dependent)!;
       assert.equal(held.action, "needs_review");
-      assert.match(held.reason, mode === "changed" ? /no delivery evidence/ : /automatic unblock held/);
+      assert.match(held.reason, mode === "edited" ? /no delivery evidence/ : /automatic unblock held/);
       assert.equal(held.candidates, undefined);
-      assert.deepEqual(held.missing_evidence, [{ pr: 1, code: mode === "retry_changed" ? "item_revision_conflict" : "needs_review", reason: held.reason }]);
+      assert.deepEqual(held.missing_evidence, [{ pr: 1, code: mode === "retry_edited" ? "item_revision_conflict" : "needs_review", reason: held.reason }]);
     }
     if (mode === "foreign" || mode === "foreign_race" || mode === "competing_owner" || revisionThenForeign) {
       const triggerPr = revisionThenForeign ? 2 : 1;
@@ -332,7 +338,7 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-for (const mode of ["stable", "new_dependent", "changed", "retry_changed", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "competing_owner", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
+for (const mode of ["stable", "new_dependent", "changed", "retry_changed", "edited", "retry_edited", "retry_handled", "retry_separate_pr", "handled", "foreign", "foreign_race", "competing_owner", "revision_then_foreign", "owner_corrected", "owner_still_foreign"] as const) test(`revision-bound SDK dependent update: ${mode}`, async () => {
   await dependentScenario(mode);
 });
 

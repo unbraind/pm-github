@@ -725,6 +725,22 @@ test("an inaccessible journal directory cannot masquerade as an ordinary no-op",
   assert.deepEqual(snapshot(pmRoot), before);
 }));
 
+for (const [state, write] of [
+  ["damaged", (file: string) => writeFileSync(file, "{")],
+  ["missing", (file: string) => symlinkSync(`${file}.gone`, file)],
+] as const) {
+  test(`a ${state} journal stops the scan with the code the pm host reports`, async () => tracker(async (_directory, pmRoot) => {
+    const journalDir = join(pmRoot, "transactions", "sdk");
+    mkdirSync(journalDir, { recursive: true });
+    write(join(journalDir, "github-import-0000000000000001.json"));
+    await assert.rejects(() => listUnfinishedGithubImports(pmRoot), (error: PmCliError) => {
+      assert.equal(error.context.code, "transaction_journal_invalid");
+      assert.match(error.message, /cannot inspect GitHub transaction github-import-0000000000000001: its durable journal is unreadable/);
+      return true;
+    });
+  }));
+}
+
 test("an unfinished journal with unknown targets fails closed before filtering", async () => tracker(async (_directory, pmRoot) => {
   const journalDir = join(pmRoot, "transactions", "sdk");
   mkdirSync(journalDir, { recursive: true });

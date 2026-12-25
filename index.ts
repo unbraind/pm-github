@@ -1867,9 +1867,9 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
     try {
       journal = await readSdkJournal(pmRoot, transactionId);
     } catch (error: unknown) {
-      // Keep the SDK's own code, so a refused journal stays distinguishable from a plan conflict.
-      throw Object.assign(new CommandError(`Refresh cannot inspect GitHub transaction ${transactionId}: its durable journal is unreadable.`,
-        EXIT_CODE.GENERIC_FAILURE, error), { code: importErrorCode(error) });
+      // The pm host reports the code from the error context, so callers can tell a refused journal from a plan conflict.
+      throw createPmCliExpectedError(`Refresh cannot inspect GitHub transaction ${transactionId}: its durable journal is unreadable.`,
+        { exitCode: EXIT_CODE.GENERIC_FAILURE, context: { code: "transaction_journal_invalid" }, cause: error });
     }
     if (journal.status === "applying" || journal.status === "compensating") {
       unfinished.push({ transactionId, status: journal.status,
@@ -2754,7 +2754,7 @@ async function verifyRecoveredImportOwners(pmRoot: string, repo: string, itemIds
 /** Prove the exact saved SDK rows already committed and require no further tracker writes. */
 async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlanRecord): Promise<boolean> {
   if (record.finalization !== "transaction" || record.linkDeps || record.entries.some(entry => entry.syncAnnotations)) return false;
-  const journal = await sdkReadWorkspaceTransaction(pmRoot, record.transactionId).catch(() => undefined);
+  const journal = await sdkReadWorkspaceTransaction(pmRoot, record.transactionId);
   if (journal?.status !== "committed" || journal.transactionId !== record.transactionId) return false;
   const mutations = githubImportSdkMutations(record);
   // Accept exactly the released shapes. A partial control set, another

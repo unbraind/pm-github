@@ -6,7 +6,7 @@ status: closed
 priority: 1
 tags[3]: compatibility,import,sdk
 created_at: "2026-12-25T13:54:28.879Z"
-updated_at: "2026-12-25T14:02:35.931Z"
+updated_at: "2026-12-25T14:33:27.261Z"
 deadline: "2026-12-26T00:00:00.000Z"
 closed_at: "2026-12-25T14:02:35.893Z"
 completed_at: "2026-12-25T14:02:35.893Z"
@@ -19,17 +19,20 @@ resolution: "All five journal reads use readWorkspaceTransaction, and the minimu
 expected_result: "Imports, refreshes and recovery work with the plain and the appended journal format."
 actual_result: "The refresh, gate, workflow policy and recovery tests pass with pm CLI 2026.12.25; the packed package passes with 2026.10.30."
 component: import
-comments[1]{created_at,author,text}:
+comments[2]{created_at,author,text}:
   "2026-12-25T14:01:28.407Z",claude-orchestrator,"The failure surfaced in the Dependabot lift #444: about 450 cases in 35 test files. Follows pm-github-q6dc, which adapted the recovery guards to an earlier SDK change. A journal the SDK refuses keeps its code transaction_journal_invalid when unfinished imports are listed."
-files[8]{path,scope}:
+  "2026-12-25T14:33:27.260Z",claude-orchestrator,"CI at 95f run: three cases left. (1) A committed journal that belongs to another transaction is now refused by the SDK reader before the Git check; the tracker stays unchanged. (2, 3) pm CLI 2026.12.25 fixed pm-knqs5f, so closing a blocker no longer tries to reopen a dependent that gained another blocker. The two cases now expect no decision, and two new cases with a plain concurrent edit keep the hold path covered."
+files[10]{path,scope}:
   index.ts,project
   manifest.json,project
   package.json,project
+  test/closeout-revision.test.ts,project
   test/compatibility-floor.test.ts,project
   test/import-gate.test.ts,project
   test/import-workflow-policy.test.ts,project
   test/minimum-sdk-consumer.test.ts,project
   test/refresh.test.ts,project
+  test/review-round3-identity.test.ts,project
 tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-name-pattern=journal test/refresh.test.ts,project,600,claude-orchestrator,"2026-12-25T14:01:30.834Z",local_mutation,fix/read-journals-through-the-sdk
 docs[3]{path,scope}:
