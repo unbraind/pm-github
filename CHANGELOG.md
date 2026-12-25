@@ -9,6 +9,7 @@
 
 ### Dependencies
 
+- Bump the codeql-action group with 2 updates ([#445](https://github.com/unbraind/pm-github/pull/445))
 - Bump pm-ops
 
 ## 2026.12.25 - 2026-12-25
