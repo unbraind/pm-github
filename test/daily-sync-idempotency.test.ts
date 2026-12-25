@@ -129,6 +129,8 @@ for (const atomic of [false, true]) test(`a sync keeps the type someone gave an 
       PM_AUTHOR: "fixture", GIT_CEILING_DIRECTORIES: tmpdir() }, async () => {
       const initialized = spawnSync(join(packageRoot, "node_modules/.bin/pm"), ["--path", root, "init", "fixture"], { encoding: "utf8" });
       assert.equal(initialized.status, 0, initialized.stderr);
+      const defaults = parseImportOptions({});
+      assert.deepEqual([defaults.itemType, defaults.keepItemType, parseImportOptions({ type: "Issue" }).keepItemType], ["Issue", true, undefined]);
       const [first] = issues(17);
       const source = [first!];
       const sync = (type?: string) => captureStderr(() => runImport("fixture/project", root, parseImportOptions({ atomic, type }),

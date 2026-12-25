@@ -242,8 +242,10 @@ export interface ImportOptions {
   withComments: boolean;
   /** How fetched comments are persisted: body, native annotations, or both. */
   commentsMode: CommentsMode;
-  /** Explicit pm item type; without it new items are `Issue` and existing items keep their type. */
-  itemType: string | undefined;
+  /** pm item type assigned to every created item (default `Issue`). */
+  itemType: string;
+  /** The caller gave no type, so an existing item keeps its own. */
+  keepItemType?: boolean;
   /** When true, preview the plan without writing to the tracker or GitHub. */
   dryRun: boolean;
   /** When true, commit the batch as one crash-resumable SDK transaction. */
@@ -3699,7 +3701,8 @@ export function parseImportOptions(options: Record<string, unknown>): ImportOpti
     skipDrafts: optionEnabled(options, "skip-drafts", "skipDrafts"),
     withComments: withCommentsResolved,
     commentsMode,
-    itemType: optionString(options, "type"),
+    itemType: optionString(options, "type") || "Issue",
+    ...(optionString(options, "type") ? {} : { keepItemType: true }),
     dryRun: optionEnabled(options, "dry-run", "dryRun"),
     atomic: optionEnabled(options, "atomic"),
     linkDeps: optionEnabled(options, "link-deps", "linkDeps"),
@@ -4181,7 +4184,7 @@ export async function prepareGithubImport(
   return {
     issueNumber: issue.number,
     title,
-    itemType: opts.itemType ?? (match?.type ? String(match.type) : "Issue"),
+    itemType: opts.keepItemType && match?.type ? String(match.type) : opts.itemType,
     status: identity.linkOnly ? match!.status! : targetStatus,
     description:
       `GH ${kind} #${issue.number}: ${issue.html_url}` +
