@@ -6,7 +6,7 @@ status: closed
 priority: 1
 tags[3]: compatibility,import,sdk
 created_at: "2026-12-25T13:54:28.879Z"
-updated_at: "2026-12-25T14:33:27.261Z"
+updated_at: "2026-12-25T14:55:40.414Z"
 deadline: "2026-12-26T00:00:00.000Z"
 closed_at: "2026-12-25T14:02:35.893Z"
 completed_at: "2026-12-25T14:02:35.893Z"
@@ -19,9 +19,10 @@ resolution: "All five journal reads use readWorkspaceTransaction, and the minimu
 expected_result: "Imports, refreshes and recovery work with the plain and the appended journal format."
 actual_result: "The refresh, gate, workflow policy and recovery tests pass with pm CLI 2026.12.25; the packed package passes with 2026.10.30."
 component: import
-comments[2]{created_at,author,text}:
+comments[3]{created_at,author,text}:
   "2026-12-25T14:01:28.407Z",claude-orchestrator,"The failure surfaced in the Dependabot lift #444: about 450 cases in 35 test files. Follows pm-github-q6dc, which adapted the recovery guards to an earlier SDK change. A journal the SDK refuses keeps its code transaction_journal_invalid when unfinished imports are listed."
   "2026-12-25T14:33:27.260Z",claude-orchestrator,"CI at 95f run: three cases left. (1) A committed journal that belongs to another transaction is now refused by the SDK reader before the Git check; the tracker stays unchanged. (2, 3) pm CLI 2026.12.25 fixed pm-knqs5f, so closing a blocker no longer tries to reopen a dependent that gained another blocker. The two cases now expect no decision, and two new cases with a plain concurrent edit keep the hold path covered."
+  "2026-12-25T14:55:40.413Z",claude-orchestrator,"Correction: the CI run with three remaining cases was the one for commit 3d89b9f. The SDK preview always returns staged records since 2026.10.30, so the history scan for pending bodies of older hosts is gone."
 files[10]{path,scope}:
   index.ts,project
   manifest.json,project

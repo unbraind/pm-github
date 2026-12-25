@@ -266,7 +266,7 @@ async function dependentScenario(mode: "stable" | "new_dependent" | "changed" | 
       if (point !== "locked") return;
       locks++;
       if ((mode === "changed" || mode === "edited" || mode === "handled" || revisionThenForeign) && locks === 1 || retryBlocker && attempts === 2 && locks === 1) {
-        await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, peerEdit ? { title: "Peer edit of the dependent" } : { blockedBy: other }, sdk));
+        await runWithActiveExtensions({ path: root, noExtensions: true }, () => update(dependent, peerEdit || mode === "handled" ? { title: "Peer edit of the dependent" } : { blockedBy: other }, sdk));
       }
     });
     const item = (await get(dependent, { depth: "full" }, sdk)).item;
