@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { acquireLockLease, close, comments, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readHistorySnapshot, readSettings, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { acquireLockLease, close, comments, create, get, update, getHistoryPath, init, listAllComplete, listAllItemMetadata, mutateItem, mutateItemWithHistoryContext, readHistorySnapshot, readSettings, readWorkspaceTransaction, runActiveOnIndexHooks, runWithActiveExtensions, schemaAddType, setActiveExtensionHooks, PmCliError, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, journalStepItemIds, linkImportedDependencies, listRetainedGithubImportPlans, parseImportOptions, prepareGithubImport, classifyImportError, decideEdgeError, throwImportError, resumeGithubImport, runImport, validateGithubImportPlan, type DepLinkResult, type GhIssue } from "../index.ts";
 import { rememberGithubMutationGuardRefusal, withIsolatedGithubTracker } from "../refresh.ts";
 import { GithubImportOwnershipError } from "../import-ownership.ts";
@@ -1534,8 +1534,7 @@ for (const scenario of ["printed recovery", "different live version", "foreign w
         if (scenario === "different live version") {
           // Leave a distinct, pre-finalization version from an update and its
           // compensation. Both events carry the journal's real step attribution.
-          const journal = JSON.parse(readFileSync(join(pmRoot, "transactions/sdk", `${context.transactionId}.json`), "utf8")) as { stepIds: string[] };
-          const step = journal.stepIds[1]!;
+          const step = (await readWorkspaceTransaction(pmRoot, context.transactionId))!.stepIds[1]!;
           const [id] = journalStepItemIds([step]);
           const marker = `bulk-item-transaction ${context.transactionId} ${step}`;
           await update(id!, { title: "Intermediate live version", author: "pm-github", message: `${marker} apply` }, { pmRoot });
@@ -1644,8 +1643,7 @@ test("atomic import reports a guard denial and incomplete compensation after ano
       return true;
     });
   });
-  const journal = JSON.parse(readFileSync(join(pmRoot, "transactions/sdk", `${transactionId}.json`), "utf8"));
-  assert.equal(journal.status, "compensating");
+  assert.equal((await readWorkspaceTransaction(pmRoot, transactionId!))?.status, "compensating");
   assert.equal((await get(first, {}, { pmRoot })).item.title, "Independent intervening edit");
 });
 

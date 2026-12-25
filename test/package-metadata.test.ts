@@ -71,6 +71,6 @@ test("the metadata grammar is the preflights' canonical stable version grammar",
   for (const invalid of ["2026.11.023", "02026.11.23", "2026.011.23", "2026.11.23-1", "2026.11.23.1", " 2026.11.23", "2026.11.23 "]) {
     assert.equal(canonicalStable.test(invalid), false, invalid);
   }
-  assert.equal(canonicalPeerFloor.test(">=2026.10.23"), true);
+  assert.equal(canonicalPeerFloor.test(">=2026.10.30"), true);
   assert.equal(canonicalPeerFloor.test(">=2026.10.023"), false);
 });

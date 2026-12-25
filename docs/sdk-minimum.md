@@ -1,6 +1,6 @@
 # Declared SDK minimum
 
-pm-github requires PM CLI **2026.10.23 or newer**. The top-level
+pm-github requires PM CLI **2026.10.30 or newer**. The top-level
 `manifest.json` `pm_min_version` is the floor enforced by the host. npm peer
 dependencies declare that minimum. The development dependency is an independent
 exact pin in `package.json`, with an identical integrity-checked lock resolution.
@@ -12,7 +12,8 @@ The minimum covers the entire package contract, rather than one imported name:
 | Public `decodePmTableRows` export | Absent in SDK 2026.10.5–2026.10.8; exported through `sdk/index` → `sdk/output` → `sdk/output/table-rows` in 2026.10.9 | 2026.10.9 |
 | `BulkItemUpdateMutation.match` under-lock revision guard | Absent in published SDK 2026.10.9–2026.10.15; present in 2026.10.17. Version 2026.10.16 was not published. | 2026.10.17 |
 | `acquireLockLease` with generation fencing | Absent from public SDK exports in 2026.10.22; exported with `LockLease.fence` in 2026.10.23 | 2026.10.23 |
-| All contracts, including cross-item import ownership | No unfenced fallback: every ownership-changing operation holds a fenced lease | 2026.10.23 |
+| `readWorkspaceTransaction` | Absent in 2026.10.28; exported in 2026.10.30. PM CLI 2026.12.24 appends each step to the journal, so the file is no single JSON document while a transaction runs. Only the SDK reads both formats. | 2026.10.30 |
+| All contracts, including cross-item import ownership | No unfenced fallback: every ownership-changing operation holds a fenced lease | 2026.10.30 |
 
 These declarations were read from published npm tarballs, including
 [SDK 2026.10.8](https://registry.npmjs.org/@unbrained/pm-cli/-/pm-cli-2026.10.8.tgz),
@@ -48,16 +49,15 @@ development SDK would accept it. The CLI refuses older hosts through the
 manifest floor before loading the extension's ESM imports.
 
 The current breaking minimum is generated into `CHANGELOG.md` from
-[pm-github-reference-identity](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-reference-identity.toon)
-using its `changelog-unreleased` tag. Historical minimum changes remain in their
-original release entries. The item stays unclosed until orchestrator verification.
+[pm-github-journal-reader](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-journal-reader.toon).
+Historical minimum changes remain in their original release entries.
 
 Validation on 2026-10-27 passed under Node and native Bun 1.3.14 (one real
 consumer test each). In disposable copies, changing only the manifest floor and
 matching dependency ranges to 2026.10.5 fails at ESM linking with the missing
 `decodePmTableRows` export; 2026.10.15 links but fails compilation on the missing
 `BulkItemUpdateMutation.match` option. Restoring 2026.10.17 passed the same test
-at that historical head. The current fenced-lock floor is documented below.
+at that historical head. The later floors are documented below.
 The reviewed checkout is never mutated by those negative proofs.
 
 ## Fenced ownership floor (2026-11-12)
@@ -84,3 +84,14 @@ The manifest and npm peer floor are therefore raised to 2026.10.23. The exact
 development dependency remains unchanged. Unsupported hosts are refused by the
 package/manifest contract rather than running an ownership write under an
 expiring, unfenced lock. Read-only planning remains available on supported hosts.
+
+## Transaction journal reader (2026-12-25)
+
+pm-github used to parse `transactions/sdk/<id>.json` as one JSON document. PM CLI
+2026.12.24 appends each step to that file, so it is a single document only before
+the first step and after the commit. Imports that had to read the journal in
+between failed, for example while undoing a refused batch. pm-github now reads
+journals only through `readWorkspaceTransaction`, which the SDK exports since
+[2026.10.30](https://registry.npmjs.org/@unbrained/pm-cli/-/pm-cli-2026.10.30.tgz)
+and which reads both formats. The manifest and npm peer floor are raised to that
+version.

@@ -10,7 +10,7 @@ import { parse } from "yaml";
 interface Step { name: string; run?: string; if?: string }
 
 const name = "Check pm CLI host compatibility";
-const minimum = "2026.10.23";
+const minimum = "2026.10.30";
 const maximum = "2026.11.6";
 const release = "2026.11.15";
 const prerelease = "2026.11.25-1";

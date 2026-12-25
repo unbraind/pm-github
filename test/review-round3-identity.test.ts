@@ -225,7 +225,7 @@ test("gated recovery retires a verified terminal receipt without replaying track
   writeFileSync(file, JSON.stringify(record));
   writeFileSync(journal, JSON.stringify({ ...JSON.parse(originalJournal), transactionId: "another-transaction" }));
   const mismatchedJournal = durable();
-  await assert.rejects(recover, /not inside a Git work tree/);
+  await assert.rejects(recover, { code: "transaction_journal_invalid" }, "A journal of another transaction stops the recovery before the Git check");
   assert.deepEqual(durable(), mismatchedJournal);
   rmSync(journal);
   const withoutProof = durable();
@@ -244,14 +244,14 @@ test("gated recovery retires a verified terminal receipt without replaying track
     await assert.rejects(recover, /not inside a Git work tree/);
     assert.deepEqual(durable(), before, "Unverified controls cannot retire the plan");
   }
-  for (const damaged of [
-    { ...terminal, completedStepIds: [] },
-    { ...terminal, completedStepIds: [...terminal.completedStepIds, terminal.completedStepIds[0]] },
-    { ...terminal, stepIds: [...terminal.stepIds].reverse() },
-  ]) {
+  for (const [damaged, code] of [
+    [{ ...terminal, completedStepIds: [] }, "transaction_journal_invalid"],
+    [{ ...terminal, completedStepIds: [...terminal.completedStepIds, terminal.completedStepIds[0]] }, "transaction_journal_invalid"],
+    [{ ...terminal, stepIds: [...terminal.stepIds].reverse() }, "github_import_plan_drift"],
+  ] as const) {
     writeFileSync(journal, JSON.stringify(damaged));
     const before = durable();
-    await assert.rejects(recover, { code: "github_import_plan_drift" });
+    await assert.rejects(recover, { code });
     assert.deepEqual(durable(), before, "An invalid native journal cannot retire its recovery receipt");
   }
   for (const receipt of [originalJournal, ...[legacy, current].map(recoveryData => JSON.stringify({ ...terminal, recoveryData }))]) {

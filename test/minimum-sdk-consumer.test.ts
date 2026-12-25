@@ -58,7 +58,7 @@ test("packed package type-checks and imports against its exact declared minimum 
     };
     const minimum = manifest.pm_min_version;
     assert.match(minimum, /^\d+\.\d+\.\d+$/);
-    assert.equal(minimum, "2026.10.23", "Ownership writes require the first published fenced-lock SDK");
+    assert.equal(minimum, "2026.10.30", "Imports require the first published SDK that reads transaction journals");
     assert.equal(pkg.peerDependencies[cli], `>=${minimum}`);
     assert.match(pkg.devDependencies[cli]!, /^\d+\.\d+\.\d+$/, "the development pin is independent of the consumer floor");
     const packed = JSON.parse(run("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", scratch], repo, environment)) as { filename: string }[];
