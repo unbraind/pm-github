@@ -1,0 +1,40 @@
+id: pm-github-journal-reader
+title: "Atomic imports fail with pm CLI 2026.12.24 and newer (BREAKING: PM CLI 2026.10.30 minimum)"
+description: "pm-github parsed the SDK transaction journal as one JSON document. Since pm CLI 2026.12.24 the SDK appends each step to that file, so parsing fails while a transaction runs or is being compensated."
+type: Issue
+status: closed
+priority: 1
+tags[3]: compatibility,import,sdk
+created_at: "2026-12-25T13:54:28.879Z"
+updated_at: "2026-12-25T14:02:35.931Z"
+deadline: "2026-12-26T00:00:00.000Z"
+closed_at: "2026-12-25T14:02:35.893Z"
+completed_at: "2026-12-25T14:02:35.893Z"
+author: claude-orchestrator
+estimated_minutes: 120
+acceptance_criteria: "Every journal read goes through readWorkspaceTransaction. The import, refresh and recovery tests pass with pm CLI 2026.12.25, and the minimum consumer passes with 2026.10.30."
+severity: high
+repro_steps: Run an atomic import with pm CLI 2026.12.24 in which a create fails after another create was applied.
+resolution: "All five journal reads use readWorkspaceTransaction, and the minimum pm CLI is 2026.10.30, the first version that exports it."
+expected_result: "Imports, refreshes and recovery work with the plain and the appended journal format."
+actual_result: "The refresh, gate, workflow policy and recovery tests pass with pm CLI 2026.12.25; the packed package passes with 2026.10.30."
+component: import
+comments[1]{created_at,author,text}:
+  "2026-12-25T14:01:28.407Z",claude-orchestrator,"The failure surfaced in the Dependabot lift #444: about 450 cases in 35 test files. Follows pm-github-q6dc, which adapted the recovery guards to an earlier SDK change. A journal the SDK refuses keeps its code transaction_journal_invalid when unfinished imports are listed."
+files[8]{path,scope}:
+  index.ts,project
+  manifest.json,project
+  package.json,project
+  test/compatibility-floor.test.ts,project
+  test/import-gate.test.ts,project
+  test/import-workflow-policy.test.ts,project
+  test/minimum-sdk-consumer.test.ts,project
+  test/refresh.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern=journal test/refresh.test.ts,project,600,claude-orchestrator,"2026-12-25T14:01:30.834Z",local_mutation,fix/read-journals-through-the-sdk
+docs[3]{path,scope}:
+  docs/identity-ownership-inventory.md,project
+  docs/sdk-minimum.md,project
+  README.md,project
+close_reason: "Fixed atomic imports with pm CLI 2026.12.24 and newer: transaction journals are read through the SDK."
+body: "Five places in index.ts read transactions/sdk/<id>.json with JSON.parse. pm CLI 2026.12.24 changed the format: probes with 2026.12.23, 2026.12.24 and 2026.12.25 show plain JSON at every transition before the change, and appended text from step_applied until committed after it. The move compensation then ends with a SyntaxError and the import reports incomplete compensation. The SDK exports readWorkspaceTransaction since 2026.10.30, which reads both formats, so the minimum rises from 2026.10.23."

@@ -79,6 +79,7 @@ import {
   readLocatedItem as sdkReadLocatedItem,
   previewItemMutations as sdkPreviewItemMutations,
   readSettings as sdkReadSettings,
+  readWorkspaceTransaction as sdkReadWorkspaceTransaction,
   resolvePmRoot as sdkResolvePmRoot,
   renderPmCommand, findSimilarItems,
   resolvePmCliVersion,
@@ -98,6 +99,7 @@ import {
   type ItemDocument,
   type ItemMetadata,
   type PmClientOptions, type PmCliExpectedError,
+  type WorkspaceTransactionJournal,
 } from "@unbrained/pm-cli/sdk";
 import { collectNewOrderingCycleWarnings as sdkCollectNewOrderingCycleWarnings } from "@unbrained/pm-cli/sdk/graph";
 
@@ -1833,14 +1835,11 @@ function importPlanDir(pmRoot: string): string {
   return path.join(pmRoot, "transactions", "pm-github");
 }
 
-/** Journal fields the importer reasons about; unrelated fields stay ignored. */
-interface SdkTransactionJournal {
-  author?: unknown;
-  transactionId?: unknown;
-  status?: unknown;
-  stepIds?: unknown;
-  recoveryData?: unknown;
-  compensationData?: Record<string, { target_updated_at?: unknown }>;
+/** Read a journal that must exist. Only the SDK knows the file format: since 2026.12.24 it appends each step to the file. */
+async function readSdkJournal(pmRoot: string, transactionId: string): Promise<WorkspaceTransactionJournal> {
+  const journal = await sdkReadWorkspaceTransaction(pmRoot, transactionId);
+  if (!journal) throw new Error(`Transaction ${transactionId} has no journal.`);
+  return journal;
 }
 
 /** Extract the mutation target ids from journal step ids like `1-update-<item>-<hash>`. @internal */
@@ -1864,16 +1863,17 @@ export async function listUnfinishedGithubImports(pmRoot: string): Promise<Unfin
   for (const name of journalNames) {
     if (!name.startsWith(ATOMIC_IMPORT_PREFIX) || !name.endsWith(".json")) continue;
     const transactionId = name.slice(0, -".json".length);
-    let journal: SdkTransactionJournal;
+    let journal: WorkspaceTransactionJournal;
     try {
-      journal = JSON.parse(await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), name), "utf8")) as SdkTransactionJournal;
-      if (!journal || typeof journal !== "object") throw new Error("Invalid journal");
-    } catch {
-      throw new CommandError(`Refresh cannot inspect GitHub transaction ${transactionId}: its durable journal is unreadable.`);
+      journal = await readSdkJournal(pmRoot, transactionId);
+    } catch (error: unknown) {
+      // Keep the SDK's own code, so a refused journal stays distinguishable from a plan conflict.
+      throw Object.assign(new CommandError(`Refresh cannot inspect GitHub transaction ${transactionId}: its durable journal is unreadable.`,
+        EXIT_CODE.GENERIC_FAILURE, error), { code: importErrorCode(error) });
     }
     if (journal.status === "applying" || journal.status === "compensating") {
       unfinished.push({ transactionId, status: journal.status,
-        itemIds: journalStepItemIds(Array.isArray(journal.stepIds) ? journal.stepIds : []) });
+        itemIds: journalStepItemIds(journal.stepIds) });
     }
   }
   return unfinished.sort((left, right) => left.transactionId.localeCompare(right.transactionId));
@@ -2089,9 +2089,7 @@ async function commitGithubImportTransactionUnchecked(config: {
     // Only known compensation or a failure before journal creation permits cleanup;
     // an unreadable journal cannot establish that recovery has finished.
     if (!committed && !planConflict) {
-      const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")
-        .then(contents => JSON.parse(contents) as SdkTransactionJournal)
-        .catch(error => classifyImportError(error, ["ENOENT"]) === "recoverable-skip" ? undefined : null);
+      const journal = await sdkReadWorkspaceTransaction(pmRoot, transactionId).catch(() => null);
       compensating = journal?.status === "compensating";
       if (journal?.status === "committed") committed = true;
       else if (journal === undefined || journal?.status === "compensated" || journal?.status === "abandoned") {
@@ -2133,9 +2131,8 @@ function hashClosureHistoryHead(head?: ClosureHistoryEntry): string {
 
 /** Index the immutable step attribution and author once per SDK attempt. */
 async function readGithubImportJournalOwnership(pmRoot: string, transactionId: string) {
-  const file = path.join(sdkJournalDir(pmRoot), `${transactionId}.json`);
-  const journal = JSON.parse(await fs.promises.readFile(file, "utf8")) as SdkTransactionJournal;
-  const steps = new Map<string, string>((journal.stepIds as string[]).flatMap(step => journalStepItemIds([step]).map(id =>
+  const journal = await readSdkJournal(pmRoot, transactionId);
+  const steps = new Map<string, string>(journal.stepIds.flatMap(step => journalStepItemIds([step]).map(id =>
     [`bulk-item-transaction ${transactionId} ${step}`, id] as const)));
   /** SDK 2026.11.22 writes compensation attribution in the message. */
   return (id: string, entry: ClosureHistoryEntry, phase: "apply" | "compensate") =>
@@ -2757,9 +2754,7 @@ async function verifyRecoveredImportOwners(pmRoot: string, repo: string, itemIds
 /** Prove the exact saved SDK rows already committed and require no further tracker writes. */
 async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlanRecord): Promise<boolean> {
   if (record.finalization !== "transaction" || record.linkDeps || record.entries.some(entry => entry.syncAnnotations)) return false;
-  const journal = await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${record.transactionId}.json`), "utf8")
-    .then(text => JSON.parse(text) as SdkTransactionJournal)
-    .catch(() => undefined);
+  const journal = await sdkReadWorkspaceTransaction(pmRoot, record.transactionId).catch(() => undefined);
   if (journal?.status !== "committed" || journal.transactionId !== record.transactionId) return false;
   const mutations = githubImportSdkMutations(record);
   // Accept exactly the released shapes. A partial control set, another
@@ -4622,8 +4617,8 @@ async function readGithubImportMoveCompensation(
   const row = mutations[Number(stepId.split("-", 1)[0]) - 1];
   if (row?.op !== "update") return;
   const { id } = row;
-  const journal = JSON.parse(await fs.promises.readFile(path.join(sdkJournalDir(pmRoot), `${transactionId}.json`), "utf8")) as SdkTransactionJournal;
-  const targetUpdatedAt = String(ownValue(journal.compensationData, stepId)?.target_updated_at);
+  const journal = await readSdkJournal(pmRoot, transactionId);
+  const targetUpdatedAt = String((ownValue(journal.compensationData, stepId) as { target_updated_at?: unknown } | undefined)?.target_updated_at);
   const { settings, types } = await readGithubWorkspace(pmRoot);
   const located = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
   if (!located) return;

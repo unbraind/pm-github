@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, cpSync, copy
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
-import { WorkspaceTransactionInterruptedError, acquireLockLease, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem, runWithActiveExtensions, setActiveExtensionHooks, type PmCliError } from "@unbrained/pm-cli/sdk";
+import { WorkspaceTransactionInterruptedError, acquireLockLease, create, update, get, comments, listAllComplete, readHistorySnapshot, getHistoryPath, deleteItem, readSettings, normalizeItemId, commitImportedItem, getItemPath, toImportTags, mutateItem, readWorkspaceTransaction, runWithActiveExtensions, setActiveExtensionHooks, type PmCliError, type WorkspaceTransactionJournal } from "@unbrained/pm-cli/sdk";
 import extension, {
   buildAtomicImportMutations, deriveAtomicItemId, importGithubAtomic, listUnfinishedGithubImports,
   parseImportOptions, prepareGithubImport, readGithubImportPlan, resumeGithubImport,
@@ -673,17 +673,25 @@ test("refresh preserves an existing release when GitHub has no release evidence"
   });
 }));
 
+/** A complete SDK journal document; the SDK refuses one with missing fields. */
+function sdkJournal(transactionId: string, status: WorkspaceTransactionJournal["status"], stepIds: string[] = []): string {
+  const at = "2026-10-01T00:00:00.000Z";
+  const journal: WorkspaceTransactionJournal = { schemaVersion: 1, transactionId, author: "pm-github", status, attempt: 1, createdAt: at, updatedAt: at,
+    stepIds, startedStepIds: [], completedStepIds: [], results: {}, compensationData: {} };
+  return JSON.stringify(journal);
+}
+
 test("journal scan lists unfinished github-import transactions without changing tracker bytes", async () => tracker(async (_directory, pmRoot) => {
   const journalDir = join(pmRoot, "transactions", "sdk");
   const planDir = join(pmRoot, "transactions", "pm-github");
   mkdirSync(journalDir, { recursive: true });
   mkdirSync(planDir, { recursive: true });
   const journal = (id: string, body: string) => writeFileSync(join(journalDir, `${id}.json`), body);
-  journal("github-import-0000000000000001", JSON.stringify({ transactionId: "github-import-0000000000000001", status: "applying",
-    stepIds: ["1-update-pm-a-0123456789ab", 7, "junk", "2-create-pm-b-ffffffffffff"] }));
-  journal("github-import-0000000000000002", JSON.stringify({ transactionId: "github-import-0000000000000002", status: "compensating", stepIds: [] }));
-  journal("github-import-0000000000000003", JSON.stringify({ transactionId: "github-import-0000000000000003", status: "committed" }));
-  journal("github-import-0000000000000006", JSON.stringify({ transactionId: "github-import-0000000000000006", status: "applying" }));
+  journal("github-import-0000000000000001", sdkJournal("github-import-0000000000000001", "applying",
+    ["1-update-pm-a-0123456789ab", "junk", "2-create-pm-b-ffffffffffff"]));
+  journal("github-import-0000000000000002", sdkJournal("github-import-0000000000000002", "compensating"));
+  journal("github-import-0000000000000003", sdkJournal("github-import-0000000000000003", "committed"));
+  journal("github-import-0000000000000006", sdkJournal("github-import-0000000000000006", "applying"));
   writeFileSync(join(journalDir, "unrelated.json"), "{}");
   writeFileSync(join(journalDir, "github-import-notes.txt"), "");
   writeFileSync(join(planDir, "github-import-0000000000000001.json"), "{}");
@@ -721,7 +729,7 @@ test("an unfinished journal with unknown targets fails closed before filtering",
   const journalDir = join(pmRoot, "transactions", "sdk");
   mkdirSync(journalDir, { recursive: true });
   const transactionId = "github-import-unknown-targets";
-  writeFileSync(join(journalDir, `${transactionId}.json`), JSON.stringify({ transactionId, status: "applying" }));
+  writeFileSync(join(journalDir, `${transactionId}.json`), sdkJournal(transactionId, "applying"));
   const before = snapshot(pmRoot);
   await assert.rejects(() => runRefresh("fixture/repo", pmRoot, {}), new RegExp(`transaction ${transactionId}.*original plan is missing`));
   assert.deepEqual(snapshot(pmRoot), before);
@@ -747,7 +755,7 @@ for (const boundary of ["step_applied", "committing"]) {
     assert.equal(journalNames.length, 1);
     const transactionId = journalNames[0]!.slice(0, -".json".length);
     assert.match(transactionId, /^github-import-[0-9a-f]{16}$/);
-    assert.equal(JSON.parse(readFileSync(join(journalDir, journalNames[0]!), "utf8")).status, "applying");
+    assert.equal((await readWorkspaceTransaction(pmRoot, transactionId))?.status, "applying");
     const planFile = join(planDir, `${transactionId}.json`);
     const plan = readFileSync(planFile, "utf8");
     const linked = (await listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true })).items[0]!;
@@ -755,7 +763,7 @@ for (const boundary of ["step_applied", "committing"]) {
     assert.equal((await comments(linked.id, {}, { pmRoot })).comments.length, 1);
     // An unfinished journal for an unselected item must neither block nor resume.
     const unrelated = "github-import-ffffffffffffffff";
-    writeFileSync(join(journalDir, `${unrelated}.json`), JSON.stringify({ transactionId: unrelated, status: "applying", stepIds: ["1-update-pm-unrelated-0123456789ab"] }));
+    writeFileSync(join(journalDir, `${unrelated}.json`), sdkJournal(unrelated, "applying", ["1-update-pm-unrelated-0123456789ab"]));
     // The crashed process cannot release its writer lock; simulate lock TTL expiry.
     rmSync(join(pmRoot, "locks"), { recursive: true, force: true });
     await withMockGithub(transport({ i1: { ...node(1, "CLOSED", "COMPLETED"), title: "New upstream title" } }), async () => {
@@ -768,7 +776,7 @@ for (const boundary of ["step_applied", "committing"]) {
       await assert.rejects(() => runRefresh("fixture/repo", pmRoot, { atomic: true }), /original plan is corrupt or unreadable/);
       writeFileSync(planFile, plan);
       const receipt = await runRefresh("fixture/repo", pmRoot, { atomic: true, limit: "1" });
-      assert.equal(JSON.parse(readFileSync(join(journalDir, `${transactionId}.json`), "utf8")).status, "committed");
+      assert.equal((await readWorkspaceTransaction(pmRoot, transactionId))?.status, "committed");
       assert.equal(receipt.resumed, 1);
       assert.equal(receipt.updated, 0);
       assert.equal(receipt.unchanged, 1);
@@ -1050,7 +1058,7 @@ test("request failure after recovery preserves committed recovery writes as docu
     await assert.rejects(() => runRefresh("fixture/repo", pmRoot, {}), /401|unauthorized|authentication/i);
   });
   assert.equal((await listUnfinishedGithubImports(pmRoot)).length, 0);
-  assert.equal(JSON.parse(readFileSync(join(pmRoot, "transactions/sdk", `${record.transactionId}.json`), "utf8")).status, "committed");
+  assert.equal((await readWorkspaceTransaction(pmRoot, record.transactionId))?.status, "committed");
   assert.match(readFileSync(join(packageRoot, "README.md"), "utf8"), /Recovery of unfinished\s+transactions happens first and may already have committed earlier writes/);
 }));
 

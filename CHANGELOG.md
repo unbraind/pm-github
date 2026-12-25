@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Atomic imports fail with pm CLI 2026.12.24 and newer (BREAKING: PM CLI 2026.10.30 minimum) ([pm-github-journal-reader](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-journal-reader.toon))
 - Atomic sync resets the type someone gave an imported item ([pm-github-sync-keeps-curated-type](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-sync-keeps-curated-type.toon))
 
 ### Dependencies
