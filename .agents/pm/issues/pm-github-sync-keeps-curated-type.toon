@@ -1,0 +1,27 @@
+id: pm-github-sync-keeps-curated-type
+title: Atomic sync resets the type someone gave an imported item
+description: An atomic import without --type set every matched mirror back to Issue and moved its file.
+type: Issue
+status: closed
+priority: 1
+tags[3]: data-loss,import,sync
+created_at: "2026-12-25T11:53:08.937Z"
+updated_at: "2026-12-25T11:53:11.198Z"
+deadline: "2026-12-27T00:00:00.000Z"
+closed_at: "2026-12-25T11:53:11.179Z"
+completed_at: "2026-12-25T11:53:11.179Z"
+author: claude-orchestrator
+estimated_minutes: 60
+acceptance_criteria: Without --type an import keeps the type of an existing item; an explicit --type still converts atomic full mirrors; new items default to Issue.
+severity: high
+repro_steps: "Import an issue with --atomic, change the item type to Chore, and import again without --type."
+resolution: "The planner takes the explicit type first, then the type of the matched item, and Issue only for new items."
+expected_result: A curated type survives every sync.
+actual_result: The new test fails on the previous version in atomic mode and passes now.
+component: import
+files[3]{path,scope}:
+  index.ts,project
+  test/daily-sync-idempotency.test.ts,project
+  README.md,project
+close_reason: "Fixed atomic imports, which keep the type of an existing item unless --type is given"
+body: "The gated sync of unbraind/pm-changelog failed on 2026-12-25 (run 51778904933): item pmc-github-7ddbccc1c082-442 had become a Chore for the work, the sync moved its file to issues, and the published changelog link had no target."

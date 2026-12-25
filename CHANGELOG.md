@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Atomic sync resets the type someone gave an imported item ([pm-github-sync-keeps-curated-type](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-sync-keeps-curated-type.toon))
+
 ### Dependencies
 
 - Bump actions/create-github-app-token from 3.4.0 to 3.5.0
