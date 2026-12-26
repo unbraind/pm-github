@@ -1,0 +1,26 @@
+id: pm-github-stale-unreleased-line
+title: Nightly check fails on a stale line in the pending changelog
+description: The nightly full check fails in all four jobs because CHANGELOG.md lists 'Bump pm-ops' without a pull request.
+type: Chore
+status: closed
+priority: 1
+tags[3]: changelog,ci,"gh:unbraind/pm-github#449"
+created_at: "2026-12-26T01:04:27.383Z"
+updated_at: "2026-12-26T01:09:32.133Z"
+deadline: "2026-12-26T00:00:00.000Z"
+closed_at: "2026-12-26T01:05:04.874Z"
+completed_at: "2026-12-26T01:05:04.874Z"
+author: claude-orchestrator
+estimated_minutes: 15
+acceptance_criteria: "changelog:check passes on main and only the pending section changes."
+resolution: Regenerated CHANGELOG.md from the tracker and the merged commits.
+expected_result: "changelog:check passes on main."
+actual_result: "changelog:check passes; one line was removed from the pending section."
+comments[1]{created_at,author,text}:
+  "2026-12-26T01:04:55.398Z",claude-orchestrator,"Reproduced with changelog:check on 3709022: the only difference is the bare pm-ops line. Regenerated with changelog:full; the check passes."
+files[1]{path,scope}:
+  CHANGELOG.md,project
+close_reason: Fixed the nightly full check failing on a stale dependency line in the pending changelog
+github_number: 449
+github_url: "https://github.com/unbraind/pm-github/issues/449"
+body: "The branch of #448 raised pm-ops and committed a line for that commit. The squash merge replaced the commit with one titled 'Read transaction journals through the SDK', so the generator no longer produces the line. Published sections are unchanged."
