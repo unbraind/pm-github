@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-github#270"
 created_at: "2026-11-23T01:16:28.322Z"
-updated_at: "2026-12-26T06:42:28.050Z"
+updated_at: "2026-12-26T13:07:34.513Z"
 closed_at: "2026-12-26T06:42:27.985Z"
 completed_at: "2026-11-23T09:50:46.000Z"
 author: codex
@@ -33,4 +33,6 @@ docs[2]{path,scope,note}:
   "https://github.com/unbraind/pm-github/issues/270",project,source issue
   "https://github.com/unbraind/pm-web/pull/354",project,review-only closeout PR example
 close_reason: Review-only closeout PRs used review wording and reported every action count from the same plan.
+github_number: 270
+github_url: "https://github.com/unbraind/pm-github/issues/270"
 body: ""

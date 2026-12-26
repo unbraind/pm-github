@@ -1,0 +1,27 @@
+id: pm-github-github-ee4d59c27b67-342
+title: "Policy tests: registered commands need a build on fresh checkouts; refresh audit receipt check matches the whole history file"
+description: "GH issue #342: https://github.com/unbraind/pm-github/issues/342 · author @unbraind · state reason completed · created 2026-12-04T10:52:54Z · updated 2026-12-04T18:24:18Z"
+type: Issue
+status: closed
+priority: 2
+tags[2]: "gh:unbraind/pm-github#342","github_author:unbraind"
+created_at: "2026-12-04T10:52:54Z"
+updated_at: "2026-12-26T14:01:29.011Z"
+closed_at: "2026-12-04T18:24:18Z"
+completed_at: "2026-12-04T18:24:18Z"
+author: pm-github
+release: v2026.12.06
+dependencies[1]{id,kind,created_at,author,source_kind,author_source}:
+  pm-github-annotation-marker-recheck,related,"2026-12-26T14:00:54.695Z",pm-github,"cli:update:dep",detected
+close_reason: "Closed on GitHub as completed on 2026-12-04T18:24:18Z; closing PR https://github.com/unbraind/pm-github/pull/343 (\"Recheck live annotation markers and tighten policy tests\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-04T18:24:18Z; closing PR https://github.com/unbraind/pm-github/pull/343 (\"Recheck live annotation markers and tighten policy tests\")"
+github_closed_at: "2026-12-04T18:24:18Z"
+github_created_at: "2026-12-04T10:52:54Z"
+github_link_only: false
+github_number: 342
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-04T18:24:18Z"
+github_url: "https://github.com/unbraind/pm-github/issues/342"
+body: "Two small test-hygiene items left by the final review of the gated-preview policy validation work:\n\n1. **Registered pm test commands fail on a fresh checkout** (CodeRabbit thread PRRT_kwDOTbN4pM6_puJ4): two `pm test` commands on item `pm-github-github-ee4d59c27b67-291` run all of `test/import-workflow-policy.test.ts` without building. The subtest \"unscoped policy refusal is reported … before the source tracker changes\" copies `dist/` (gitignored) from the repository root, so the commands fail until `npm run build` has run. Either make the subtest build or locate its fixture without `dist/`, or prefix the registered commands with the build. Prefer the former, so `node --test` alone works on a fresh checkout. Update the commands with `pm test`.\n2. **Audit receipt check in `test/refresh.test.ts`** (PRRT_kwDOTbN4pM6_puKB): line ~191 matches `new RegExp(audit.record_hash)` against the whole history file. Reuse the parsed-entry helper `test/import-workflow-policy.test.ts` now uses (`assertPolicyRefusal…`): parse the JSONL and assert that the entry whose `record_hash` equals the receipt is this update's `policy_refused` record."

@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#197",sdk
 created_at: "2026-11-22T20:08:57.037Z"
-updated_at: "2026-12-26T06:46:52.618Z"
+updated_at: "2026-12-26T13:07:25.921Z"
 closed_at: "2026-12-26T06:46:52.578Z"
 completed_at: "2026-11-23T01:29:37.000Z"
 author: codex-agent
@@ -40,4 +40,6 @@ docs[3]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. The package moved to pm CLI 2026.11.22 or newer, and the full npm and Bun release checks passed on Node.js 22 and 26 on main."
+github_number: 197
+github_url: "https://github.com/unbraind/pm-github/issues/197"
 body: ""

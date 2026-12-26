@@ -6,12 +6,17 @@ status: open
 priority: 2
 tags[2]: ci,github
 created_at: "2026-12-26T11:27:04.457Z"
-updated_at: "2026-12-26T11:55:48.762Z"
+updated_at: "2026-12-26T14:01:30.027Z"
 author: claude-orchestrator
 estimated_minutes: 20
 acceptance_criteria: A caller workflow runs the published sync once a day and on request. After its first run every issue of this repository has a tracker item.
-comments[1]{created_at,author,text}:
+comments[3]{created_at,author,text}:
   "2026-12-26T11:55:48.734Z",claude-orchestrator,The caller is in place. Open until its first run has given issues 427 and 431 an item.
-files[1]{path,scope,note}:
+  "2026-12-26T13:27:28.380Z",claude-orchestrator,"2026-12-26. The first two runs stopped before publishing. (1) Three issues spelled out example paths; their text describes them now. (2) 29 older issues had an item that only cites them, so the import planned a second item for each. 27 items now own their issue through github_url and github_number; issue 35 is owned through its item id, and issue 342 shares its item with 337 and gets its own. (3) Two harmless comments trip the privacy gate and are allowlisted by hash. (4) changelog:check turned --check into --check-pending, which no other package does and which refuses every sync with completed issues. A complete run on a copy: 7 new items for the 7 issues without one, no duplicate, changelog:check passes, a second run changes nothing."
+  "2026-12-26T14:01:30.027Z",claude-orchestrator,"2026-12-26, after review of pm-github#456. The items of issues 236, 285, 297 and 300 are closed with their real release. Issues 138, 314 and 342 got their items from the published importer here, with the first release that contains their pull request. So the first sync announces no old work. prepublishOnly checks pending notes strictly, like pm-ops."
+files[4]{path,scope,note}:
   .github/workflows/issue-sync.yml,project,daily caller
+  .pm-github-gate-allowlist.json,project,two reviewed texts
+  scripts/generate-changelog.ts,project,same check as the fleet
+  test/generate-changelog.test.ts,project,tests
 body: ""

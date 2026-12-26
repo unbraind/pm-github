@@ -2,12 +2,16 @@ id: pm-github-github-ee4d59c27b67-300
 title: Roll out tracker-only sync and closeout to reusable workflow callers
 description: "GH issue #300: https://github.com/unbraind/pm-github/issues/300 · author @unbraind · created 2026-11-27T20:38:36Z · updated 2026-11-27T20:39:01Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#300","github_author:unbraind"
 created_at: "2026-11-27T20:38:36Z"
-updated_at: "2026-11-27T20:39:31.646Z"
+updated_at: "2026-12-26T13:56:21.042Z"
+closed_at: "2026-12-26T13:56:20.128Z"
+completed_at: "2026-12-23T21:25:58.000Z"
 author: pm-github
+release: v2026.12.24
+close_reason: "Closed on GitHub as completed: the callers use the tracker-only sync and closeout. No pull request of this package delivered it."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-27T20:38:36Z"

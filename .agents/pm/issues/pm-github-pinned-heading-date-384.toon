@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#384"
 created_at: "2026-12-09T11:51:10.732Z"
-updated_at: "2026-12-09T17:51:19.960Z"
+updated_at: "2026-12-26T13:07:41.949Z"
 closed_at: "2026-12-09T17:44:50.288Z"
 completed_at: "2026-12-09T17:44:50.288Z"
 author: codex-agent
@@ -32,4 +32,6 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope,note}:
   CHANGELOG.md,project,Generated Unreleased entry
 close_reason: "Delivered by #385 \"Accept the pinned --date-fallback day the release tools commit (fixes #384)\" (merged as d1c682e). Checks successful at the PR head fbcdba0: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
+github_number: 384
+github_url: "https://github.com/unbraind/pm-github/issues/384"
 body: ""

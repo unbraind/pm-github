@@ -37,7 +37,7 @@
     "release:check": "npm run release:check:before-coverage && npm run coverage:check && npm run release:check:after-coverage",
     "release:check:before-coverage": "npm run typecheck && npm run build && npm run docstring && npm run lint && npm run duplication && npm run privacy",
     "release:check:after-coverage": "npm run audit:prod && npm run pack:dry-run && npm run changelog:check && npm run verify:release-publish-attestation",
-    "prepublishOnly": "npm run release:check",
+    "prepublishOnly": "npm run release:check && npm run changelog:check -- --check-pending",
     "release:notes": "pm-changelog --dependency-updates --pm-root .agents/pm --pm-arg=--output-limit --pm-arg=unbounded --pm-arg=--output-budget --pm-arg=unbounded --stdout --since-previous-tag --until-release-tag --release-version-from-package --date-from-version --item-url-base https://github.com/unbraind/pm-github/blob/main/.agents/pm --respect-item-release --pm-bin ./node_modules/.bin/pm --include-empty",
     "prepare": "node scripts/prepare-merge-driver.ts",
     "merge:install": "pm merge install",

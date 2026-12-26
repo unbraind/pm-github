@@ -40,8 +40,12 @@ test("canonical changelog includes tagged pending work without closing it or adm
     assert.ok(text.includes("Shipped behavior"));
     assert.ok(!text.includes("Unrelated open claim"));
     assert.equal(await generateChangelog(root, ["--check"]), 0);
-    // The writer preserves published Markdown. Corrupt the pending entry it owns.
+    // Pending notes may lag behind the tracker, as in every fleet package: the daily issue sync closes items without
+    // rewriting the changelog. The strict option still finds them, and the release heading must always match.
     fs.writeFileSync(path.join(root, "CHANGELOG.md"), text.replace("Pending privacy gate", "Drifted pending item"));
+    assert.equal(await generateChangelog(root, ["--check", "--no-check-diff"]), 0);
+    assert.equal(await generateChangelog(root, ["--check-pending", "--no-check-diff"]), 1);
+    fs.writeFileSync(path.join(root, "CHANGELOG.md"), text.replace("## 2026.10.5", "## 2026.10.4"));
     assert.equal(await generateChangelog(root, ["--check", "--no-check-diff"]), 1);
     const previousPath = process.env.PATH;
     const emptyBin = path.join(root, "empty-bin");
