@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#365"
 created_at: "2026-12-06T17:31:32.798Z"
-updated_at: "2026-12-26T06:46:06.032Z"
-closed_at: "2026-12-26T06:46:05.974Z"
+updated_at: "2026-12-26T14:30:13.622Z"
+closed_at: "2026-12-06T21:23:43Z"
 completed_at: "2026-12-06T21:23:42.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -15,7 +15,8 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Publication honored an exhausted quota reset even when Retry-After was zero and stopped when the deadline expired."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: test/pr-publication-retry.test.ts:540; .github/scripts/pr-publication.sh:371"
-comments[4]{created_at,author,text}:
+comments[5]{created_at,author,text}:
+  "2026-12-06T15:53:14Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#349 - Recover gated PR publication after transient GitHub failures [merged]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7460244373 -->"
   "2026-12-06T17:31:37.348Z",codex-sol,The current deadline calculation and inline cleanup both give Retry-After precedence over the exhausted quota reset. Replay the zero-second header with a future reset and apply the same bound to in-run retries and persisted finalizer waits.
   "2026-12-06T17:33:57.712Z",codex-sol,"Both exact-header replays fail on the original code. The loaded helper retries despite the active quota reset, and inline cleanup persists the current time in place of the future reset. Both replays pass with the shared deadline rule, with no finalizer request before reset."
   "2026-12-06T17:36:24.154Z",codex-sol,"The full replay suite caught stale pinned helper digests. Both workflows now pin the changed helper bytes, so the shared path runs in the replay instead of inadvertently exercising only inline cleanup."
@@ -37,6 +38,14 @@ docs[2]{path,scope,note}:
   docs/identity-ownership-inventory.md,project,Regenerated workflow anchors
   README.md,project,Gated publication recovery
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Publication honored an exhausted quota reset even when Retry-After was zero and stopped when the deadline expired."
+github_close_reason: "Closed on GitHub as completed on 2026-12-06T21:23:43Z; closing PR https://github.com/unbraind/pm-github/pull/367 (\"Honor the exhausted GitHub quota reset during PR publication\")"
+github_closed_at: "2026-12-06T21:23:43Z"
+github_created_at: "2026-12-06T15:52:46Z"
+github_link_only: false
 github_number: 365
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-06T21:23:43Z"
 github_url: "https://github.com/unbraind/pm-github/issues/365"
 body: ""

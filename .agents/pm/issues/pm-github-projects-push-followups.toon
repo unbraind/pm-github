@@ -6,8 +6,8 @@ status: closed
 priority: 3
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#377"
 created_at: "2026-12-07T20:40:05.538Z"
-updated_at: "2026-12-26T06:45:35.695Z"
-closed_at: "2026-12-26T06:45:35.558Z"
+updated_at: "2026-12-26T14:30:13.282Z"
+closed_at: "2026-12-07T21:53:45Z"
 completed_at: "2026-12-07T21:53:43.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -15,7 +15,8 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Projects refreshed the live board, reconciled draft receipts and reported separate attachment and Status outcomes."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: test/project-sync.test.ts:1220; test/project-sync.test.ts:1336; test/project-sync.test.ts:1606"
-comments[5]{created_at,author,text}:
+comments[6]{created_at,author,text}:
+  "2026-12-07T16:25:11Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#347 - Fix guarded Projects Status writes and receipts [merged]\nunbraind/pm-github#345 - Guard Projects Status writes against changes after planning [merged]\nunbraind/pm-github#233 - Keep GitHub reference tags out of import identity [closed]\nunbraind/pm-github#366 - Reconcile uncertain Projects attachments before retrying [merged]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7488598063 -->"
   "2026-12-07T20:40:10.336Z",codex-sol,"Projects write confirmation: performProjectPush must recheck the card before tagging untagged set-status rows, verify issue attachment against the live board, and distinguish skipped divergent Status from unchanged. Reservation lifecycle: the draft journal recovers a matching proof even on tagged rows and clears its own unpublished-to-GitHub reservation on a pre-dispatch failure. Projects write confirmation tests: the linked selectors must reach actual fixtures and the missing-target path must reject every mutation."
   "2026-12-07T20:49:04.973Z",codex-sol,"Seven isolated negative controls failed as expected: restoring the old selectors, omitting the pre-tag board recheck, refusing a tagged matching proof, retaining our unsent reservation after a directory flush error, counting an acknowledgement without live identity, calling a divergent Status unchanged, and making the missing-target fixture send a mutation while preserving its request count."
   "2026-12-07T20:54:34.433Z",codex-sol,"The six affected test files passed 291 tests, plus a separate passing pre-publication reservation fault test added after the full run started. The corrected original tracker commands passed five cases. Lint, source typecheck, and test typecheck passed. Changelog regeneration and its check are the final publication gate."
@@ -56,6 +57,14 @@ docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Projects refreshed the live board, reconciled draft receipts and reported separate attachment and Status outcomes."
+github_close_reason: "Closed on GitHub as completed on 2026-12-07T21:53:45Z; closing PR https://github.com/unbraind/pm-github/pull/379 (\"Reconcile and confirm guarded Projects pushes\")"
+github_closed_at: "2026-12-07T21:53:45Z"
+github_created_at: "2026-12-07T16:24:30Z"
+github_link_only: false
 github_number: 377
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-07T21:53:45Z"
 github_url: "https://github.com/unbraind/pm-github/issues/377"
 body: ""

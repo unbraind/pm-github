@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#352"
 created_at: "2026-12-06T10:40:32.016Z"
-updated_at: "2026-12-26T06:47:46.259Z"
-closed_at: "2026-12-26T06:47:46.231Z"
+updated_at: "2026-12-26T14:30:04.357Z"
+closed_at: "2026-12-06T14:23:50Z"
 completed_at: "2026-12-06T14:23:49.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -39,6 +39,14 @@ docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows verified generated scope bytes against the trusted digest before loading them."
+github_close_reason: "Closed on GitHub as completed on 2026-12-06T14:23:50Z; closing PR https://github.com/unbraind/pm-github/pull/362 (\"Verify workflow scope helpers and recheck fallback PR heads\")"
+github_closed_at: "2026-12-06T14:23:50Z"
+github_created_at: "2026-12-05T11:39:59Z"
+github_link_only: false
 github_number: 352
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-06T14:23:50Z"
 github_url: "https://github.com/unbraind/pm-github/issues/352"
 body: ""

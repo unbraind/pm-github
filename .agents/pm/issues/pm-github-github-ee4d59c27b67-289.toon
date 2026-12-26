@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-289
 title: "github import: a non-retryable GitHub HTTP status is thrown as a plain Error, so the pm host reports it as an unexpected handler fault (PM-CLI-42 blocked pm-cli's release)"
-description: "GH issue #289: https://github.com/unbraind/pm-github/issues/289 · author @unbraind · created 2026-11-26T12:17:06Z · updated 2026-11-26T12:17:06Z"
+description: "GH issue #289: https://github.com/unbraind/pm-github/issues/289 · author @unbraind · state reason completed · created 2026-11-26T12:17:06Z · updated 2026-11-28T20:19:44Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#289","github_author:unbraind"
 created_at: "2026-11-26T12:17:06Z"
-updated_at: "2026-12-26T06:39:14.474Z"
-closed_at: "2026-12-26T06:39:14.425Z"
-completed_at: "2026-11-28T20:19:43.000Z"
+updated_at: "2026-12-26T14:29:59.425Z"
+closed_at: "2026-11-28T20:19:44Z"
+completed_at: "2026-11-28T20:19:44Z"
 author: pm-github
 release: v2026.11.29
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -52,15 +52,15 @@ tests[5]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   node --test --test-concurrency=2 --test-name-pattern='registered webhook reconciliation surfaces' test/webhooks.test.ts,project,120,codex-agent,"2026-11-28T19:34:47.816Z",local_mutation,fix/typed-refusal-for-github-http-status
 docs[1]{path,scope}:
   docs/github-http-refusals.md,project
-close_reason: "GitHub HTTP refusals reached the host with typed status and request context, and retryable failures kept their backoff."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-11-28T20:19:44Z; closing PR https://github.com/unbraind/pm-github/pull/307 (\"Classify GitHub HTTP failures as expected refusals\")"
+github_close_reason: "Closed on GitHub as completed on 2026-11-28T20:19:44Z; closing PR https://github.com/unbraind/pm-github/pull/307 (\"Classify GitHub HTTP failures as expected refusals\")"
+github_closed_at: "2026-11-28T20:19:44Z"
 github_created_at: "2026-11-26T12:17:06Z"
 github_link_only: false
 github_number: 289
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-26T12:17:06Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-28T20:19:44Z"
 github_url: "https://github.com/unbraind/pm-github/issues/289"
 body: "## Observed\n\npm-cli's release Sentry gate blocked the 2026-11-26 Auto Release on **PM-CLI-42**, a single event (environment `automation`, pm-cli 2026.11.24, pm-github 2026.11.25 as a project extension) from `pm github import`:\n\n```\nExtensionCommandError: Command \"github import\" failed in extension handler (extension_command_handler_failed:project:pm-github:github import).\nGitHub API returned HTTP 405 for POST [path]\n  index.ts runImport → prepareGithubImport → import-fidelity.ts fetchImportTimeline → githubGraphQL → githubGraphQLResponse → request\n```\n\n`request()` throws a plain `Error` for every non-retryable HTTP status (`index.ts` ~L661). A plain error is a handler crash to the pm host, so it is reported as an unexpected fault. The same happens for a 401, 403, 404 or 422, which are ordinary provider refusals.\n\nA 405 on `POST /graphql` points at a `PM_GITHUB_API_BASE` loopback test server without a GraphQL route, rather than api.github.com. That matters less than the classification.\n\n## Expected\n\nA non-retryable GitHub HTTP status is a typed provider refusal: a pm-style error with a stable code such as `github_api_http_<status>`, the method and path, and a recovery hint. The host then reports it as a refused command rather than a crash, and only genuine defects reach Sentry.\n\n## Acceptance criteria\n\n- `request()` raises a typed refusal for non-retryable statuses, preserving the status and the method/path in its context.\n- A unit test pins that a 405/404/403 from the HTTP boundary server reaches the host as a typed refusal (exit 1), not as `extension_command_handler_failed`.\n- Retryable statuses keep their backoff behaviour."

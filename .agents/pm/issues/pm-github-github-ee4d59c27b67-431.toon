@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-431
+title: "Dependabot auto-merge has failed at startup on every PR since 2026-12-03: GitHub now restricts pull_request_target by default"
+description: "GH issue #431: https://github.com/unbraind/pm-github/issues/431 · author @unbraind · created 2026-12-18T21:11:10Z · updated 2026-12-18T21:11:29Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#431","github_author:unbraind"
+created_at: "2026-12-18T21:11:10Z"
+updated_at: "2026-12-26T14:30:07.987Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-18T21:11:10Z"
+github_link_only: false
+github_number: 431
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-18T21:11:29Z"
+github_url: "https://github.com/unbraind/pm-github/issues/431"
+body: "## What happens\n\nEvery `pull_request_target` run of `.github/workflows/dependabot-auto-merge.yml` has ended in `startup_failure` since 2026-12-03:\n- the last good run was 2026-12-02 14:26Z;\n- the first failure was 2026-12-03 01:25Z;\n- more than 400 runs have failed since, on Dependabot, bot and owner PRs alike.\n\nThe scheduled `audit-armed-requests` runs still succeed. The workflow source on main did not change between the last good run and the first failure (main was f678a12 for that whole window).\n\nThe annotation on the run page (for example run 50382115766) says:\n\n> GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy. Learn more: https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target\n\n## Impact\n\n`verified-auto-merge` never runs, so no Dependabot PR is armed. Five Dependabot PRs are stuck without auto-merge: #266 (opened 11-20), #402, #404, #425 and #426, and all of them now conflict with main. The fleet's other repos use `on: pull_request` for Dependabot auto-merge and are not affected.\n\n## Options\n\n1. **Allow the trigger.** Configure the Actions policy so this repository may use `pull_request_target`. This keeps the current trusted-default-branch design: PR-local workflow code never runs, and the job revokes auto-merge first. It is a repository security setting, so it needs an owner decision.\n2. **Move the trigger to `on: pull_request`.** Keep the job `if` restricted to `dependabot[bot]` PRs. The reusable workflow's verification still disarms PRs that carry non-Dependabot commits. The trade-off is that the workflow file is read from the PR head, which a github-actions ecosystem bump can modify.\n\nUntil one of these lands, Dependabot PRs here need manual arming after review.\n\nThe same default also stopped pm-brand's `Trusted identity` workflow; that is tracked in a separate issue in pm-brand.\n\n\n---\n\n### GitHub comments (1)\n\n> **@coderabbitai[bot]** (2026-12-18T21:11:28Z)\n>\n> <!-- coderabbit-ai-generated:v1 -->\n> \n> <!-- This is an auto-generated issue plan by CodeRabbit -->\n> <details>\n> <summary>🔗 Related PRs</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> unbraind/pm-github#221 - Reusable Dependabot merge workflow that disarms auto-merge when a PR carries non-Dependabot commits [closed]\n> </dd>\n> </dl>\n> </details>\n> \n> ---\n> <details>\n> <summary>📝 Issue Planner</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> <sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n> \n> - [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n> </dd>\n> </dl>\n> </details>\n> \n> \n> ---\n> <details>\n> <summary> 🧪 Issue enrichment is currently in open beta.</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> \n> You can configure auto-planning by selecting labels in the issue_enrichment configuration.\n> \n> To disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n> ```yaml\n> issue_enrichment:\n>   auto_enrich:\n>     enabled: false\n> ```\n> </dd>\n> </dl>\n> </details>\n> \n> 💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!"

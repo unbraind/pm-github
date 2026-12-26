@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-317
-title: Upgrade the PM SDK and preserve importer policy and revision-bound closeout
-description: "GH issue #317: https://github.com/unbraind/pm-github/issues/317 · author @unbraind · created 2026-11-30T17:03:41Z · updated 2026-11-30T17:03:41Z"
+title: "Investigate importer policy, annotation and reference failures on the proposed November SDK"
+description: "GH issue #317: https://github.com/unbraind/pm-github/issues/317 · author @unbraind · state reason completed · created 2026-11-30T17:03:41Z · updated 2026-12-05T19:52:44Z"
 type: Issue
 status: closed
 priority: 2
-tags[3]: changelog-unreleased,"gh:unbraind/pm-github#317","github_author:unbraind"
+tags[2]: "gh:unbraind/pm-github#317","github_author:unbraind"
 created_at: "2026-11-30T17:03:41Z"
-updated_at: "2026-12-26T06:40:47.449Z"
-closed_at: "2026-12-26T06:40:47.430Z"
-completed_at: "2026-12-05T19:52:42.000Z"
+updated_at: "2026-12-26T14:30:01.720Z"
+closed_at: "2026-12-05T19:52:43Z"
+completed_at: "2026-12-05T19:52:43Z"
 author: pm-github
 acceptance_criteria: "The named importer and closeout cases pass on the development SDK, the packed consumer passes at the declared SDK floor, and the clean development dependency audit reports zero tar, glob and minimatch findings."
 release: v2026.12.06
@@ -70,15 +70,15 @@ docs[3]{path,scope}:
   docs/explicit-closeout-attribution.md,project
   docs/identity-ownership-inventory.md,project
   docs/toolchain-1205-validation.md,project
-close_reason: "Duplicate of the entry for this item, which the changelog already lists. The SDK upgrade preserved importer and closeout guards, passed packed floor checks and cleared the recorded development audit."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-05T19:52:43Z; closing PR https://github.com/unbraind/pm-github/pull/353 (\"Upgrade the PM SDK to 2026.12.5 and preserve guarded mutations\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-05T19:52:43Z; closing PR https://github.com/unbraind/pm-github/pull/353 (\"Upgrade the PM SDK to 2026.12.5 and preserve guarded mutations\")"
+github_closed_at: "2026-12-05T19:52:43Z"
 github_created_at: "2026-11-30T17:03:41Z"
 github_link_only: false
 github_number: 317
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-30T17:03:41Z"
+github_release: v2026.12.06
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-05T19:52:44Z"
 github_url: "https://github.com/unbraind/pm-github/issues/317"
-body: "The Node 22 job for the toolchain candidate in #313 reports 16 failed import-side tests alongside the closeout cases in #314. The candidate changes the PM SDK from 2026.11.22 to 2026.11.27 and also changes pm-ops and pm-changelog. The closeout migration leaves these importer paths untouched.\n\nThe failing assertions cover cancellation and provider-link refusals, a gated import with missing planned comments, plain lifecycle policy failures, citation linking and relationship definitions, atomic compensation, annotation refusal and change counts, and peer relinking after a plain import's revision read. For example, the Round7 tests register a real before-mutation hook and expect a refused annotation or the observed number of writes. The failed job contains the individual assertion results. This evidence does not isolate a common cause for all sixteen.\n\nReproduce the named importer cases using real non-Git trackers with telemetry and Sentry disabled, isolate the SDK change from the other toolchain changes, and restore the expected refusal, ownership and history behavior where affected. Preserve existing SDK and packed-consumer compatibility when migrating any proven extension-scope dependency.\n\n[Original Node 22 job](https://github.com/unbraind/pm-github/actions/runs/46381550426/job/141721601767) · [Closeout owner](https://github.com/unbraind/pm-github/issues/314)"
+body: "The Node 22 job for the toolchain candidate in #313 reports 16 failed import-side tests alongside the closeout cases in #314. The candidate changes the PM SDK from 2026.11.22 to 2026.11.27 and also changes pm-ops and pm-changelog. The closeout migration leaves these importer paths untouched.\n\nThe failing assertions cover cancellation and provider-link refusals, a gated import with missing planned comments, plain lifecycle policy failures, citation linking and relationship definitions, atomic compensation, annotation refusal and change counts, and peer relinking after a plain import's revision read. For example, the Round7 tests register a real before-mutation hook and expect a refused annotation or the observed number of writes. The failed job contains the individual assertion results. This evidence does not isolate a common cause for all sixteen.\n\nReproduce the named importer cases using real non-Git trackers with telemetry and Sentry disabled, isolate the SDK change from the other toolchain changes, and restore the expected refusal, ownership and history behavior where affected. Preserve existing SDK and packed-consumer compatibility when migrating any proven extension-scope dependency.\n\n[Original Node 22 job](https://github.com/unbraind/pm-github/actions/runs/46381550426/job/141721601767) · [Closeout owner](https://github.com/unbraind/pm-github/issues/314)\n\n\n---\n\n### GitHub comments (1)\n\n> **@coderabbitai[bot]** (2026-11-30T17:04:16Z)\n>\n> <!-- coderabbit-ai-generated:v1 -->\n> \n> <!-- This is an auto-generated issue plan by CodeRabbit -->\n> <details>\n> <summary>🔗 Related PRs</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> unbraind/pm-github#271 - Adopt pm-cli 2026.11.22: journal GitHub source lifecycle [merged]\n> unbraind/pm-github#233 - Keep GitHub reference tags out of import identity [closed]\n> unbraind/pm-github#298 - Preserve tracker bytes on repeated GitHub imports [merged]\n> unbraind/pm-github#224 - Record the SDK lifecycle compensation blocker for `#197` [merged]\n> unbraind/pm-github#198 - Fix daily gated issue sync idempotency, privacy precision and alerts [merged]\n> unbraind/pm-github#307 - Classify GitHub HTTP failures as expected refusals [merged]\n> </dd>\n> </dl>\n> </details>\n> \n> ---\n> <details>\n> <summary>📝 Issue Planner</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> <sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n> \n> - [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n> </dd>\n> </dl>\n> </details>\n> \n> \n> ---\n> <details>\n> <summary> 🧪 Issue enrichment is currently in open beta.</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> \n> You can configure auto-planning by selecting labels in the issue_enrichment configuration.\n> \n> To disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n> ```yaml\n> issue_enrichment:\n>   auto_enrich:\n>     enabled: false\n> ```\n> </dd>\n> </dl>\n> </details>\n> \n> 💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!"

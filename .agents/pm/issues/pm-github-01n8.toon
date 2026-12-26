@@ -7,8 +7,8 @@ status: closed
 priority: 1
 tags[4]: changelog-unreleased,gate,"gh:unbraind/pm-github#193",privacy
 created_at: "2026-11-02T13:12:32.087Z"
-updated_at: "2026-12-26T13:07:25.006Z"
-closed_at: "2026-11-04T06:31:10.425Z"
+updated_at: "2026-12-26T14:29:55.266Z"
+closed_at: "2026-11-04T06:28:56Z"
 completed_at: "2026-11-04T06:31:10.425Z"
 author: codex-sol
 estimated_minutes: 180
@@ -104,6 +104,14 @@ docs[2]{path,scope}:
   docs/gate-public-forms-evidence.md,project
   README.md,project
 close_reason: "Delivered by #213 \"Let the import privacy gate pass public technical forms without opening new leaks\" (merged as 459677e). Checks successful at the PR head 9828fb8: CodeQL, bun-release (22), bun-release (26), codeql, semgrep-cloud-platform/scan, test (22), test (26)."
+github_close_reason: "Closed on GitHub as completed on 2026-11-04T06:28:56Z; closing PR https://github.com/unbraind/pm-github/pull/213 (\"Let the import privacy gate pass public technical forms without opening new leaks\")"
+github_closed_at: "2026-11-04T06:28:56Z"
+github_created_at: "2026-10-28T19:39:38Z"
+github_link_only: false
 github_number: 193
+github_release: v2026.11.04
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-04T06:28:56Z"
 github_url: "https://github.com/unbraind/pm-github/issues/193"
 body: ""

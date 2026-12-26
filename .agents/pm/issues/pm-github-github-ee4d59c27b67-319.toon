@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-319
 title: Bound gated issue sync PR bodies and preserve review evidence
-description: "GH issue #319: https://github.com/unbraind/pm-github/issues/319 · author @unbraind · created 2026-11-30T18:19:09Z · updated 2026-11-30T18:19:09Z"
+description: "GH issue #319: https://github.com/unbraind/pm-github/issues/319 · author @unbraind · state reason completed · created 2026-11-30T18:19:09Z · updated 2026-12-07T06:23:40Z"
 type: Issue
 status: closed
 priority: 2
-tags[3]: changelog-unreleased,"gh:unbraind/pm-github#319","github_author:unbraind"
+tags[2]: "gh:unbraind/pm-github#319","github_author:unbraind"
 created_at: "2026-11-30T18:19:09Z"
-updated_at: "2026-12-26T06:40:57.718Z"
-closed_at: "2026-12-26T06:40:57.685Z"
-completed_at: "2026-12-07T06:23:39.000Z"
+updated_at: "2026-12-26T14:30:01.948Z"
+closed_at: "2026-12-07T06:23:40Z"
+completed_at: "2026-12-07T06:23:40Z"
 author: pm-github
 release: v2026.12.07
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -98,15 +98,15 @@ tests[8]:
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
-close_reason: "Duplicate of the entry for this item, which the changelog already lists. Gated sync bounded create and edit bodies and kept complete review evidence in the checked proposal."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-07T06:23:40Z; closing PR https://github.com/unbraind/pm-github/pull/372 (\"fix: bound gated issue-sync PR bodies\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-07T06:23:40Z; closing PR https://github.com/unbraind/pm-github/pull/372 (\"fix: bound gated issue-sync PR bodies\")"
+github_closed_at: "2026-12-07T06:23:40Z"
 github_created_at: "2026-11-30T18:19:09Z"
 github_link_only: false
 github_number: 319
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-30T18:19:09Z"
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-07T06:23:40Z"
 github_url: "https://github.com/unbraind/pm-github/issues/319"
 body: "The reusable gated **issue sync** workflow has its own PR renderer. Both create and edit pass an uncapped body containing every tracker link and any conflict, reference and curation sections. The workflow builds that body after the leased branch push.\n\nThe [sync publication step](https://github.com/unbraind/pm-github/blob/0c7558d/.github/workflows/pm-github-sync.yml#L976-L1002) shows the unbounded path. GitHub rejected the same publication pattern in the separate closeout workflow (#240). The sync finding is based on source inspection.\n\n- Measure the final rendered UTF-8 body before pushing. Keep counts and a continuation notice in compact bodies, with complete privacy-gated evidence reachable at the proposed revision.\n- Exercise create and edit with a large synthetic sync proposal. Verify evidence recovery, privacy refusals, the branch lease and owned-PR reuse.\n\nThis issue covers gated issue sync. The closeout workflow is tracked in #240."

@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-304
 title: Fence repeated REST issue creation in pm github export
-description: "GH issue #304: https://github.com/unbraind/pm-github/issues/304 · author @unbraind · created 2026-11-28T05:30:54Z · updated 2026-11-28T05:30:54Z"
+description: "GH issue #304: https://github.com/unbraind/pm-github/issues/304 · author @unbraind · state reason completed · created 2026-11-28T05:30:54Z · updated 2026-12-07T16:54:01Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#304","github_author:unbraind"
 created_at: "2026-11-28T05:30:54Z"
-updated_at: "2026-12-26T06:40:37.247Z"
-closed_at: "2026-12-26T06:40:36.489Z"
-completed_at: "2026-12-07T16:53:59.000Z"
+updated_at: "2026-12-26T14:30:01.314Z"
+closed_at: "2026-12-07T16:54:01Z"
+completed_at: "2026-12-07T16:54:01Z"
 author: pm-github
 release: v2026.12.07
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -82,15 +82,15 @@ tests[7]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
-close_reason: REST export fenced stale plans and returned distinct receipts for confirmed and uncertain issue creation.
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-07T16:54:01Z; closing PR https://github.com/unbraind/pm-github/pull/310 (\"Fence repeated REST issue creation in GitHub export\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-07T16:54:01Z; closing PR https://github.com/unbraind/pm-github/pull/310 (\"Fence repeated REST issue creation in GitHub export\")"
+github_closed_at: "2026-12-07T16:54:01Z"
 github_created_at: "2026-11-28T05:30:54Z"
 github_link_only: false
 github_number: 304
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-28T05:30:54Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-07T16:54:01Z"
 github_url: "https://github.com/unbraind/pm-github/issues/304"
 body: "While auditing #303, the separate REST export path showed the same duplicate-create class. Build two export plans for one unlinked native item before either applies. Applying both against an instrumented transport records two POST requests to the target repository's issues endpoint. The registered command revalidates tracker ownership before POST, but a successful create does not establish a local binding and the receipt does not name the returned issue. Retrying a non-idempotent POST after ambiguous delivery has the same duplication risk.\n\nKeep the fix scoped to REST issue export. Reconcile the confirmed issue identity before another create, fence concurrent attempts, and distinguish confirmed creation from ambiguous delivery in the public receipt. Use a synthetic repository fixture to verify the two-plan race and a dropped response without creating public issues during testing."

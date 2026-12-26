@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#355"
 created_at: "2026-12-06T10:41:04.755Z"
-updated_at: "2026-12-26T06:38:01.686Z"
-closed_at: "2026-12-26T06:38:01.652Z"
+updated_at: "2026-12-26T14:30:04.497Z"
+closed_at: "2026-12-06T14:23:51Z"
 completed_at: "2026-12-06T14:23:49.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -28,6 +28,14 @@ tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[1]{path,scope}:
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both fallback paths reread the tracked PR and refused closure after its inventoried head advanced."
+github_close_reason: "Closed on GitHub as completed on 2026-12-06T14:23:51Z; closing PR https://github.com/unbraind/pm-github/pull/362 (\"Verify workflow scope helpers and recheck fallback PR heads\")"
+github_closed_at: "2026-12-06T14:23:51Z"
+github_created_at: "2026-12-05T18:52:55Z"
+github_link_only: false
 github_number: 355
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-06T14:23:51Z"
 github_url: "https://github.com/unbraind/pm-github/issues/355"
 body: ""

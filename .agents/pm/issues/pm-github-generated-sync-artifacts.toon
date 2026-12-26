@@ -6,9 +6,9 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#255"
 created_at: "2026-11-25T08:32:37.193Z"
-updated_at: "2026-12-26T13:07:33.402Z"
+updated_at: "2026-12-26T14:29:57.574Z"
 deadline: "2026-11-27T08:32:37.193Z"
-closed_at: "2026-12-26T06:38:28.014Z"
+closed_at: "2026-11-25T11:59:03Z"
 completed_at: "2026-11-25T11:59:01.000Z"
 author: codex-agent
 estimated_minutes: 120
@@ -47,6 +47,14 @@ docs[5]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Sync and closeout committed declared generated artifacts with tracker changes and refused out-of-scope writes."
+github_close_reason: "Closed on GitHub as completed on 2026-11-25T11:59:03Z; closing PR https://github.com/unbraind/pm-github/pull/277 (\"Publish declared generated artifacts with gated tracker changes\")"
+github_closed_at: "2026-11-25T11:59:03Z"
+github_created_at: "2026-11-16T19:06:49Z"
+github_link_only: false
 github_number: 255
+github_release: v2026.11.25
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-25T11:59:03Z"
 github_url: "https://github.com/unbraind/pm-github/issues/255"
 body: ""

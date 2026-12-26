@@ -7,14 +7,17 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#230"
 created_at: "2026-11-11T10:19:25.073Z"
-updated_at: "2026-11-13T23:51:40.127Z"
-closed_at: "2026-11-13T23:51:40.059Z"
+updated_at: "2026-12-26T14:30:17.182Z"
+closed_at: "2026-11-13T17:13:16Z"
 completed_at: "2026-11-13T23:51:40.059Z"
 author: codex-github230-1111
 resolution: Implemented and merged in #233 (5766ef0).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #233 as 5766ef0; checks successful at head a5f1cc1: CodeQL, bun-release (22), bun-release (26), codeql, semgrep-cloud-platform/scan, test (22), test (26)."
-comments[136]{created_at,author,text}:
+comments[139]{created_at,author,text}:
+  "2026-11-11T05:44:47Z",unbraind,"Two more live instances: pm-context#218 (`pm-context-toolchain-1104`, title and type replaced) and pm-http#8 (`pm-http-33ck`, title and type replaced). Both are now on hold too.\n\n<!-- pm-github:comment:6788154138 -->"
+  "2026-11-11T09:43:10Z",unbraind,"Additional current consumer example: [pm-slack-standup PR202](https://github.com/unbraind/pm-slack-standup/pull/202), verified head `2f206092246743204b9aff70dba49328c09dbd19`.\n\nThe pre-existing local `pm-slack-standup-vpn3` item (author `codex-agent`, ordinary `gh:unbraind/pm-slack-standup#152` reference) is rewritten from Chore to Issue. Its curated title “Point the npm homepage at the package catalog and link the author” becomes the GitHub title, its description is replaced with issue provenance, and `created_at` changes from `2026-10-26T07:02:51.200Z` to `2026-10-25T21:55:42Z`. The update introduces `github_link_only: false`. Curated acceptance criteria, tests and resolution remain, so this is partial current-field overwrite, not wholesale record deletion.\n\n[Immutable item](https://github.com/unbraind/pm-slack-standup/blob/2f206092246743204b9aff70dba49328c09dbd19/.agents/pm/issues/pm-slack-standup-vpn3.toon). The diff also reclassifies the existing changelog entry from Other to Fixed. The four changed history files remove no lines; append-only history does not prevent replacement of the current title/type/creation metadata.\n\nThis is static evidence of the same explicit-identity/curated-field preservation concern already owned here, not a new implementation proposal or separate defect. Add this local-item fixture to the preservation regression coverage described above: a reference-only local Chore must retain its curated fields and classification; importer-created records should still mirror GitHub-owned data. No local sync, tracker mutation or test execution was performed, and no implementation hold was changed.\n\n<!-- pm-github:comment:6792495138 -->"
+  "2026-11-11T09:50:03Z",unbraind,"Another live instance, caught automatically: pm-slack-standup#202 retypes the local Chore `pm-slack-standup-vpn3` to an Issue and moves it from chores/ to issues/, with the GitHub issue's title, tags and created_at. The orchestrator host now holds such sync PRs every 10 minutes (no update, no auto-merge) until a fixed pm-github is pinned.\n\n<!-- pm-github:comment:6792631837 -->"
   "2026-11-11T10:19:28.756Z",codex-github230-1111,"Read issue 230 and all comments. Branch starts from main; PR229 changes workflows and docs separately. Plan: distinguish explicit importer identity from references, preserve curated linked content, retain legacy persisted provenance, and prove behavior with real SDK trackers and behavioral reverts. Task-specific gate budget applies: focused importer/sync/dependent tests, lint and typecheck; full suite only within 45 minutes."
   "2026-11-11T10:24:30.654Z",codex-github230-1111,"Implemented separate durable import identity lookup; shared gh references no longer select owners or collide. Curated links merge provenance/lifecycle while deterministic importer records mirror content. New real SDK regressions pass 9/9, including no-git curated links and byte-identical legacy resync beside shared references. Reviewing existing tests that assumed tag-only ownership; updating mirror fixtures to explicit importer identities."
   "2026-11-11T10:33:45.352Z",codex-github230-1111,"Behavioral revert proof in a disposable package copy: rebuilt after restoring released matchImportedIssue, prepareGithubImport and verifyImportIdempotency plus tag-only identity lookup. node --test --test-concurrency=2 test/reference-import-identity.test.ts: 14 tests, 13 fail, 1 pass. All four required scenarios fail: single curated Chore, shared references, mirror title refresh beside a reference, and byte-identical legacy resync beside a reference. The passing legacy link-marker case is existing supported behavior. Package worktree was never reverted. Fixed regressions are being rerun through pm test; full npm test follows within the task budget."
@@ -1017,6 +1020,14 @@ docs[7]:
     scope: project
     note: All owner claims must agree and remain unique; journal-aware cleanup
 close_reason: "Delivered by #233 \"Keep GitHub reference tags out of import identity\" (merged as 5766ef0). Checks successful at the PR head a5f1cc1: CodeQL, bun-release (22), bun-release (26), codeql, semgrep-cloud-platform/scan, test (22), test (26)."
+github_close_reason: "Closed on GitHub as completed on 2026-11-13T17:13:16Z; closing PR https://github.com/unbraind/pm-github/pull/233 (\"Keep GitHub reference tags out of import identity\")"
+github_closed_at: "2026-11-13T17:13:16Z"
+github_created_at: "2026-11-11T05:43:25Z"
+github_link_only: false
 github_number: 230
+github_release: v2026.11.14
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-13T17:13:16Z"
 github_url: "https://github.com/unbraind/pm-github/issues/230"
 body: ""

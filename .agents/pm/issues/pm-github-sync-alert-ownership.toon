@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[1]: "gh:unbraind/pm-github#280"
 created_at: "2026-11-26T06:59:45.525Z"
-updated_at: "2026-12-26T13:07:36.510Z"
-closed_at: "2026-12-26T06:47:19.326Z"
+updated_at: "2026-12-26T14:30:14.368Z"
+closed_at: "2026-11-26T08:17:38Z"
 completed_at: "2026-11-26T08:17:36.000Z"
 author: codex-agent
 acceptance_criteria: Protect same-title issues from other authors on failure and success; mark created and refreshed alerts; keep recovering legacy bot alerts; document caller ownership; verify extracted shell in tests.
@@ -16,7 +16,8 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: Sync alerts updated only owned marked or legacy bot issues and left same-title issues from other authors alone.
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: docs/daily-sync-recovery.md:64; test/daily-sync-alert.test.ts:174"
-comments[5]{created_at,author,text}:
+comments[6]{created_at,author,text}:
+  "2026-11-26T06:25:57Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#198 - Fix daily gated issue sync idempotency, privacy precision and alerts [merged]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7184423107 -->"
   "2026-11-26T06:59:48.497Z",codex-agent,Read issue 280 and the linked caller and implementation pull requests. Reproduce using the existing extracted-shell test harness with synthetic GitHub responses. The closeout and other reusable workflows have no sibling issue alert.
   "2026-11-26T07:00:47.682Z",codex-agent,"Baseline extracted shell reproduced the issue against synthetic GitHub API pages: recovery closed the human issue, failed sync edited an open human issue, and failed sync reopened and edited a closed human issue. Eight ownership and documentation assertions failed, and two unchanged guard tests passed."
   "2026-11-26T07:05:27.578Z",codex-agent,"Implementation requires the GitHub Actions bot plus a hidden body marker and prefers marked candidates even after a rename. The exact-title bot fallback keeps old alerts recoverable and gains the marker on refresh. Summary output includes only a count of skipped same-title issues. Reviewed reusable workflows, shell scripts, issue mutation commands, report formats, and package entry points. Only the sync alert job had a title-only target lookup."
@@ -32,6 +33,14 @@ docs[3]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: Sync alerts updated only owned marked or legacy bot issues and left same-title issues from other authors alone.
+github_close_reason: "Closed on GitHub as completed on 2026-11-26T08:17:38Z; closing PR https://github.com/unbraind/pm-github/pull/281 (\"Scope sync failure alerts to owned issues\")"
+github_closed_at: "2026-11-26T08:17:38Z"
+github_created_at: "2026-11-26T06:25:36Z"
+github_link_only: false
 github_number: 280
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-26T08:17:38Z"
 github_url: "https://github.com/unbraind/pm-github/issues/280"
 body: ""

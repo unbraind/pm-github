@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-291
 title: Validate gated previews against workflow policy and align plain import finalization
-description: "GH issue #291: https://github.com/unbraind/pm-github/issues/291 · author @unbraind · created 2026-11-26T20:32:47Z · updated 2026-11-26T20:32:47Z"
+description: "GH issue #291: https://github.com/unbraind/pm-github/issues/291 · author @unbraind · state reason completed · created 2026-11-26T20:32:47Z · updated 2026-12-04T10:55:00Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#291","github_author:unbraind"
 created_at: "2026-11-26T20:32:47Z"
-updated_at: "2026-12-26T06:39:26.730Z"
-closed_at: "2026-12-26T06:39:26.655Z"
-completed_at: "2026-12-04T10:54:39.000Z"
+updated_at: "2026-12-26T14:29:59.754Z"
+closed_at: "2026-12-04T10:55:00Z"
+completed_at: "2026-12-04T10:55:00Z"
 author: pm-github
 release: v2026.12.06
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -286,15 +286,15 @@ tests[16]:
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
-close_reason: Gated preview evaluated the planned policy mutations and plain import preserved the same source lifecycle as atomic import.
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-04T10:55:00Z"
+github_close_reason: "Closed on GitHub as completed on 2026-12-04T10:55:00Z"
+github_closed_at: "2026-12-04T10:55:00Z"
 github_created_at: "2026-11-26T20:32:47Z"
 github_link_only: false
 github_number: 291
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-26T20:32:47Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-04T10:55:00Z"
 github_url: "https://github.com/unbraind/pm-github/issues/291"
-body: "## Observed behavior\n\nIn a fresh checkout of unbraind/pm-ops at `525b958`, install its locked dependencies with `npm ci`, then install `pm-github@2026.11.25` with `npx --no-install pm package install npm:pm-github@2026.11.25 --project`. The lockfile selects pm CLI 2026.11.24. Use an isolated checkout since apply can write tracker history.\n\n1. `npx --no-install pm github import unbraind/pm-ops --state all --atomic --gate --dry-run --with-comments` exited 0 and verified a 28-issue plan.\n2. The same command without `--dry-run` exited 1 with `Workflow policy refused import: completeness-issue (require_fields), fleet-closed-resolution (require_fields). Missing: repro_steps, expected_result, resolution.` The SDK reported compensation and retained its refusal audit.\n3. With both `require_fields` policies scoped to native lifecycle operations, the atomic import passed and the repeat wrote zero. In a fresh copy with that same policy, `npx --no-install pm github import unbraind/pm-ops --issue 128 --json` called native `close`, was refused by both rules, and left a newly created item open even though issue #128 was closed.\n\nThe atomic path stages a source lifecycle finalization recorded as `import`. The plain path calls `close` before source finalization. The gated dry run verified the plan and privacy checks without catching the workflow refusal the apply produced.\n\n## Expected behavior\n\n- Validate the exact ordered SDK mutations in the gated preview, including policy evaluation of finalization. Report a policy refusal before apply and without source tracker writes.\n- Give ordinary imports the same source lifecycle semantics as atomic imports, or reject the unsupported plan before creating an item. Preserve the repository's policy decisions and the source status and timestamps. Map structured fields only when the source supplies the required evidence.\n- Add real pinned-SDK tests for open and closed source items, operation-scoped and unscoped policies, first import and repeat, and JSON and TOON verdicts. A local incomplete close must still be refused.\n\n[Downstream report](https://github.com/unbraind/pm-ops/issues/329)"
+body: "## Observed behavior\n\nIn a fresh checkout of unbraind/pm-ops at `525b958`, install its locked dependencies with `npm ci`, then install `pm-github@2026.11.25` with `npx --no-install pm package install npm:pm-github@2026.11.25 --project`. The lockfile selects pm CLI 2026.11.24. Use an isolated checkout since apply can write tracker history.\n\n1. `npx --no-install pm github import unbraind/pm-ops --state all --atomic --gate --dry-run --with-comments` exited 0 and verified a 28-issue plan.\n2. The same command without `--dry-run` exited 1 with `Workflow policy refused import: completeness-issue (require_fields), fleet-closed-resolution (require_fields). Missing: repro_steps, expected_result, resolution.` The SDK reported compensation and retained its refusal audit.\n3. With both `require_fields` policies scoped to native lifecycle operations, the atomic import passed and the repeat wrote zero. In a fresh copy with that same policy, `npx --no-install pm github import unbraind/pm-ops --issue 128 --json` called native `close`, was refused by both rules, and left a newly created item open even though issue #128 was closed.\n\nThe atomic path stages a source lifecycle finalization recorded as `import`. The plain path calls `close` before source finalization. The gated dry run verified the plan and privacy checks without catching the workflow refusal the apply produced.\n\n## Expected behavior\n\n- Validate the exact ordered SDK mutations in the gated preview, including policy evaluation of finalization. Report a policy refusal before apply and without source tracker writes.\n- Give ordinary imports the same source lifecycle semantics as atomic imports, or reject the unsupported plan before creating an item. Preserve the repository's policy decisions and the source status and timestamps. Map structured fields only when the source supplies the required evidence.\n- Add real pinned-SDK tests for open and closed source items, operation-scoped and unscoped policies, first import and repeat, and JSON and TOON verdicts. A local incomplete close must still be refused.\n\n[Downstream report](https://github.com/unbraind/pm-ops/issues/329)\n\n\n---\n\n### GitHub comments (1)\n\n> **@unbraind** (2026-12-04T10:54:59Z)\n>\n> Resolved by #326 (merged 2026-12-04). Gated previews are validated against workflow policy, and plain import finalization is aligned. The PR body's note about findings leaving this issue open predates the last eight CodeRabbit rounds, which resolved them: one error classifier, one edge-decision function shared by the staged and live passes, the transport timeout code, the optional-fetch policy, the per-run annotation plan, the shared reopen projection and executable recovery instructions. Remaining items are tracked in #337 and #342."

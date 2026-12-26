@@ -1,15 +1,16 @@
 id: pm-github-github-ee4d59c27b67-415
 title: Bun blockers missing-token fixture depends on host gh authentication
-description: "GH issue #415: https://github.com/unbraind/pm-github/issues/415 · author @unbraind · created 2026-12-16T16:06:14Z · updated 2026-12-16T16:06:14Z"
+description: "GH issue #415: https://github.com/unbraind/pm-github/issues/415 · author @unbraind · state reason completed · created 2026-12-16T16:06:14Z · updated 2026-12-17T01:15:48Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#415","github_author:unbraind"
 created_at: "2026-12-16T16:06:14Z"
-updated_at: "2026-12-17T01:16:19.415Z"
-closed_at: "2026-12-17T01:16:19.402Z"
-completed_at: "2026-12-17T01:16:19.402Z"
+updated_at: "2026-12-26T14:30:07.050Z"
+closed_at: "2026-12-17T01:15:48Z"
+completed_at: "2026-12-17T01:15:48Z"
 author: pm-github
+release: v2026.12.17
 resolution: Implemented and merged in #421 (239bdd6).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #421 as 239bdd6; checks successful at head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
@@ -25,15 +26,15 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   bun test --timeout 1800000 --test-name-pattern 'rejects malformed' test/blockers.test.ts,project,codex-agent,"2026-12-16T21:58:35.690Z",local_mutation,fix/bun-remaining-native-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
-close_reason: "Delivered by #421 \"Isolate the remaining native Bun test fixtures\" (merged as 239bdd6). Checks successful at the PR head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-17T01:15:48Z; closing PR https://github.com/unbraind/pm-github/pull/421 (\"Isolate the remaining native Bun test fixtures\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-17T01:15:48Z; closing PR https://github.com/unbraind/pm-github/pull/421 (\"Isolate the remaining native Bun test fixtures\")"
+github_closed_at: "2026-12-17T01:15:48Z"
 github_created_at: "2026-12-16T16:06:14Z"
 github_link_only: false
 github_number: 415
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-16T16:06:14Z"
+github_release: v2026.12.17
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-17T01:15:48Z"
 github_url: "https://github.com/unbraind/pm-github/issues/415"
 body: "Under Bun 1.4.5, the CI Deep native loop fails `test/blockers.test.ts` at the missing-token assertion in “pm github blockers rejects malformed --repo, empty --ids, unknown --ids, and a missing token”:\n\n```text\nAssertionError: Missing expected rejection.\noperator: \"rejects\"\ncode: \"ERR_ASSERTION\"\n```\n\nThe test removes `GITHUB_TOKEN` and `GH_TOKEN` and sets `PATH: \"\"` before invoking the blocker command. The token resolver falls back to `spawnSync(\"gh\", [\"auth\", \"token\"], ...)`. The test assumes that clearing PATH makes the executable unavailable. On Bun 1.4.5, a subprocess smoke using `spawnSync(\"true\", [], { env: { ...process.env } })` after setting `process.env.PATH = \"\"` returns status 0. Node 24.19.0 returns status null with ENOENT. With an authenticated GitHub CLI available, the fixture can therefore miss the intended missing-token branch.\n\nMake the fixture independent of credentials and executable lookup outside its isolation boundary. Preserve the negative assertion and the other usage cases. Reproduced during the #411 and #412 full-depth native verification and independent of their replay, spawn observation, and lint paths."

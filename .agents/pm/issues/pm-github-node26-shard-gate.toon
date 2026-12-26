@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#336"
 created_at: "2026-12-04T17:00:06.015Z"
-updated_at: "2026-12-26T13:07:38.578Z"
-closed_at: "2026-12-26T06:43:56.418Z"
+updated_at: "2026-12-26T14:30:14.024Z"
+closed_at: "2026-12-04T20:53:13Z"
 completed_at: "2026-12-04T20:53:11.000Z"
 author: codex-sol-336
 acceptance_criteria: Every Node 26 gate job uses the scope patch. Missing shard receipts fail early with rerun instructions. Guard and deterministic packing regressions fail on revert. CI records three shard timings.
@@ -16,7 +16,9 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Node 26 jobs shared the scope patch, refused missing receipts with rerun guidance and recorded three shard timings."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: test/ci-tiers.test.ts:158; .github/workflows/ci.yml:257; .agents/pm/issues/pm-github-node26-shard-gate.toon"
-comments[11]{created_at,author,text}:
+comments[13]{created_at,author,text}:
+  "2026-12-03T14:53:21Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#249 - CI: keep required PR checks quick and move exhaustive gates to deep CI [closed]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7382203386 -->"
+  "2026-12-04T12:24:28Z",unbraind,"Timing evidence from the sharded gate's first passing run (head 8c94e35, 2026-12-03), recovered from an uncommitted tracker comment so it is not lost:\n\n- Node 26 shards 1, 2 and 3 passed 945, 842 and 652 tests in **5m30s, 14m28s and 7m29s**. Shard 2 takes about twice as long as the others, so the split is unbalanced.\n- Required `test (26)` took 9m26s: 4m06s artifact download, 4m52s Quick npm release gate (about 4m08s of it merging coverage), Bun smoke 3s.\n- Shard start to required-gate completion: 23m57s; full CI 24m27s. Before sharding: d036dc0 was cancelled at 30m16s, and the same-tree baseline 417fb63 took 25m23s.\n- Node 22 passed 2,439 tests in 15m42s.\n\nBalancing shards by measured duration rather than test count would cut the critical path by several minutes.\n\n<!-- pm-github:comment:7411398420 -->"
   "2026-12-04T17:00:23.894Z",codex-sol-336,"Issue timing baseline (shards 1–3): 5m30s, 14m28s, 7m29s. Use an exact runtime output, retain artifacts through the 30-day GitHub retry window, and seed a deterministic longest-first split from successful CI file timings."
   "2026-12-04T17:06:05.960Z",codex-sol-336,"Seeded the millisecond table from per-case timing receipts in CI run 47118888262. Greedy packing uses the active coverage glob, with a median fallback for unmeasured files. Shards now report direct per-file durations for future refreshes. The release step checks all download paths before checkout and asks for a full rerun if they are unavailable."
   "2026-12-04T17:07:22.605Z",codex-sol-336,Targeted command node --test test/ci-tiers.test.ts test/node26-shards.test.ts passed 11/11 on Node 22.18.0 and through pm test --run --progress on 26.13.0. No other test files were run locally.
@@ -42,6 +44,14 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Node 26 jobs shared the scope patch, refused missing receipts with rerun guidance and recorded three shard timings."
+github_close_reason: "Closed on GitHub as completed on 2026-12-04T20:53:13Z; closing PR https://github.com/unbraind/pm-github/pull/344 (\"Harden and balance the sharded Node 26 gate\")"
+github_closed_at: "2026-12-04T20:53:13Z"
+github_created_at: "2026-12-03T14:52:46Z"
+github_link_only: false
 github_number: 336
+github_release: v2026.12.06
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-04T20:53:13Z"
 github_url: "https://github.com/unbraind/pm-github/issues/336"
 body: ""

@@ -1,15 +1,16 @@
 id: pm-github-github-ee4d59c27b67-417
 title: Bun environment snapshot fixture cannot read its own __proto__ key
-description: "GH issue #417: https://github.com/unbraind/pm-github/issues/417 · author @unbraind · created 2026-12-16T18:42:54Z · updated 2026-12-16T18:42:54Z"
+description: "GH issue #417: https://github.com/unbraind/pm-github/issues/417 · author @unbraind · state reason completed · created 2026-12-16T18:42:54Z · updated 2026-12-17T01:15:47Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#417","github_author:unbraind"
 created_at: "2026-12-16T18:42:54Z"
-updated_at: "2026-12-17T01:16:24.751Z"
-closed_at: "2026-12-17T01:16:24.721Z"
-completed_at: "2026-12-17T01:16:24.721Z"
+updated_at: "2026-12-26T14:30:07.272Z"
+closed_at: "2026-12-17T01:15:47Z"
+completed_at: "2026-12-17T01:15:47Z"
 author: pm-github
+release: v2026.12.17
 resolution: Implemented and merged in #421 (239bdd6).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #421 as 239bdd6; checks successful at head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
@@ -25,15 +26,15 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   bun test --timeout 1800000 test/own-property.test.ts,project,codex-agent,"2026-12-16T21:58:32.466Z",local_mutation,fix/bun-remaining-native-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
-close_reason: "Delivered by #421 \"Isolate the remaining native Bun test fixtures\" (merged as 239bdd6). Checks successful at the PR head 3740faf: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-17T01:15:47Z; closing PR https://github.com/unbraind/pm-github/pull/421 (\"Isolate the remaining native Bun test fixtures\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-17T01:15:47Z; closing PR https://github.com/unbraind/pm-github/pull/421 (\"Isolate the remaining native Bun test fixtures\")"
+github_closed_at: "2026-12-17T01:15:47Z"
 github_created_at: "2026-12-16T18:42:54Z"
 github_link_only: false
 github_number: 417
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-16T18:42:54Z"
+github_release: v2026.12.17
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-17T01:15:47Z"
 github_url: "https://github.com/unbraind/pm-github/issues/417"
 body: "The native Bun 1.4.5 exhaustive step fails the environment snapshot case in `test/own-property.test.ts` at line 62:\n\n```text\nAssertionError: Expected values to be strictly equal:\n+ actual - expected\n+ undefined\n- 'own-test-value'\ncode: \"ERR_ASSERTION\"\n```\n\nThe failing key is `__proto__`. The fixture applies `test/helpers/mock-github-server.ts`'s `withEnv` to `process.env`. Its setter delegates to `setOwnValue`, which uses `Object.defineProperty`. In a minimal child process, `setOwnValue(process.env, \"__proto__\", \"fixture\")` followed by `ownValue(process.env, \"__proto__\") === \"fixture\"` returns false on Bun 1.4.5 and true on Node 24.19.0. The independent ordinary-object contract test passes under Bun.\n\nKeep the own-property matrix and environment restoration assertions. The native test needs a runtime-appropriate boundary for the environment case. The Bun environment-object discrepancy is an upstream candidate. This is separate from the SDK replay and nested-test checks in #411 and #412, and from the executable lookup fixture in #415."

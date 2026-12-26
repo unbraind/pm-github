@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[5]: changelog-unreleased,ci,fleet,"gh:unbraind/pm-github#228",sync
 created_at: "2026-11-09T19:25:14.594Z"
-updated_at: "2026-12-26T13:07:29.831Z"
-closed_at: "2026-11-16T20:29:00.975Z"
+updated_at: "2026-12-26T14:29:56.033Z"
+closed_at: "2026-11-12T02:01:13Z"
 completed_at: "2026-11-16T20:29:00.975Z"
 author: codex-agent
 release: 2026.11.15
@@ -312,6 +312,14 @@ docs[7]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: "Delivered by #229 \"Stop gated sync and closeout jobs from waiting for caller CI\" (merged as 6ccb293). Checks successful at the PR head 0428178: CodeQL, bun-release (22), bun-release (26), codeql, semgrep-cloud-platform/scan, test (22), test (26). Reopened work delivered by #246 \"Confirm sync and closeout CI dispatch without holding runners for completion\" (merged 2026-11-15 as 3f7b0d2). Checks successful at the #246 head 6990a28: CodeQL, CodeRabbit, Greptile Review, bun-release (22), bun-release (26), codeql, semgrep-cloud-platform/scan, test (22), test (26); Sourcery review, audit-armed-requests, cubic and verified-auto-merge skipped."
+github_close_reason: "Closed on GitHub as completed on 2026-11-12T02:01:13Z; closing PR https://github.com/unbraind/pm-github/pull/229 (\"Stop gated sync and closeout jobs from waiting for caller CI\")"
+github_closed_at: "2026-11-12T02:01:13Z"
+github_created_at: "2026-11-09T11:57:31Z"
+github_link_only: false
 github_number: 228
+github_release: v2026.11.15
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-12T02:01:13Z"
 github_url: "https://github.com/unbraind/pm-github/issues/228"
 body: "Issue: https://github.com/unbraind/pm-github/issues/228. The dispatch step polls until it can land the PR (7200 s with github.token, 2400 s with an app token, over 120/40 attempts). The caller CI it waits for needs runners from the same free-tier account pool: between 10:00Z and 12:00Z on 2026-11-09, 77 fleet runs queued while 8 ran; a scheduled sync sat in that step from 10:27Z, holding a runner while waiting for CI that could not start. An automation job must never wait in-job for work that competes for the same runner pool.\n\nPlan: dispatch caller CI, arm GitHub native auto-merge on the owned PR, report parked runs and exit. When auto-merge cannot be armed (no required checks, loose or unreadable freshness policy, unreadable branch rules, disabled setting), print a notice with the reason; the next scheduled sync rebuilds and retries the PR. Persistent configuration problems require maintainer attention. Remove the whole polling class from both reusable workflows (sync and closeout), add timeout-minutes to every reusable job, add a contract test that fails on revert.\n\nNo-App mode also arms the protected request: approved native PR runs can satisfy required checks, as verified on public pm-csv#241. A maintainer must approve parked native runs; the App enables unattended runs and default-branch push events. Full closeout replay is linked as separately measured publication and decision files, with the original entry point retained for existing commands."
