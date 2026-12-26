@@ -6672,7 +6672,7 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   if (item.blockedBy !== undefined) texts.push(item.blockedBy);
   if (item.blockedReason !== undefined) texts.push(item.blockedReason);
   // The importer writes "GH issue #9: <url>". The link names the issue in full, so the number before it adds nothing.
-  texts.push(item.description.replace(/^GH (?:issue|PR) #(\d+): (?=https?:\/\/[^\/\s]+\/[^\/\s]+\/[^\/\s]+\/(?:issues|pull)\/\1(?!\d))/i, ""));
+  texts.push(item.description.replace(/^GH (?:issue|PR) #(\d+): (?=https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\1(?!\d))/i, ""));
   for (const comment of item.comments) texts.push(comment.text);
   const tagged = (item.tags ?? []).flatMap((tag) => {
     const provenance = parseProvenanceTag(tag);
