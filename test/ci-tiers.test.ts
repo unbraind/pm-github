@@ -285,7 +285,7 @@ test("Quick CI isolates both original npm halves on either side of the report-on
 test("Deep CI isolates both original release commands after Node setup on all four matrix legs", () => {
   const { steps, strategy } = deep.jobs.deep;
   assert.deepEqual(strategy.matrix, { "node-version": [22, 26], runner: ["npm", "bun"] });
-  assert.deepEqual(deep.on, { push: { branches: ["main"] }, schedule: [{ cron: "11 2 * * *" }], workflow_dispatch: null });
+  assert.deepEqual(deep.on, { push: { branches: ["main"] }, schedule: [{ cron: "11 14 * * *" }], workflow_dispatch: null });
   assert.equal(steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"], "${{ matrix.node-version }}");
   const gates = releaseGates(deep.jobs);
   assert.equal(gates.length, 2);
