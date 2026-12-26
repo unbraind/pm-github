@@ -239,7 +239,7 @@ test("collectBlockerReferences ignores shared tags and only excludes contradicto
   const contradictory = { ...item, github_repo: "other/project", external_ref: "gh:other/repo#43",
     blockedReason: "other/project#1 and other/repo#43 and other/repo#44" };
   assert.deepEqual(github.collectBlockerReferences(contradictory, "other/repo").map(ref => ref.key),
-    ["other/project#1", "other/repo#44", "unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
+    ["unresolved:#1", "unresolved:#854", "other/project#1", "other/repo#44", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences(item, "other/repo").map(ref => ref.key),
     ["unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
   assert.deepEqual(github.collectBlockerReferences({ ...item, github_url: undefined, tags: ["ordinary"] }, "unbraind/pm-cli")
@@ -263,6 +263,14 @@ test("a bare number is only resolved when its repository is certain", () => {
   assert.deepEqual(keys({ ...owned, tags: ["gh:a/r#7", "gh:c/r#9"] }, "b/r"), ["c/r#2", "c/r#7"], "also when a reference tag comes first");
   // A short name says which repository it means, so any hint with that name may complete it.
   assert.deepEqual(keys({ tags: ["gh:a/other#7"], blockedReason: "other#4" }, "b/r"), ["a/other#4"]);
+  // Several candidates of the same strength never settle a reference.
+  assert.deepEqual(keys({ tags: ["gh:a/r#7", "gh:b/r#7"], blockedReason: "#7" }), ["unresolved:#7"], "two tags cite the number");
+  assert.deepEqual(keys({ blockedReason: "#7, see d/r#7" }), ["unresolved:#7", "d/r#7"], "tag and text name different issues");
+  assert.deepEqual(keys({ tags: [], blockedReason: "#7: d/r#7 and e/r#7" }), ["d/r#7", "e/r#7"], "both candidates are checked anyway");
+  assert.deepEqual(keys({ tags: ["gh:c/other#1", "gh:a/r#7", "gh:b/r#8"], blockedReason: "r#2" }), ["unresolved:r#2"], "two repositories share the short name");
+  assert.deepEqual(keys({ blockedReason: "r#2" }, "b/r"), ["unresolved:r#2"], "also if one of them is --repo");
+  assert.deepEqual(keys({ ...owned, tags: ["gh:a/r#7"], blockedReason: "r#2" }, "b/r"), ["c/r#2"], "the owned issue still decides");
+  assert.deepEqual(keys({ github_url: "https://github.com/z/r/issues/9", github_repo: "a/r", tags: [], blockedReason: "#2" }, "z/r"), ["unresolved:#2"], "contradictory claims");
 });
 
 test("selectBlockerCandidates keeps blocked items and external blocked_by dependencies, nothing else", () => {

@@ -6590,27 +6590,33 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
 /**
  * Resolve hint-dependent references and deduplicate the result.
  *
- * `GH-N`, bare `#N`, and `name#N` references resolve against the first
- * applicable hint: the repository of the issue that the item owns, then a tag or
- * a full reference in the same text that names exactly this number, then `--repo` or the cited repositories if
- * they agree. If they differ, the reference stays unresolved, because asking a
- * guessed repository could report an open blocker as cleared. A `name#N` short form resolves only when the name matches the
- * hint's repo segment (so `pm-cli#854` resolves against `unbraind/pm-cli`, but
- * `other#854` stays unresolved instead of guessing an owner). References that
- * resolve to the same `owner/repo#N` collapse to the first-seen form.
+ * `GH-N` and bare `#N` take the repository from the strongest evidence that
+ * exists: the issue that the item owns, then tags and full references in the
+ * same text that name exactly this number, then `--repo` and the other tags. A
+ * `name#N` short form accepts only repositories with that name, so `pm-cli#854`
+ * can resolve to `unbraind/pm-cli` while `other#854` never guesses an owner. If
+ * the evidence names several repositories, the reference stays unresolved,
+ * because asking a guessed one could report an open blocker as cleared. It is
+ * dropped only if the text names all of these issues in full anyway.
+ * References that resolve to the same `owner/repo#N` collapse to the first-seen
+ * form.
  *
  * @param parsed - References from {@link parseBlockerReferences}.
- * @param itemRepo - Repository (`owner/repo`) of the issue that the item owns, when it owns one.
+ * @param itemRepo - Repository (`owner/repo`) of the issue that the item owns. Several, if its claims contradict each other.
  * @param fallbackRepo - The `--repo` hint, when given.
  * @param cited - Issues that tags of the item reference without owning them.
  * @returns Deduplicated references, sorted by repo then number for a deterministic report.
  */
 export function resolveBlockerReferences(
   parsed: readonly ParsedBlockerReference[],
-  itemRepo: string | undefined,
+  itemRepo: string | readonly string[] | undefined,
   fallbackRepo: string | undefined,
   cited: readonly { readonly repo: string; readonly number: number }[] = [],
 ): BlockerReference[] {
+  const validRepos = (repos: readonly (string | undefined)[]): string[] =>
+    repos.flatMap((hint) => hint !== undefined && GITHUB_REPO_SHAPE.test(hint) ? [hint.toLowerCase()] : []);
+  const owned = validRepos(typeof itemRepo === "string" ? [itemRepo] : itemRepo ?? []);
+  const possible = validRepos([fallbackRepo, ...cited.map((citation) => citation.repo)]);
   const out: BlockerReference[] = [];
   const seen = new Set<string>();
   for (const ref of parsed) {
@@ -6621,12 +6627,15 @@ export function resolveBlockerReferences(
     }
     let repo = ref.repo;
     if (repo === undefined) {
-      const hints = [...new Set([itemRepo, fallbackRepo, ...cited.map((citation) => citation.repo)]
-        .flatMap((hint) => hint !== undefined && GITHUB_REPO_SHAPE.test(hint) ? [hint.toLowerCase()] : []))];
-      if (ref.form === "short_repo_hash") repo = hints.find((hint) => hint.split("/")[1] === ref.raw.split("#")[0]!.toLowerCase());
-      else if (itemRepo !== undefined && hints[0] === itemRepo.toLowerCase()) repo = hints[0];
-      // Without an owned issue, only a citation of this very number or a single possible repository is certain enough.
-      else repo = [...cited, ...parsed].find((citation) => citation.repo !== undefined && citation.number === ref.number)?.repo ?? (hints.length === 1 ? hints[0] : undefined);
+      // Take a repository only if it is the single candidate of the strongest evidence. Picking one of several could
+      // read a closed issue elsewhere and report an open blocker as cleared.
+      const evidence = ref.form === "short_repo_hash"
+        ? [owned, [...owned, ...possible]].map((repos) => repos.filter((hint) => hint.split("/")[1] === ref.raw.split("#")[0]!.toLowerCase()))
+        : [owned, validRepos([...cited, ...parsed].flatMap((named) => named.number === ref.number ? [named.repo] : [])), possible];
+      const candidates = new Set(evidence.find((repos) => repos.length > 0));
+      if (candidates.size === 1) [repo] = candidates;
+      // The text names every candidate in full, so each one is checked on its own and nothing is left open.
+      else if (candidates.size > 1 && [...candidates].every((candidate) => parsed.some((named) => named.number === ref.number && named.repo?.toLowerCase() === candidate))) continue;
     }
     const key = repo === undefined
       ? (ref.form === "short_repo_hash" ? `unresolved:${ref.raw.toLowerCase()}` : `unresolved:#${ref.number}`)
@@ -6673,8 +6682,7 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   const ownKeys = new Set(own.claims.length > 1 ? own.owners : githubOwnedIdentityKeys(item, ownership));
   // A tag alone may only cite an issue elsewhere. It names the item's repository when the item also owns an issue there.
   const owned = new Set([...own.owners, ...own.claims].map((key) => key.slice(0, key.lastIndexOf("#"))));
-  const itemRepo = tagged.find(({ repo }) => owned.has(repo))?.repo ?? [...owned][0];
-  return resolveBlockerReferences(parsed, itemRepo, fallbackRepo, tagged).filter((ref) => !ownKeys.has(ref.key));
+  return resolveBlockerReferences(parsed, [...owned], fallbackRepo, tagged).filter((ref) => !ownKeys.has(ref.key));
 }
 
 /** Classify external dependency targets that explicitly name GitHub issues or PRs. */
