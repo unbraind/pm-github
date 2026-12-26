@@ -6597,7 +6597,7 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
  * can resolve to `unbraind/pm-cli` while `other#854` never guesses an owner. If
  * the evidence names several repositories, the reference stays unresolved,
  * because asking a guessed one could report an open blocker as cleared. It is
- * dropped only if the text names all of these issues in full anyway.
+ * dropped only if each of these issues is the item itself or named in full.
  * References that resolve to the same `owner/repo#N` collapse to the first-seen
  * form.
  *
@@ -6605,6 +6605,7 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
  * @param itemRepo - Repository (`owner/repo`) of the issue that the item owns. Several, if its claims contradict each other.
  * @param fallbackRepo - The `--repo` hint, when given.
  * @param cited - Issues that tags of the item reference without owning them.
+ * @param own - Every issue (`owner/repo#N`) that the item claims to be.
  * @returns Deduplicated references, sorted by repo then number for a deterministic report.
  */
 export function resolveBlockerReferences(
@@ -6612,10 +6613,11 @@ export function resolveBlockerReferences(
   itemRepo: string | readonly string[] | undefined,
   fallbackRepo: string | undefined,
   cited: readonly { readonly repo: string; readonly number: number }[] = [],
+  own: ReadonlySet<string> = new Set(),
 ): BlockerReference[] {
   const validRepos = (repos: readonly (string | undefined)[]): string[] =>
     repos.flatMap((hint) => hint !== undefined && GITHUB_REPO_SHAPE.test(hint) ? [hint.toLowerCase()] : []);
-  const owned = validRepos(typeof itemRepo === "string" ? [itemRepo] : itemRepo ?? []);
+  const owned = [...new Set(validRepos(typeof itemRepo === "string" ? [itemRepo] : itemRepo ?? []))];
   const possible = validRepos([fallbackRepo, ...cited.map((citation) => citation.repo)]);
   const out: BlockerReference[] = [];
   const seen = new Set<string>();
@@ -6630,12 +6632,13 @@ export function resolveBlockerReferences(
       // Take a repository only if it is the single candidate of the strongest evidence. Picking one of several could
       // read a closed issue elsewhere and report an open blocker as cleared.
       const evidence = ref.form === "short_repo_hash"
-        ? [owned, [...owned, ...possible]].map((repos) => repos.filter((hint) => hint.split("/")[1] === ref.raw.split("#")[0]!.toLowerCase()))
+        ? [owned.length === 1 ? owned : [], [...owned, ...possible]].map((repos) => repos.filter((hint) => hint.split("/")[1] === ref.raw.split("#")[0]!.toLowerCase()))
         : [owned, validRepos([...cited, ...parsed].flatMap((named) => named.number === ref.number ? [named.repo] : [])), possible];
       const candidates = new Set(evidence.find((repos) => repos.length > 0));
       if (candidates.size === 1) [repo] = candidates;
-      // The text names every candidate in full, so each one is checked on its own and nothing is left open.
-      else if (candidates.size > 1 && [...candidates].every((candidate) => parsed.some((named) => named.number === ref.number && named.repo?.toLowerCase() === candidate))) continue;
+      // Nothing is left open if each candidate is the item itself or is named in full, and so checked on its own.
+      else if (candidates.size > 1 && [...candidates].every((candidate) => own.has(`${candidate}#${ref.number}`)
+        || parsed.some((named) => named.number === ref.number && named.repo?.toLowerCase() === candidate))) continue;
     }
     const key = repo === undefined
       ? (ref.form === "short_repo_hash" ? `unresolved:${ref.raw.toLowerCase()}` : `unresolved:#${ref.number}`)
@@ -6681,8 +6684,9 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   // An item disputing its own identity must not stop other blockers from being checked.
   const ownKeys = new Set(own.claims.length > 1 ? own.owners : githubOwnedIdentityKeys(item, ownership));
   // A tag alone may only cite an issue elsewhere. It names the item's repository when the item also owns an issue there.
-  const owned = new Set([...own.owners, ...own.claims].map((key) => key.slice(0, key.lastIndexOf("#"))));
-  return resolveBlockerReferences(parsed, [...owned], fallbackRepo, tagged).filter((ref) => !ownKeys.has(ref.key));
+  const claimed = new Set([...own.owners, ...own.claims]);
+  const owned = [...claimed].map((key) => key.slice(0, key.lastIndexOf("#")));
+  return resolveBlockerReferences(parsed, owned, fallbackRepo, tagged, claimed).filter((ref) => !ownKeys.has(ref.key));
 }
 
 /** Classify external dependency targets that explicitly name GitHub issues or PRs. */

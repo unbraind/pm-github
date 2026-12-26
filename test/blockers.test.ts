@@ -271,6 +271,9 @@ test("a bare number is only resolved when its repository is certain", () => {
   assert.deepEqual(keys({ blockedReason: "r#2" }, "b/r"), ["unresolved:r#2"], "also if one of them is --repo");
   assert.deepEqual(keys({ ...owned, tags: ["gh:a/r#7"], blockedReason: "r#2" }, "b/r"), ["c/r#2"], "the owned issue still decides");
   assert.deepEqual(keys({ github_url: "https://github.com/z/r/issues/9", github_repo: "a/r", tags: [], blockedReason: "#2" }, "z/r"), ["unresolved:#2"], "contradictory claims");
+  const disputed = { github_url: "https://github.com/a/project/issues/9", github_repo: "z/r", tags: [] };
+  assert.deepEqual(keys({ ...disputed, blockedReason: "r#2" }, "b/r"), ["unresolved:r#2"], "a disputed claim does not outrank --repo");
+  assert.deepEqual(keys({ ...disputed, description: "GH issue #9: https://github.com/a/project/issues/9", blockedReason: "b/r#2" }), ["b/r#2"], "its own number is no blocker");
 });
 
 test("selectBlockerCandidates keeps blocked items and external blocked_by dependencies, nothing else", () => {
