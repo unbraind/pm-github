@@ -1,0 +1,17 @@
+id: pm-github-own-issue-sync
+title: Sync this repository's own GitHub issues every day
+description: "Every other fleet package calls the gated issue sync on a schedule. pm-github only provides the reusable workflow and never calls it, so its own issues reach the tracker by hand. On 2026-12-26 issues 427 and 431 had no item."
+type: Task
+status: open
+priority: 2
+tags[2]: ci,github
+created_at: "2026-12-26T11:27:04.457Z"
+updated_at: "2026-12-26T11:55:48.762Z"
+author: claude-orchestrator
+estimated_minutes: 20
+acceptance_criteria: A caller workflow runs the published sync once a day and on request. After its first run every issue of this repository has a tracker item.
+comments[1]{created_at,author,text}:
+  "2026-12-26T11:55:48.734Z",claude-orchestrator,The caller is in place. Open until its first run has given issues 427 and 431 an item.
+files[1]{path,scope,note}:
+  .github/workflows/issue-sync.yml,project,daily caller
+body: ""

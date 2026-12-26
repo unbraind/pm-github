@@ -1,0 +1,16 @@
+# Gated GitHub issues -> pm tracker sync for this repository. The pipeline is the
+# reusable pm-github-sync.yml beside this file, called at a published release like
+# every other package, so a change to it never runs here before it is released.
+name: Sync GitHub issues into pm
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write # the failure alert job opens, updates and closes its tracking issue
+  actions: write
+jobs:
+  gated-sync:
+    uses: unbraind/pm-github/.github/workflows/pm-github-sync.yml@281e6c857d6939c1b879ebef9dec94e031296a4e # pm-github 2026.12.26
