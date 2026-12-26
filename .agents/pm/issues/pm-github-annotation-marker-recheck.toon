@@ -2,12 +2,19 @@ id: pm-github-annotation-marker-recheck
 title: Recheck live GitHub comment markers after import planning
 description: Read current markers for every fetched annotation candidate in plain and atomic apply. Cover deleted markers and repair the policy regression evidence from the gated preview rollout.
 type: Issue
-status: open
+status: closed
 priority: 1
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#337","gh:unbraind/pm-github#342"
 created_at: "2026-12-04T15:29:15.349Z"
-updated_at: "2026-12-04T17:01:49.414Z"
+updated_at: "2026-12-26T06:36:54.105Z"
+closed_at: "2026-12-26T06:36:54.041Z"
+completed_at: "2026-12-04T18:24:14.000Z"
 author: codex-sol
+release: v2026.12.06
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Plain and atomic imports rechecked comment markers and refused a relocated annotation before writing it."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/import-gate.test.ts:782; README.md:371"
 comments[9]{created_at,author,text}:
   "2026-12-04T15:29:19.044Z",codex-sol,"Both follow-ups came from PR #326. Fix live marker revalidation first, preserving the planned subset for staged checks and the native annotation lock for deduplication. Then verify the registered policy tests without a prior build and match the refresh refusal receipt to the parsed history entry."
   "2026-12-04T15:32:15.461Z",codex-sol,"Node 26 and the linked pm test passed all six marker regressions. With the planning-time selection restored and the deletion seam still active, all six failed assertions. Plain repeats, atomic repeats, and an atomic transaction each restore the missing marker or report one refused write. Each case checks that a second stored marker remains unique."
@@ -35,4 +42,5 @@ docs[3]{path,scope,note}:
   .agents/pm/issues/pm-github-github-ee4d59c27b67-291.toon,project,Original registered policy test commands
   docs/identity-ownership-inventory.md,project,Generated source anchors revalidated after the importer edit
   README.md,project,Native comment annotation and gated import behavior
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Plain and atomic imports rechecked comment markers and refused a relocated annotation before writing it."
 body: ""

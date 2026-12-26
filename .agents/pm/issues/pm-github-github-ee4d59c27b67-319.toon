@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-319
 title: Bound gated issue sync PR bodies and preserve review evidence
 description: "GH issue #319: https://github.com/unbraind/pm-github/issues/319 · author @unbraind · created 2026-11-30T18:19:09Z · updated 2026-11-30T18:19:09Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#319","github_author:unbraind"
 created_at: "2026-11-30T18:19:09Z"
-updated_at: "2026-12-07T05:08:06.342Z"
+updated_at: "2026-12-26T06:40:57.718Z"
+closed_at: "2026-12-26T06:40:57.685Z"
+completed_at: "2026-12-07T06:23:39.000Z"
 author: pm-github
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Gated sync bounded create and edit bodies and kept complete review evidence in the checked proposal."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:433; test/import-gate.test.ts:1709; test/import-gate.test.ts:1720"
 comments[12]{created_at,author,text}:
   "2026-12-07T03:57:15.272Z",codex-sol,"Confirmed on origin/main c75dc4e0. The issue sync appends every evidence list after the leased branch push and does not measure the body. Plan: render a bounded body before push; preserve all overflow evidence in a privacy-gated, revision-linked report; replay create and edit against the local adapter."
   "2026-12-07T04:04:47.694Z",codex-sol,"The renderer emits the summary and counts first. Overflow preserves every line in a content-addressed tracker report and keeps the review sections inline when they fit together. The tracker privacy gate and caller policy cover the report, and publication validates the final commit, link and exact UTF-8 body before the leased push. The synthetic replay uses a bare remote and the existing GitHub CLI adapter."
@@ -91,6 +98,7 @@ tests[8]:
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Gated sync bounded create and edit bodies and kept complete review evidence in the checked proposal."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-30T18:19:09Z"

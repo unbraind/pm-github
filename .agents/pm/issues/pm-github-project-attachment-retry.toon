@@ -2,12 +2,19 @@ id: pm-github-project-attachment-retry
 title: Keep ambiguous Projects attachments unconfirmed
 description: ""
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#348"
 created_at: "2026-12-06T17:28:34.355Z"
-updated_at: "2026-12-06T17:32:54.642Z"
+updated_at: "2026-12-26T06:44:45.667Z"
+closed_at: "2026-12-26T06:44:45.492Z"
+completed_at: "2026-12-06T19:52:40.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Ambiguous attachment delivery stayed unconfirmed, and the next retry reconciled the live card before sending again."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/project-sync.test.ts:621; test/project-sync.test.ts:1072; test/project-status-guard.test.ts:310"
 comments[3]{created_at,author,text}:
   "2026-12-06T17:28:42.012Z",codex-sol,Confirmed the attachment still uses the default HTTP retry loop on origin/main. Match the single-send draft and Status paths so the existing mutation classifier sees the first response and the next guarded plan can inspect the board before sending again.
   "2026-12-06T17:29:24.954Z",codex-sol,"Test-only baseline on 21374cb fails in both new cases. A 503 followed by four 429s is reported as not_attempted, and a first 429 sends five times. The expected behavior is an unconfirmed 503 with no repeat send and a not_attempted first 429 with one send."
@@ -23,6 +30,7 @@ tests[4]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "npm run changelog:check",project,codex-sol,"2026-12-06T17:30:30.556Z",local_mutation,fix/projects-ambiguous-retry-348
 docs[1]{path,scope,note}:
   README.md,project,Projects v2 recovery and write receipts
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Ambiguous attachment delivery stayed unconfirmed, and the next retry reconciled the live card before sending again."
 github_number: 348
 github_url: "https://github.com/unbraind/pm-github/issues/348"
 body: ""

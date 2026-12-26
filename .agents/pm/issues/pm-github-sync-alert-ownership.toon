@@ -2,13 +2,20 @@ id: pm-github-sync-alert-ownership
 title: Require ownership before mutating sync failure alerts
 description: "GitHub issue: https://github.com/unbraind/pm-github/issues/280. The reusable sync workflow can close, reopen or overwrite a same-title issue opened by another author."
 type: Issue
-status: open
+status: closed
 priority: 1
 tags[1]: "gh:unbraind/pm-github#280"
 created_at: "2026-11-26T06:59:45.525Z"
-updated_at: "2026-11-26T07:40:08.453Z"
+updated_at: "2026-12-26T06:47:19.408Z"
+closed_at: "2026-12-26T06:47:19.326Z"
+completed_at: "2026-11-26T08:17:36.000Z"
 author: codex-agent
 acceptance_criteria: Protect same-title issues from other authors on failure and success; mark created and refreshed alerts; keep recovering legacy bot alerts; document caller ownership; verify extracted shell in tests.
+release: v2026.11.26
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: Sync alerts updated only owned marked or legacy bot issues and left same-title issues from other authors alone.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: docs/daily-sync-recovery.md:64; test/daily-sync-alert.test.ts:174"
 comments[5]{created_at,author,text}:
   "2026-11-26T06:59:48.497Z",codex-agent,Read issue 280 and the linked caller and implementation pull requests. Reproduce using the existing extracted-shell test harness with synthetic GitHub responses. The closeout and other reusable workflows have no sibling issue alert.
   "2026-11-26T07:00:47.682Z",codex-agent,"Baseline extracted shell reproduced the issue against synthetic GitHub API pages: recovery closed the human issue, failed sync edited an open human issue, and failed sync reopened and edited a closed human issue. Eight ownership and documentation assertions failed, and two unchanged guard tests passed."
@@ -24,4 +31,5 @@ docs[3]{path,scope}:
   docs/daily-sync-recovery.md,project
   docs/sync-workflow-caller.yml,project
   README.md,project
+close_reason: Sync alerts updated only owned marked or legacy bot issues and left same-title issues from other authors alone.
 body: ""

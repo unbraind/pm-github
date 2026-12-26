@@ -2,12 +2,19 @@ id: pm-github-rest-binding-followups
 title: Harden REST export binding durability and import precedence
 description: "Follow-up to the REST export fence. Verify reservation durability, confirmed binding precedence over citations, native ownership limits, pending versus confirmed identity inventory, and fresh builds for packed receipts."
 type: Issue
-status: in_progress
+status: closed
 priority: 3
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#375"
 created_at: "2026-12-07T20:33:47.731Z"
-updated_at: "2026-12-07T22:12:32.659Z"
+updated_at: "2026-12-26T06:46:45.206Z"
+closed_at: "2026-12-26T06:46:45.160Z"
+completed_at: "2026-12-07T22:53:15.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. REST reservations gained durability checks and confirmed bindings took precedence over citations without overriding native ownership."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: README.md:814; docs/identity-ownership-inventory.md:83; test/export-creation.test.ts:759"
 comments[6]{created_at,author,text}:
   "2026-12-07T20:33:50.940Z",codex-sol,"Reservation lifecycle: writeGithubStateAtomic fences the export directory entry, matchImportedIssue selects confirmed bindings before citations, and readExportBindings defines documented confirmed and pending guarantees. Delivery outcome classification: the packed receipt harness must build the tested source before packing."
   "2026-12-07T20:37:14.785Z",codex-sol,"Five focused reversions failed independently: removing the export parent fence lost the tracker-root flush before POST, the old import matcher refused eligible citations in both plain and atomic previews, the old README and inventory failed their ownership guarantees, and restoring the conditional build left the seeded stale packed entrypoint untouched. The fresh artifact passed npm and Bun receipt acceptance in JSON and TOON."
@@ -31,6 +38,7 @@ tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. REST reservations gained durability checks and confirmed bindings took precedence over citations without overriding native ownership."
 github_number: 375
 github_url: "https://github.com/unbraind/pm-github/issues/375"
 body: ""

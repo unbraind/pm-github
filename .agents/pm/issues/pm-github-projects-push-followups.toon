@@ -2,12 +2,19 @@ id: pm-github-projects-push-followups
 title: Reconcile and confirm guarded Projects pushes
 description: "Follow-up to the Projects push fence covering linked test selectors, fresh board identity, draft journal recovery, attachment confirmation, and truthful Status receipts."
 type: Issue
-status: open
+status: closed
 priority: 3
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#377"
 created_at: "2026-12-07T20:40:05.538Z"
-updated_at: "2026-12-07T21:13:17.930Z"
+updated_at: "2026-12-26T06:45:35.695Z"
+closed_at: "2026-12-26T06:45:35.558Z"
+completed_at: "2026-12-07T21:53:43.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Projects refreshed the live board, reconciled draft receipts and reported separate attachment and Status outcomes."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/project-sync.test.ts:1220; test/project-sync.test.ts:1336; test/project-sync.test.ts:1606"
 comments[5]{created_at,author,text}:
   "2026-12-07T20:40:10.336Z",codex-sol,"Projects write confirmation: performProjectPush must recheck the card before tagging untagged set-status rows, verify issue attachment against the live board, and distinguish skipped divergent Status from unchanged. Reservation lifecycle: the draft journal recovers a matching proof even on tagged rows and clears its own unpublished-to-GitHub reservation on a pre-dispatch failure. Projects write confirmation tests: the linked selectors must reach actual fixtures and the missing-target path must reject every mutation."
   "2026-12-07T20:49:04.973Z",codex-sol,"Seven isolated negative controls failed as expected: restoring the old selectors, omitting the pre-tag board recheck, refusing a tagged matching proof, retaining our unsent reservation after a directory flush error, counting an acknowledgement without live identity, calling a divergent Status unchanged, and making the missing-target fixture send a mutation while preserving its request count."
@@ -48,6 +55,7 @@ tests[3]:
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Projects refreshed the live board, reconciled draft receipts and reported separate attachment and Status outcomes."
 github_number: 377
 github_url: "https://github.com/unbraind/pm-github/issues/377"
 body: ""

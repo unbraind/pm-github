@@ -2,12 +2,19 @@ id: pm-github-publication-retry-followups
 title: Finish bounded recovery for gated PR publication
 description: "Preserve provider wait deadlines, retry post-push head reads, reconcile existing PR responses and still attempt stale closure after transient disarm failures."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#357"
 created_at: "2026-12-06T10:54:15.767Z"
-updated_at: "2026-12-06T15:09:01.840Z"
+updated_at: "2026-12-26T06:46:18.849Z"
+closed_at: "2026-12-26T06:46:18.800Z"
+completed_at: "2026-12-06T15:53:12.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Publication respected wait budgets, retried branch reads, reused existing PRs and attempted stale closure after transient disarm errors."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/pr-publication-retry.test.ts:369; test/pr-publication-retry.test.ts:634; .github/scripts/pr-publication.sh:371"
 comments[6]{created_at,author,text}:
   "2026-12-06T10:55:13.031Z",codex-sol,Share the existing publication retry budget for the post-push Git read. Keep read failure separate from a different branch head. Persist provider wait deadlines for the closeout finalizer and reconcile the GitHub CLI existing-PR response after an ambiguous create.
   "2026-12-06T11:10:52.398Z",codex-sol,"Revert proof: all 12 new replays fail with the original workflow and publication helper. All 12 pass through pm test with the fix. The broader focused run passed 17 including structural controls, a still-active provider wait and a zero Retry-After control. Lint, typecheck, test compilation and the regenerated ownership inventory passed."
@@ -31,6 +38,7 @@ tests[6]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Publication respected wait budgets, retried branch reads, reused existing PRs and attempted stale closure after transient disarm errors."
 github_number: 357
 github_url: "https://github.com/unbraind/pm-github/issues/357"
 body: ""

@@ -2,12 +2,19 @@ id: pm-github-ltrt
 title: The quick CI test job runs close to its 30-minute cap on slow runners
 description: "The ci.yml test job caps at 30 minutes while the Node 26 leg runs the full quick release gate. Measured heads: 22m08s and 28m18s for near-identical suites on different runners, then 30-minute cancellations once the closeout review work grew the gate. The round seven receipt fix removes the dominant merge input, but the cap leaves little room for runner variance, and ci.yml is outside the review PR's file scope. The owner may want to raise the matrix timeout or split the release gate leg."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-github#333"
 created_at: "2026-12-01T21:32:26.269Z"
-updated_at: "2026-12-03T13:44:17.926Z"
+updated_at: "2026-12-26T06:43:35.383Z"
+closed_at: "2026-12-26T06:43:35.325Z"
+completed_at: "2026-12-03T14:53:38.000Z"
 author: pi-glm
+release: v2026.12.04
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: Node 26 quick release checks ran in bounded shards with a required aggregate check.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/ci.yml:257; .github/workflows/ci.yml:317; docs/ci-tiers.md:253"
 comments[7]{created_at,author,text}:
   "2026-12-01T21:32:35.129Z",pi-glm,"Created from the pm-github closeout review round. Evidence: run 46562038625 test 26 passed in 22m08s, run 46585117068 passed in 28m18s, runs 46596260203 and 46616283478 cancelled at the 30-minute cap with all tests passing and the coverage merge unfinished. The receipts merge alone accounted for roughly nine minutes of the passing heads. The closeout replay receipt fix in the review branch removes about 22 child receipts per replayed workflow run; the remaining merge input belongs to the sync workflow family and other direct CLI tests, which the review PR does not touch. A timeout raise or a release-gate leg split would make the cap robust against slow runners. Left open for the owner."
   "2026-12-03T13:20:42.159Z",codex-sol,"Claimed for GitHub #333. Reusing the existing CI-duration item. The first attempt of exact head d036dc0 recorded the Node 26 job at 30m16s with the Quick npm release gate cancelled after 29m54s. Node 22 passed in 14m08s. Comparing the complete release gate logs and V8 receipt timings before changing the gate. https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1"
@@ -48,4 +55,5 @@ tests[3]:
 docs[2]{path,scope}:
   "https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1",project
   "https://github.com/unbraind/pm-github/issues/333",project
+close_reason: Node 26 quick release checks ran in bounded shards with a required aggregate check.
 body: ""

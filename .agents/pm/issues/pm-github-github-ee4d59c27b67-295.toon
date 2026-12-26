@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-295
 title: "Gated sync commits a regenerated CHANGELOG.md in every sync PR; once pm-changelog treats Unreleased as pending, commit tracker files only"
 description: "GH issue #295: https://github.com/unbraind/pm-github/issues/295 · author @unbraind · created 2026-11-27T10:45:12Z · updated 2026-11-27T10:45:48Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#295","github_author:unbraind"
 created_at: "2026-11-27T10:45:12Z"
-updated_at: "2026-11-27T21:39:02.846Z"
+updated_at: "2026-12-26T06:39:42.025Z"
+closed_at: "2026-12-26T06:39:41.983Z"
+completed_at: "2026-11-27T23:19:49.000Z"
 author: pm-github
+release: v2026.11.28
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: Tracker-only sync kept published changelog bytes and left concurrent proposals mergeable under the caller’s pending check.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/import-gate.test.ts:1796; test/import-gate.test.ts:1865; README.md:1613"
 comments[7]:
   - created_at: "2026-11-27T20:27:44.831Z"
     author: codex-agent
@@ -48,6 +55,7 @@ docs[5]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/sync-workflow-caller.yml,project
   README.md,project
+close_reason: Tracker-only sync kept published changelog bytes and left concurrent proposals mergeable under the caller’s pending check.
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-27T10:45:12Z"

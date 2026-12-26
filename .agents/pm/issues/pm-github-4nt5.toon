@@ -2,12 +2,19 @@ id: pm-github-4nt5
 title: Require squash-compatible merge queues in bot workflows
 description: ""
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#235"
 created_at: "2026-12-07T22:59:22.205Z"
-updated_at: "2026-12-08T03:08:24.160Z"
+updated_at: "2026-12-26T06:36:28.383Z"
+closed_at: "2026-12-26T06:36:28.373Z"
+completed_at: "2026-12-08T04:24:59.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Both bot workflows required squash-compatible merge queues and refused an unproven queue before merging."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:1417; .github/workflows/pm-github-closeout.yml:1765; test/bot-pr-workflow.test.ts:337"
 comments[3]{created_at,author,text}:
   "2026-12-07T23:00:11.621Z",codex-sol,"On fb02b81 auto-merge trusts any merge_queue rule. Both workflow enable_auto_merge guards need the same queue-method policy. The ruleset-only regression still falls through to GraphQL and the cleanup harness still masks errexit, although production closeout now uses a guarded REST lookup."
   "2026-12-07T23:18:34.185Z",codex-sol,"Both enable_auto_merge guards now require every applicable queue to advertise SQUASH. Verified the linked selection 17/17. Reverting the queue gate failed eight cases, disabling strict ruleset freshness failed both inherited ruleset cases, and restoring the cleanup subshell masked the injected exit 37."
@@ -22,6 +29,7 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-name-pattern=\"proven squash|supplies native freshness|ruleset-only required|unreadable classic freshness|errexit shell\" test/bot-pr-workflow.test.ts test/closeout-workflow.test.ts",project,codex-sol,"2026-12-07T23:09:53.177Z",local_mutation,fix/import-identity-and-squash-queue
 docs[1]{path,scope}:
   docs/bot-pr-automation.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both bot workflows required squash-compatible merge queues and refused an unproven queue before merging."
 github_number: 235
 github_url: "https://github.com/unbraind/pm-github/issues/235"
 body: ""

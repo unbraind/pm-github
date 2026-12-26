@@ -2,12 +2,19 @@ id: pm-github-closeout-attribution-receipt
 title: Preserve first-pass closeout attribution evidence
 description: ""
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#327"
 created_at: "2026-12-06T17:38:38.468Z"
-updated_at: "2026-12-06T18:18:45.696Z"
+updated_at: "2026-12-26T06:37:53.781Z"
+closed_at: "2026-12-26T06:37:53.629Z"
+completed_at: "2026-12-06T22:23:46.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Closeout kept first-pass attribution in its receipts when a competing candidate superseded the original selection."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/closeout-selection.test.ts:258; test/closeout-workflow-decisions.ts:240; test/closeout.test.ts:657"
 comments[7]{created_at,author,text}:
   "2026-12-06T17:38:45.892Z",codex-sol,"The selector still replaces a losing candidate's reason with duplicate_selection. Preserve an independent first-pass PR attribution ledger in full and compact receipts, keyed by PR number. This keeps incomplete reads visible without changing selection, automatic landing, or later workflow rechecks."
   "2026-12-06T17:40:58.835Z",codex-sol,"Revert proof against origin/main: all four superseded-candidate tests reached the expected successful delivery decision but had no attribution receipt. They cover unavailable PR metadata, an unavailable commit read, a truncated list, and a competing commit read that succeeds during a second selection."
@@ -35,6 +42,7 @@ docs[3]{path,scope,note}:
   docs/explicit-closeout-attribution.md,project,First-pass attribution outcomes
   docs/identity-ownership-inventory.md,project,Regenerated closeout anchors
   README.md,project,Machine-readable closeout receipt
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Closeout kept first-pass attribution in its receipts when a competing candidate superseded the original selection."
 github_number: 327
 github_url: "https://github.com/unbraind/pm-github/issues/327"
 body: ""

@@ -1,0 +1,15 @@
+id: pm-github-blocker-scan-repo-hint
+title: Blocker scan resolves #N against a reference tag and can report a blocker as cleared
+description: "collectBlockerReferences takes the repository for a bare #N from the first gh: tag of the item, also when that tag is only a reference. With the tag gh:a/r#7, the text 'Blocked by #2' and --repo b/r, the scan asks for a/r#2 and can report the item as cleared while b/r#2 is still open."
+type: Issue
+status: open
+priority: 1
+tags[2]: blockers,scan
+created_at: "2026-12-26T06:59:51.132Z"
+updated_at: "2026-12-26T06:59:51.132Z"
+deadline: "2026-12-28T00:00:00.000Z"
+author: claude-orchestrator
+estimated_minutes: 90
+acceptance_criteria: "A bare #N uses the repository of the issue that the item owns, then the --repo hint. A reference tag never chooses the repository while one of these exists. Tests cover an owned item, a reference tag with and without --repo, and the false clear."
+repro_steps: "Tag an unowned blocked item gh:a/r#7, write 'Blocked by #2' in it, close a/r#2, keep b/r#2 open and run the scan with --repo b/r."
+body: ""
