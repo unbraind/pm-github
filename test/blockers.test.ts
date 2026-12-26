@@ -276,6 +276,8 @@ test("a bare number is only resolved when its repository is certain", () => {
   assert.deepEqual(keys({ ...disputed, description: "GH issue #9: https://github.com/a/project/issues/9", blockedReason: "b/r#2" }), ["b/r#2"], "the importer's own line is no blocker");
   assert.deepEqual(keys({ ...disputed, description: "GH issue #9: https://github.com/a/project/issues/9", blockedReason: "#9 and b/r#2" }), ["unresolved:#9", "b/r#2"], "but a disputed number in the reason may be one");
   assert.deepEqual(keys({ tags: [], description: "GH issue #9: https://github.com/a/r/issues/99", blockedReason: "" }, "b/r"), ["a/r#99", "b/r#9"], "a line with another number is ordinary text");
+  assert.deepEqual(keys({ tags: [], description: "GH issue #9: https://github.com/a/r/issues/10?next=/issues/9", blockedReason: "" }, "b/r"), ["a/r#10", "b/r#9"], "only the path of the link counts");
+  assert.deepEqual(keys({ github_url: "https://github.com/a/r/issues/9", github_repo: "b/r", tags: [], blockedReason: "#9 and b/r#9" }), ["b/r#9"], "one candidate is the item, the other is named");
 });
 
 test("selectBlockerCandidates keeps blocked items and external blocked_by dependencies, nothing else", () => {
