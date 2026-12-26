@@ -2,13 +2,20 @@ id: pm-github-github-ee4d59c27b67-317
 title: Upgrade the PM SDK and preserve importer policy and revision-bound closeout
 description: "GH issue #317: https://github.com/unbraind/pm-github/issues/317 · author @unbraind · created 2026-11-30T17:03:41Z · updated 2026-11-30T17:03:41Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#317","github_author:unbraind"
 created_at: "2026-11-30T17:03:41Z"
-updated_at: "2026-12-05T18:32:30.291Z"
+updated_at: "2026-12-26T06:40:47.449Z"
+closed_at: "2026-12-26T06:40:47.430Z"
+completed_at: "2026-12-05T19:52:42.000Z"
 author: pm-github
 acceptance_criteria: "The named importer and closeout cases pass on the development SDK, the packed consumer passes at the declared SDK floor, and the clean development dependency audit reports zero tar, glob and minimatch findings."
+release: v2026.12.06
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. The SDK upgrade preserved importer and closeout guards, passed packed floor checks and cleared the recorded development audit."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: docs/toolchain-1205-validation.md:27; docs/toolchain-1205-validation.md:38; docs/toolchain-1205-validation.md:152"
 comments[20]{created_at,author,text}:
   "2026-12-05T11:48:27.173Z",codex-sol,"Recovered the existing imported issue and history from #318. Investigating the Node 22 assertions and all coverage shard failures in #313 run 47295709322, including caller changelog placement, revision-bound closeout, policy hooks, relation definitions and import receipts. Keep the published SDK floor if the packed consumer passes."
   "2026-12-05T11:51:13.958Z",codex-sol,"Changing only the installed SDK from 2026.11.22 to 2026.12.5 reproduced stale retag selection and invalid_argument_value (reason nested_cwd_unavailable) in cancellation, workspace relationships and annotation counts. Both companion toolchain packages remained at the base pins. The SDK scope migration is documented in upstream item pm-zi34i1. Reusing the closeout dispatch and packed checks from #318 with the newer main-branch handling for independent dependent closes."
@@ -63,6 +70,7 @@ docs[3]{path,scope}:
   docs/explicit-closeout-attribution.md,project
   docs/identity-ownership-inventory.md,project
   docs/toolchain-1205-validation.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. The SDK upgrade preserved importer and closeout guards, passed packed floor checks and cleared the recorded development audit."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-30T17:03:41Z"

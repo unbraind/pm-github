@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-304
 title: Fence repeated REST issue creation in pm github export
 description: "GH issue #304: https://github.com/unbraind/pm-github/issues/304 · author @unbraind · created 2026-11-28T05:30:54Z · updated 2026-11-28T05:30:54Z"
 type: Issue
-status: in_progress
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#304","github_author:unbraind"
 created_at: "2026-11-28T05:30:54Z"
-updated_at: "2026-12-07T16:01:09.550Z"
+updated_at: "2026-12-26T06:40:37.247Z"
+closed_at: "2026-12-26T06:40:36.489Z"
+completed_at: "2026-12-07T16:53:59.000Z"
 author: pm-github
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: REST export fenced stale plans and returned distinct receipts for confirmed and uncertain issue creation.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/export-creation.test.ts:385; README.md:798; README.md:814"
 comments[47]{created_at,author,text}:
   "2026-11-29T15:27:07.562Z",codex-agent,"Reproduced on d3ef365. Two plans for one unlinked native item each reported created=1, with two issue POSTs and no returned number. Both registered entry points share the REST apply loop. The separate Projects attachment path is already tracked by #303."
   "2026-11-29T15:33:47.635Z",codex-agent,"Design: reserve a repository/item binding before POST and replace it atomically with the returned issue number. The export planner and apply-time ownership check consult the same binding. Preserve ambiguous attempts across restarts, report the confirmed number on local persistence failure, and permit a new attempt after a definitive refusal. An export-specific record preserves existing issue-form guarantees and supports exporting a native item to multiple repositories."
@@ -75,6 +82,7 @@ tests[7]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: REST export fenced stale plans and returned distinct receipts for confirmed and uncertain issue creation.
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-28T05:30:54Z"

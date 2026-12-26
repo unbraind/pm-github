@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-320
 title: Projects pull-only sync overwrites native Status edits made after planning
 description: "GH issue #320: https://github.com/unbraind/pm-github/issues/320 · author @unbraind · created 2026-11-30T18:46:27Z · updated 2026-11-30T18:46:27Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#320","github_author:unbraind"
 created_at: "2026-11-30T18:46:27Z"
-updated_at: "2026-12-05T05:18:07.764Z"
+updated_at: "2026-12-26T06:41:06.762Z"
+closed_at: "2026-12-26T06:41:06.698Z"
+completed_at: "2026-12-05T06:24:45.000Z"
 author: pm-github
+release: v2026.12.06
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Pull-only sync preserved newer native Status edits and let unaffected rows complete through the existing ownership checks."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: index.ts:8483; test/project-status-guard.test.ts:76; test/project-status-guard.test.ts:95"
 comments[35]{created_at,author,text}:
   "2026-11-30T21:55:42.185Z",codex-agent,Reproducing standalone Projects pull with native writes in a non-git tracker. The apply path runs the same ownership callback on before and proposed documents. The Status guard belongs on the persisted side and must retain the existing per-row counts.
   "2026-11-30T21:59:08.368Z",codex-agent,"Reproduced on 0c7558d in a non-git tracker. After the first close, a native hook edited two later statuses, cycled a third back to its starting status, and changed only the title of a fourth. All four combinations of npx or bunx and JSON or TOON returned pulled=5, pullFailed=0. The independent title witness confirms the peer writes landed."
@@ -65,6 +72,7 @@ docs[3]{path,scope}:
   CHANGELOG.md,project
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Pull-only sync preserved newer native Status edits and let unaffected rows complete through the existing ownership checks."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-30T18:46:27Z"

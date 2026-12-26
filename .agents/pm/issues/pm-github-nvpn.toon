@@ -2,12 +2,19 @@ id: pm-github-nvpn
 title: Distinguish definitive HTTP 422 export refusals in the receipt test
 description: "Deferred Minor from the REST export review. The test should assert that the definitive HTTP 422 command error is not tagged github_export_ambiguous. Existing exit-code and generic message checks do not distinguish the outcomes. Reference: https://github.com/unbraind/pm-github/pull/310#discussion_r4780843321"
 type: Issue
-status: in_progress
+status: closed
 priority: 3
 tags[1]: "gh:unbraind/pm-github#374"
 created_at: "2026-12-07T12:54:39.540Z"
-updated_at: "2026-12-07T22:08:42.292Z"
+updated_at: "2026-12-26T06:44:20.243Z"
+closed_at: "2026-12-26T06:44:20.083Z"
+completed_at: "2026-12-07T22:53:15.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: The receipt test distinguished a definitive HTTP 422 from ambiguous creation and checked reservation cleanup.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/export-creation.test.ts:332; test/export-creation.test.ts:351"
 comments[5]{created_at,author,text}:
   "2026-12-07T20:33:46.574Z",codex-sol,"Delivery outcome classification: assert the command failure code, empty create receipt, and released reservation for a definitive client refusal."
   "2026-12-07T20:37:11.974Z",codex-sol,"Revert proof: making HTTP 422 uncertain in the shared delivery classifier preserved the generic exit code and failed the new github_export_ambiguous exclusion. The restored command and apply receipt confirm zero creates, one refusal and no remaining reservation."
@@ -18,6 +25,7 @@ files[1]{path,scope}:
   test/export-creation.test.ts,project
 tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-name-pattern=\"definitive export refusal\" test/export-creation.test.ts",project,codex-sol,"2026-12-07T20:36:04.201Z",local_mutation,fix/rest-export-review-followups
+close_reason: The receipt test distinguished a definitive HTTP 422 from ambiguous creation and checked reservation cleanup.
 github_number: 374
 github_url: "https://github.com/unbraind/pm-github/issues/374"
 body: ""

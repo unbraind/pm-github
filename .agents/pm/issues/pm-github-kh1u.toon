@@ -2,12 +2,19 @@ id: pm-github-kh1u
 title: Revalidate the live Projects card at tracker tag writes
 description: ""
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#380"
 created_at: "2026-12-07T22:59:21.505Z"
-updated_at: "2026-12-08T03:45:17.812Z"
+updated_at: "2026-12-26T06:43:06.195Z"
+closed_at: "2026-12-26T06:43:06.168Z"
+completed_at: "2026-12-08T04:54:06.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Projects revalidated the live card before writing its tracker tag and refused changed or incomplete board evidence."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: index.ts:9020; test/project-sync.test.ts:1220"
 comments[7]{created_at,author,text}:
   "2026-12-07T23:00:11.779Z",codex-sol,"On fb02b81 the push replans using a complete list, but the SDK tag hook checks that earlier inventory. Use the shared push binding guard with a single-card read immediately before and after the write, and ignore missing cards in live tag resolution."
   "2026-12-07T23:19:32.253Z",codex-sol,"The linked Projects selection passed five cases and the expanded focused run passed 13. Reverting the pre-write node check failed both removal and reassignment cases. Reverting post-write verification failed both the issue relink and retained draft recovery cases. Restoring stale-tag blocking failed the planner regression. A missing-card tag is not authority for a write, and confirmed replacement removes only the stale tags on that board."
@@ -30,6 +37,7 @@ tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "node --test --test-concurrency=1 --test-name-pattern=\"locked tag write|targeted lookup does not|retained tagged draft refuses\" test/project-sync.test.ts",project,codex-sol,"2026-12-08T03:44:09.326Z",local_mutation,fix/projects-card-and-import-policy
 docs[1]{path,scope}:
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Projects revalidated the live card before writing its tracker tag and refused changed or incomplete board evidence."
 github_number: 380
 github_url: "https://github.com/unbraind/pm-github/issues/380"
 body: ""

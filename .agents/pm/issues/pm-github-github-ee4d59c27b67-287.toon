@@ -3,12 +3,19 @@ title: Gated sync on 2026.11.25 stops at the repeat no-op check after item updat
 description: "GH issue #287: https://github.com/unbraind/pm-github/issues/287 · author @unbraind · created 2026-11-26T10:29:01Z · updated 2026-11-26T13:28:22Z"
 type: Issue
 pm_format_version: 2
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#287","github_author:unbraind"
 created_at: "2026-11-26T10:29:01Z"
-updated_at: "2026-11-28T00:57:19.162Z"
+updated_at: "2026-12-26T06:39:02.208Z"
+closed_at: "2026-12-26T06:39:02.002Z"
+completed_at: "2026-11-28T01:51:09.000Z"
 author: pm-github
+release: v2026.11.28
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Repeat imports preserved tracker bytes, refused changed evidence before publication and passed a recorded downstream scheduled run."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/linked-import-regression.test.ts:117; test/repeat-import-noop.test.ts:66; .agents/pm/issues/pm-github-github-ee4d59c27b67-297.toon"
 comments[42]{created_at,author,text}:
   "2026-11-27T11:17:01.364Z",codex-agent,Investigating the four hosted repeat-gate failures. The pinned caller reproduction will compare native documents and history across both passes and distinguish the published versions from the later merged comment fix.
   "2026-11-27T11:21:45.811Z",codex-agent,"Reproduced on pm-rl main e11861f with its locked PM CLI 2026.11.24 and pinned pm-github 2026.11.25. A frozen nine-issue REST and closure snapshot produced 17, 18, then 19 native comments for item 202. Both new comment_add rows share provider comment 7140375699. The repeat appended one history row touching comments and updated_at while reporting zero item updates and unchanged. Published 2026.11.26 differs in dist only by its version literal and predates merged #288. Auditing body, lifecycle, annotations, and dependency writes independently."
@@ -195,6 +202,7 @@ docs[4]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/workflow-version-callers.md,project
   README.md,project
+close_reason: "Repeat imports preserved tracker bytes, refused changed evidence before publication and passed a recorded downstream scheduled run."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-26T10:29:01Z"

@@ -2,12 +2,19 @@ id: pm-github-bq86
 title: Preserve closeout attribution for PRs first selected on retry
 description: Keep first observations and add newly selected PRs to the attribution report. Verify a changing since selector in JSON and TOON.
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#370"
 created_at: "2026-12-07T02:31:16.098Z"
-updated_at: "2026-12-07T03:18:53.881Z"
+updated_at: "2026-12-26T06:37:44.433Z"
+closed_at: "2026-12-26T06:37:44.365Z"
+completed_at: "2026-12-07T04:23:46.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Closeout kept the first observation for each PR and added PRs first selected during retry in JSON and TOON."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: closeout.ts:783; test/closeout-revision.test.ts:166; test/closeout.test.ts:697"
 comments[6]{created_at,author,text}:
   "2026-12-07T02:31:35.805Z",codex-sol,Read issue #370 in full and verified the reported code path at origin/main (c75dc4e). Reproduce on the baseline before changing production code.
   "2026-12-07T02:35:54.257Z",codex-sol,"Baseline replay retained first-pass PR 42, then reported PR 43 close and passing check without its attribution in both packed CLI JSON and TOON. Merge attribution by PR number without replacing its first observation."
@@ -28,6 +35,7 @@ docs[3]{path,scope}:
   CHANGELOG.md,project
   docs/explicit-closeout-attribution.md,project
   docs/identity-ownership-inventory.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Closeout kept the first observation for each PR and added PRs first selected during retry in JSON and TOON."
 github_number: 370
 github_url: "https://github.com/unbraind/pm-github/issues/370"
 body: ""

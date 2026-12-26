@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-286
 title: "A hand-created item under the importer's reserved ID stops the whole sync, and the refusal does not name the repair"
 description: "GH issue #286: https://github.com/unbraind/pm-github/issues/286 · author @unbraind · created 2026-11-26T09:58:54Z · updated 2026-11-26T10:20:32Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#286","github_author:unbraind"
 created_at: "2026-11-26T09:58:54Z"
-updated_at: "2026-11-26T18:19:13.484Z"
+updated_at: "2026-12-26T06:38:53.819Z"
+closed_at: "2026-12-26T06:38:53.794Z"
+completed_at: "2026-11-26T19:22:26.000Z"
 author: pm-github
+release: v2026.11.27
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: The importer named the repair for an unowned reserved ID and accepted a correctly linked item.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/linked-import-regression.test.ts:396; test/linked-import-regression.test.ts:439; test/linked-import-regression.test.ts:555"
 comments[18]{created_at,author,text}:
   "2026-11-26T10:25:17.260Z",codex-agent,"Imported issue 286 through the pinned CLI. Reproducing the released atomic gated comment mirror in an isolated clone, then checking the reserved-ID refusal through the shared import ownership guard."
   "2026-11-26T10:27:00.950Z",codex-agent,"Reproduced with locked pm CLI 2026.11.24 and pm-github 2026.11.25 on the clean public pm-rl main at 273a687: comments 17 to 18 to 19. The second import reported zero item updates yet changed the tracker. The SDK comments read shortened the stored 1221-character bot comment to 253 characters, hiding its trailing stable ID; the persisted item still had the full marker. Removing the explicit link in the isolated fixture also reproduced github_import_owner_conflict without a copyable repair."
@@ -82,6 +89,7 @@ docs[3]{path,scope}:
   docs/identity-collisions.md,project
   docs/identity-ownership-inventory.md,project
   docs/import-issue-work.md,project
+close_reason: The importer named the repair for an unowned reserved ID and accepted a correctly linked item.
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-26T09:58:54Z"

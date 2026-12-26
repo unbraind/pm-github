@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-289
 title: "github import: a non-retryable GitHub HTTP status is thrown as a plain Error, so the pm host reports it as an unexpected handler fault (PM-CLI-42 blocked pm-cli's release)"
 description: "GH issue #289: https://github.com/unbraind/pm-github/issues/289 · author @unbraind · created 2026-11-26T12:17:06Z · updated 2026-11-26T12:17:06Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#289","github_author:unbraind"
 created_at: "2026-11-26T12:17:06Z"
-updated_at: "2026-11-28T19:35:27.651Z"
+updated_at: "2026-12-26T06:39:14.474Z"
+closed_at: "2026-12-26T06:39:14.425Z"
+completed_at: "2026-11-28T20:19:43.000Z"
 author: pm-github
+release: v2026.11.29
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "GitHub HTTP refusals reached the host with typed status and request context, and retryable failures kept their backoff."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: index.ts:693; github-http-error.ts:4; test/github-http-refusal.test.ts:49"
 comments[16]{created_at,author,text}:
   "2026-11-28T13:38:50.631Z",codex-agent,"Imported issue 289 through pm-github. Reproducing the closure-timeline POST failure in non-git consumers using the pinned host; checking REST wrappers and preserved batch receipts. Projects push PR 305 overlaps index.ts, so its Projects handlers and tests are out of scope."
   "2026-11-28T13:41:10.194Z",codex-agent,"Baseline reproduction: the real pinned pm host ran the import handler twice and exited 1 with extension_command_handler_failed for POST GraphQL 405/404 and REST timeline GET 403. Every npm/Bun and JSON/TOON case failed the refusal assertions. All fixture invocations were tagged as test telemetry."
@@ -45,6 +52,7 @@ tests[5]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   node --test --test-concurrency=2 --test-name-pattern='registered webhook reconciliation surfaces' test/webhooks.test.ts,project,120,codex-agent,"2026-11-28T19:34:47.816Z",local_mutation,fix/typed-refusal-for-github-http-status
 docs[1]{path,scope}:
   docs/github-http-refusals.md,project
+close_reason: "GitHub HTTP refusals reached the host with typed status and request context, and retryable failures kept their backoff."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-26T12:17:06Z"

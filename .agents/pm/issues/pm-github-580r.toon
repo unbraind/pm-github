@@ -2,12 +2,19 @@ id: pm-github-580r
 title: Require published changelog preservation for tracker-only workflows
 description: Gate tracker-only changelog publication on pending-check support and an installed pm-changelog version of at least 2026.12.4. Cover both reusable workflows and prove late-imported closures pass under legacy and preserving caller policies.
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#339"
 created_at: "2026-12-04T07:33:17.172Z"
-updated_at: "2026-12-04T08:01:04.872Z"
+updated_at: "2026-12-26T06:36:40.184Z"
+closed_at: "2026-12-26T06:36:40.043Z"
+completed_at: "2026-12-04T08:52:57.000Z"
 author: codex-sol
+release: v2026.12.06
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked the changelog version before tracker-only publication and covered late closures under both policies."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:619; .github/workflows/pm-github-closeout.yml:884; test/changelog-placement.test.ts:272"
 comments[8]{created_at,author,text}:
   "2026-12-04T07:33:30.158Z",codex-sol,Issue 339 and rollout issue 300 confirm pending support predates preservation. Share the capability decision across sync and closeout and replay a closure within a published release against both caller policies. Keep explicit hook and generated artifact behavior intact.
   "2026-12-04T07:38:56.659Z",codex-sol,Both workflow scopes load one probe from the immutable reusable workflow commit. The npm launcher and installed package metadata jointly determine eligibility. The real caller regressions install the two exact published versions into disposable callers and exercise the post-hook and read-only policy in both workflow scopes.
@@ -38,4 +45,5 @@ docs[6]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/sync-workflow-caller.yml,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked the changelog version before tracker-only publication and covered late closures under both policies."
 body: ""

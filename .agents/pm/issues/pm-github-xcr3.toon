@@ -2,12 +2,19 @@ id: pm-github-xcr3
 title: Honor caller changelog policy in gated sync and closeout
 description: "Use the caller's changelog scripts for gated sync and closeout, and validate regenerated output before publication."
 type: Issue
-status: in_progress
+status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#226"
 created_at: "2026-11-18T09:38:46.683Z"
-updated_at: "2026-11-19T01:30:37.312Z"
+updated_at: "2026-12-26T06:48:00.914Z"
+closed_at: "2026-12-26T06:48:00.297Z"
+completed_at: "2026-11-19T02:27:28.000Z"
 author: codex-sol
+release: v2026.11.19
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Gated sync and closeout ran the caller’s changelog policy and checked the result before publication."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:1002; .github/workflows/pm-github-closeout.yml:1346; test/import-gate.test.ts:2744"
 comments[14]:
   - created_at: "2026-11-18T09:39:06.130Z"
     author: codex-sol
@@ -147,4 +154,5 @@ docs[3]{path,scope}:
   docs/changelog-release-placement.md,project
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Gated sync and closeout ran the caller’s changelog policy and checked the result before publication."
 body: ""

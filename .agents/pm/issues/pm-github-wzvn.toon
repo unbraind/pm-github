@@ -2,12 +2,19 @@ id: pm-github-wzvn
 title: Admit GitHub issue mirrors in strict trackers with deferred fields
 description: Imported GitHub issues must be admitted on strict-preset trackers without invented required fields.
 type: Issue
-status: in_progress
+status: closed
 priority: 1
 tags[4]: changelog-unreleased,"gh:unbraind/pm-github#237",import,sync
 created_at: "2026-11-17T18:48:46.783Z"
-updated_at: "2026-11-18T02:17:04.285Z"
+updated_at: "2026-12-26T06:47:53.316Z"
+closed_at: "2026-12-26T06:47:53.281Z"
+completed_at: "2026-11-18T02:56:49.000Z"
 author: pi-glm
+release: v2026.11.18
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Strict trackers accepted GitHub mirrors with missing fields and recorded them for curation without inventing evidence."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: index.ts:5285; README.md:699; README.md:705"
 comments[11]{created_at,author,text}:
   "2026-11-17T18:49:13.074Z",pi-glm,"Root cause: the importer creates new Issues with title, type, description, body, tags, author, status and message only. Strict-preset trackers set create_mode_default to strict, so the SDK requires acceptance criteria, assignee, comment, deadline, dependency, doc, estimate, file, learning, note, priority and test. One refused create rolls back the atomic import. Design: admit new imported items with createMode progressive, and when the SDK records deferrals, defer unknown deadline, assignee, acceptance criteria and estimate with an honest import reason. Never invent those values. Updates keep their current options."
   "2026-11-17T22:45:36.589Z",codex-sol,"Resumed the existing item. Atomic import forwards the create row through the public SDK bulk mutation API. The bundled development SDK types expose createMode, and the published PM CLI 2026.11.17 create contract also exposes defer and deferReason. Verifying the pinned failure and the persisted receipt with the real SDK."
@@ -38,4 +45,5 @@ docs[3]{path,scope}:
   CHANGELOG.md,project
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Strict trackers accepted GitHub mirrors with missing fields and recorded them for curation without inventing evidence."
 body: ""

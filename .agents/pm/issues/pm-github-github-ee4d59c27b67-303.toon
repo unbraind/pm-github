@@ -2,12 +2,19 @@ id: pm-github-github-ee4d59c27b67-303
 title: "Projects push: fence stale attachment plans and report partial outcomes (duplicate drafts; a rejected status write after an accepted attachment reports nothing written)"
 description: "GH issue #303: https://github.com/unbraind/pm-github/issues/303 · author @unbraind · created 2026-11-28T01:50:33Z · updated 2026-11-28T01:50:56Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-12-07T20:54:38.465Z"
+updated_at: "2026-12-26T06:40:23.091Z"
+closed_at: "2026-12-26T06:40:22.843Z"
+completed_at: "2026-12-07T18:53:32.000Z"
 author: pm-github
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Projects push attached one card across stale plans and reported card, Status and tracker-tag outcomes after partial writes."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/project-sync.test.ts:857; test/project-sync.test.ts:1336; test/project-sync.test.ts:1606"
 comments[107]{created_at,author,text}:
   "2026-11-28T05:25:22.563Z",codex-agent,Imported issue 303 with native provenance. Checking the duplicate attachment and status rejection against real non-git trackers and loopback GraphQL. Scope is Projects push and its receipt.
   "2026-11-28T05:25:54.447Z",codex-agent,"Reproduced 2 of 2 regressions on main 4fb4854 in non-git trackers. Two plans built from the empty board returned two draft IDs. A Status error after draft creation threw Sync wrote nothing; 1 operation(s) failed. Plan: serialize Projects push against complete live bindings, persist draft recovery before attachment, and expose per-step outcomes."
@@ -393,6 +400,7 @@ tests[32]:
 docs[2]{path,scope,note}:
   docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Round eight regenerated ownership anchors after merging current main.; Regenerate syntax-derived ownership anchors after the Projects source line shifts.; Regenerate checked source anchors after the sync arbitration edit."
   README.md,project,"Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Describe disputed draft recovery and native Status conflicts after bidirectional planning.; Explain the board Status baseline and paced dispatch and define lost pull binding receipts.; Describe the shared Status wave snapshot and delayed per-row card and complete tracker reads.; Document that a blocked push cannot grant the same item pull authority in a bidirectional run."
+close_reason: "Projects push attached one card across stale plans and reported card, Status and tracker-tag outcomes after partial writes."
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-28T01:50:33Z"

@@ -2,12 +2,19 @@ id: pm-github-pr-publication-retry
 title: Recover gated sync and closeout PR publication after transient GitHub GraphQL failures
 description: "Recover transient pull-request publication failures without losing the verified pushed head or CI handoff. Tracks https://github.com/unbraind/pm-github/issues/315."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#315"
 created_at: "2026-12-05T08:30:25.081Z"
-updated_at: "2026-12-05T20:11:10.759Z"
+updated_at: "2026-12-26T06:45:52.934Z"
+closed_at: "2026-12-26T06:45:52.874Z"
+completed_at: "2026-12-05T21:25:39.000Z"
 author: codex-sol
+release: v2026.12.06
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Both workflows retried transient PR publication failures while keeping the verified branch and caller CI handoff."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:1309; .github/workflows/pm-github-closeout.yml:1662; test/pr-publication-retry.test.ts:369"
 comments[29]{created_at,author,text}:
   "2026-12-05T08:30:29.407Z",codex-sol,"Scope: shared retry and reconciliation for sync and closeout PR publication, including no-op and early closeout lookup. Keep privacy staging, ownership checks and the push lease intact. Replay actual workflow steps against a bare remote and scripted GitHub CLI."
   "2026-12-05T08:40:52.001Z",codex-sol,The helper reads GitHub CLI HTTP status and Retry-After without printing private API traffic. Reads and mutations share one bounded retry implementation. A lost write is reconciled at the expected head before resend; the final lookup also matches the PR number. Scope and lease checks remain in the workflows.
@@ -61,6 +68,7 @@ tests[5]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/pr-publication-recovery.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows retried transient PR publication failures while keeping the verified branch and caller CI handoff."
 github_number: 315
 github_url: "https://github.com/unbraind/pm-github/issues/315"
 body: ""

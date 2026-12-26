@@ -2,12 +2,18 @@ id: pm-github-identity-unbrained
 title: Use the unbrained commit identity
 description: "Apply the 2026-11-19 owner decision to tracked fixtures, documentation, and PM history. Verify identity mapping and package gates."
 type: Chore
-status: open
+status: closed
 priority: 2
 tags: []
 created_at: "2026-11-19T11:33:03.450Z"
-updated_at: "2026-11-19T11:59:40.095Z"
+updated_at: "2026-12-26T06:41:51.955Z"
+closed_at: "2026-12-26T06:41:51.903Z"
+completed_at: "2026-11-19T13:59:07.000Z"
 author: codex-sol
+release: v2026.11.19
+resolution: "Fixtures and tracker history adopted the approved identity, with mapping and package checks recorded."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .agents/pm/chores/pm-github-identity-unbrained.toon"
 comments[3]{created_at,author,text}:
   "2026-11-19T11:33:14.813Z",codex-sol,The owner selected unbrained as the fleet commit name and retained the existing noreply address. Verify package checks and reseal affected PM histories.
   "2026-11-19T11:52:45.078Z",codex-sol,The grouped local test command reached its timeout during two review identity suites. The interrupted suites are being repeated with a longer allowance.
@@ -21,4 +27,5 @@ tests[4]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   node --test --test-concurrency=2 test/ci-tiers.test.ts test/daily-sync-privacy.test.ts test/generate-changelog.test.ts test/identity-inventory.test.ts test/identity.test.ts test/privacy-gate.test.ts test/reference-import-identity.test.ts test/review-import-identity.test.ts test/review-round3-identity.test.ts,project,600,codex-sol,"2026-11-19T11:41:45.487Z",local_mutation,chore/commit-identity-unbrained
   node --test --test-concurrency=2 test/review-import-identity.test.ts test/review-round3-identity.test.ts,project,1500,codex-sol,"2026-11-19T11:52:49.959Z",local_mutation,chore/commit-identity-unbrained
   npm run privacy,project,600,codex-sol,"2026-11-19T11:53:57.404Z",local_mutation,chore/commit-identity-unbrained
+close_reason: "Fixtures and tracker history adopted the approved identity, with mapping and package checks recorded."
 body: ""

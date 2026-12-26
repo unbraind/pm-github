@@ -2,12 +2,19 @@ id: pm-github-verify-workflow-scope
 title: Verify generated scope code before workflow steps load it
 description: Bind scope helper bytes to a trusted generation-step digest in both reusable workflows.
 type: Issue
-status: open
+status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#352"
 created_at: "2026-12-06T10:40:32.016Z"
-updated_at: "2026-12-06T11:18:40.196Z"
+updated_at: "2026-12-26T06:47:46.259Z"
+closed_at: "2026-12-26T06:47:46.231Z"
+completed_at: "2026-12-06T14:23:49.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
+resolution: "Duplicate of the entry for this item, which the changelog already lists. Both workflows verified generated scope bytes against the trusted digest before loading them."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: README.md:1558; .github/scripts/changelog-capability.mjs:65; test/pr-publication-retry.test.ts:563"
 comments[3]{created_at,author,text}:
   "2026-12-06T10:40:56.158Z",codex-sol,Share one verifier through the immutable workflow asset and expose its version-bound code and the generated scope digest as step outputs. Source only the exact validated bytes so a second read cannot change what runs.
   "2026-12-06T10:53:40.924Z",codex-sol,The structural test and both changed-scope publication replays passed through pm test. Replaying both against the original workflows with the publication library left intact reaches publication instead of stopping at scope verification. Lint and typecheck passed.
@@ -31,6 +38,7 @@ tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
 docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
+close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows verified generated scope bytes against the trusted digest before loading them."
 github_number: 352
 github_url: "https://github.com/unbraind/pm-github/issues/352"
 body: ""
