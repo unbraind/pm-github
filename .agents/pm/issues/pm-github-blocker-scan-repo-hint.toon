@@ -2,14 +2,25 @@ id: pm-github-blocker-scan-repo-hint
 title: Blocker scan resolves #N against a reference tag and can report a blocker as cleared
 description: "collectBlockerReferences takes the repository for a bare #N from the first gh: tag of the item, also when that tag is only a reference. With the tag gh:a/r#7, the text 'Blocked by #2' and --repo b/r, the scan asks for a/r#2 and can report the item as cleared while b/r#2 is still open."
 type: Issue
-status: open
+status: closed
 priority: 1
 tags[2]: blockers,scan
 created_at: "2026-12-26T06:59:51.132Z"
-updated_at: "2026-12-26T06:59:51.132Z"
+updated_at: "2026-12-26T09:03:46.312Z"
 deadline: "2026-12-28T00:00:00.000Z"
+closed_at: "2026-12-26T08:26:43.821Z"
+completed_at: "2026-12-26T08:26:43.821Z"
 author: claude-orchestrator
 estimated_minutes: 90
-acceptance_criteria: "A bare #N uses the repository of the issue that the item owns, then the --repo hint. A reference tag never chooses the repository while one of these exists. Tests cover an owned item, a reference tag with and without --repo, and the false clear."
+acceptance_criteria: "A bare #N uses the repository of the issue that the item owns. Without one, it is only resolved by a tag or full reference with the same number, or if --repo and the tags leave a single repository. Otherwise it stays unresolved and cannot clear a blocker. Tests cover an owned item, a reference tag with and without --repo, and the false clear."
 repro_steps: "Tag an unowned blocked item gh:a/r#7, write 'Blocked by #2' in it, close a/r#2, keep b/r#2 open and run the scan with --repo b/r."
+comments[2]{created_at,author,text}:
+  "2026-12-26T08:26:37.068Z",claude-orchestrator,"2026-12-26. The first fix let --repo win over a reference tag. A comparison over 4494 items of all fleet trackers showed that this only moved the error: of 14 blocked items, bare numbers in pm-ops then pointed to pm-cli. The final rule resolves a bare number only if its repository is certain: the owned issue, a tag or full reference with the same number, or a single possible repository. Otherwise the reference stays unresolved and cannot clear a blocker."
+  "2026-12-26T09:03:46.311Z",claude-orchestrator,"2026-12-26, after review of pm-github#453. With several candidates of the same strength (two tags with the same number, two repositories with the same short name, contradictory claims) the code took the first one. Now a reference is only resolved if exactly one candidate of the strongest evidence remains. In the fleet's 14 blocked items this corrects five, for example pm-github-quay, whose #197 was looked up in pm-cli instead of pm-github."
+files[2]{path,scope,note}:
+  index.ts,project,resolveBlockerReferences and collectBlockerReferences
+  test/blockers.test.ts,project,certain repository
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/blockers.test.ts,project,600,claude-orchestrator,"2026-12-26T08:26:34.804Z",local_mutation,fix/blocker-scan-repository
+close_reason: "Fixed in index.ts: a bare number is only resolved if its repository is certain, otherwise it stays unresolved. 36 of 36 blocker tests pass. The new test fails with the previous code."
 body: ""

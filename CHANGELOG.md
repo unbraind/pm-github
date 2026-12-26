@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Blocker scan resolves \#N against a reference tag and can report a blocker as cleared ([pm-github-blocker-scan-repo-hint](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-blocker-scan-repo-hint.toon))
+
 ## 2026.12.26 - 2026-12-26
 
 ### Fixed
