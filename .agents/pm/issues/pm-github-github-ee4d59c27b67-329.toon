@@ -1,0 +1,21 @@
+id: pm-github-github-ee4d59c27b67-329
+title: Bound runner time in direct fleet Dependabot auto-merge workflows
+description: "GH issue #329: https://github.com/unbraind/pm-github/issues/329 · author @unbraind · created 2026-12-01T05:30:58Z · updated 2026-12-23T21:26:26Z"
+type: Issue
+status: open
+priority: 2
+tags[2]: "gh:unbraind/pm-github#329","github_author:unbraind"
+created_at: "2026-12-01T05:30:58Z"
+updated_at: "2026-12-26T14:30:03.061Z"
+author: pm-github
+github_close_reason: ""
+github_closed_at: ""
+github_created_at: "2026-12-01T05:30:58Z"
+github_link_only: false
+github_number: 329
+github_release: ""
+github_state: open
+github_state_reason: unspecified
+github_updated_at: "2026-12-23T21:26:26Z"
+github_url: "https://github.com/unbraind/pm-github/issues/329"
+body: "## Reproduction\n\nThe direct Dependabot auto-merge workflows below allocate a runner without a job-level `timeout-minutes`. A stalled metadata request or GitHub CLI invocation can hold the runner for the 360-minute Actions default. Each still delegates to GitHub with `gh pr merge --auto`.\n\nVerified on the public default branches on December 1, 2026:\n\n- `pm-ado`\n- `pm-beads`\n- `pm-brand`\n- `pm-brief`\n- `pm-case`\n- `pm-changelog`\n- `pm-context`\n- `pm-csv`\n- `pm-evidence`\n- `pm-gantt-chart`\n- `pm-glossary`\n- `pm-graph`\n- `pm-http`\n- `pm-hypothesis`\n- `pm-jev`\n- `pm-jira`\n- `pm-linear`\n- `pm-lint`\n- `pm-memory`\n- `pm-ops`\n- `pm-presets`\n- `pm-reduce`\n- `pm-review`\n- `pm-rl`\n- `pm-rlm`\n- `pm-rust`\n- `pm-screen`\n- `pm-slack`\n- `pm-slack-standup`\n- `pm-starter`\n- `pm-swarm`\n- `pm-todos`\n- `pm-unit`\n- `pm-vcs`\n- `pm-web`\n\n## Acceptance\n\n- Give each runner job a short explicit timeout and cover it with a workflow contract.\n- Keep the one-shot handoff to GitHub and leave required-check waiting with GitHub.\n- Preserve each repository's current eligibility rules and required checks.\n\nThe `pm-github` reusable workflow already has an explicit job timeout. This issue tracks the direct workflows listed above. The starter fix is tracked in https://github.com/unbraind/pm-ts-starter/issues/242.\n\n\n---\n\n### GitHub comments (1)\n\n> **@unbraind** (2026-12-23T21:26:26Z)\n>\n> Checked on 2026-12-23: pm-ts-starter has the limit, the other 35 direct workflows still lack it. Most of them are byte-identical, so the change is one line (`timeout-minutes: 5` under `runs-on`). It should go with the next code pull request of each package: a separate wave would run 35 full test suites for one line, and tracker-only pull requests would lose their short CI path."

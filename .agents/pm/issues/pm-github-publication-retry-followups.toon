@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#357"
 created_at: "2026-12-06T10:54:15.767Z"
-updated_at: "2026-12-26T06:46:18.849Z"
-closed_at: "2026-12-26T06:46:18.800Z"
+updated_at: "2026-12-26T14:30:04.639Z"
+closed_at: "2026-12-06T15:53:13Z"
 completed_at: "2026-12-06T15:53:12.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -39,6 +39,14 @@ docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Publication respected wait budgets, retried branch reads, reused existing PRs and attempted stale closure after transient disarm errors."
+github_close_reason: "Closed on GitHub as completed on 2026-12-06T15:53:13Z; closing PR https://github.com/unbraind/pm-github/pull/363 (\"Finish bounded recovery for gated PR publication\")"
+github_closed_at: "2026-12-06T15:53:13Z"
+github_created_at: "2026-12-05T21:24:40Z"
+github_link_only: false
 github_number: 357
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-06T15:53:13Z"
 github_url: "https://github.com/unbraind/pm-github/issues/357"
 body: ""

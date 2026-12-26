@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-github#333"
 created_at: "2026-12-01T21:32:26.269Z"
-updated_at: "2026-12-26T13:07:37.404Z"
-closed_at: "2026-12-26T06:43:35.325Z"
+updated_at: "2026-12-26T14:30:14.186Z"
+closed_at: "2026-12-03T14:53:40Z"
 completed_at: "2026-12-03T14:53:38.000Z"
 author: pi-glm
 release: v2026.12.04
@@ -15,8 +15,9 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: Node 26 quick release checks ran in bounded shards with a required aggregate check.
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: .github/workflows/ci.yml:257; .github/workflows/ci.yml:317; docs/ci-tiers.md:253"
-comments[7]{created_at,author,text}:
+comments[8]{created_at,author,text}:
   "2026-12-01T21:32:35.129Z",pi-glm,"Created from the pm-github closeout review round. Evidence: run 46562038625 test 26 passed in 22m08s, run 46585117068 passed in 28m18s, runs 46596260203 and 46616283478 cancelled at the 30-minute cap with all tests passing and the coverage merge unfinished. The receipts merge alone accounted for roughly nine minutes of the passing heads. The closeout replay receipt fix in the review branch removes about 22 child receipts per replayed workflow run; the remaining merge input belongs to the sync workflow family and other direct CLI tests, which the review PR does not touch. A timeout raise or a release-gate leg split would make the cap robust against slow runners. Left open for the owner."
+  "2026-12-02T15:26:04Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#215 - Bound the c8 coverage merge with its incremental mode and a 3 GiB heap [merged]\nunbraind/pm-github#249 - CI: keep required PR checks quick and move exhaustive gates to deep CI [closed]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7350316823 -->"
   "2026-12-03T13:20:42.159Z",codex-sol,"Claimed for GitHub #333. Reusing the existing CI-duration item. The first attempt of exact head d036dc0 recorded the Node 26 job at 30m16s with the Quick npm release gate cancelled after 29m54s. Node 22 passed in 14m08s. Comparing the complete release gate logs and V8 receipt timings before changing the gate. https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1"
   "2026-12-03T13:22:40.351Z",codex-sol,"Measured exact head d036dc0 from attempt 1 logs. Release prechecks took 23s, the duplicate build took 0.8s, the single instrumented test pass took 26m00s (2,447 of 2,447), and the job cancelled after 3m28s of the remaining coverage work. Passing head 417fb63 spent 19m43s running 2,439 tests and 4m56s merging V8 receipts. Its remaining audit, packaging, changelog, attestation and Bun smoke took about 11s combined. The slowest individual test was the packed npm and Bun mixed-import fixture at 2m23s on the cancelled head. Plan: shard by file across three CI runners with the existing isolated two-worker setting; feed all raw receipts to the same c8 merge and keep the required test (26) job as the gate. Preserve every test and secondary release check. https://github.com/unbraind/pm-github/actions/runs/47075778504/job/144146520451"
   "2026-12-03T13:26:16.797Z",codex-sol,"The passing baseline head 417fb63 has the same Git tree as the starting main commit 5ce48c8. Its exact counts are 2,439 tests and 38 authored modules. Focused PM run passed 19 tests. The fixtures exercise routing, required-check refusal when collection fails, and real c8 report-only mode: one shard misses an authored branch and fails; combined receipts pass. Test-source typechecking and lint also passed."
@@ -56,6 +57,14 @@ docs[2]{path,scope}:
   "https://github.com/unbraind/pm-github/actions/runs/47067223336/attempts/1",project
   "https://github.com/unbraind/pm-github/issues/333",project
 close_reason: Node 26 quick release checks ran in bounded shards with a required aggregate check.
+github_close_reason: "Closed on GitHub as completed on 2026-12-03T14:53:40Z; closing PR https://github.com/unbraind/pm-github/pull/335 (\"Shard the Node 26 release gate under the CI cap\")"
+github_closed_at: "2026-12-03T14:53:40Z"
+github_created_at: "2026-12-02T15:25:38Z"
+github_link_only: false
 github_number: 333
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-03T14:53:40Z"
 github_url: "https://github.com/unbraind/pm-github/issues/333"
 body: ""

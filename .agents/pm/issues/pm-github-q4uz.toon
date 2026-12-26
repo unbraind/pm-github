@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[1]: "gh:unbraind/pm-github#128"
 created_at: "2026-10-15T20:46:41.947Z"
-updated_at: "2026-12-26T13:07:10.284Z"
-closed_at: "2026-10-16T06:24:40.999Z"
+updated_at: "2026-12-26T14:29:53.814Z"
+closed_at: "2026-10-16T00:42:37Z"
 completed_at: "2026-10-16T00:42:36.000Z"
 author: codex-agent
 acceptance_criteria: First-step guard refuses non-default refs and accepts schedule and workflow_dispatch on the default branch; behavioural revert fails; npm and Bun release gates pass at unchanged thresholds.
@@ -32,6 +32,14 @@ docs[2]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: "{\"pr\":131,\"url\":\"https://github.com/unbraind/pm-github/pull/131\",\"merge_commit_sha\":\"bf282dd0c1608bb8e979af3c8792bdeed0f4a026\",\"head_sha\":\"9feb31f62bec59d68b2e147070d9486b3a7e8db2\",\"merged_at\":\"2026-10-16T00:42:36Z\",\"checks\":[\"CodeQL\",\"CodeRabbit\",\"Sourcery review\",\"codeql\",\"semgrep-cloud-platform/scan\",\"test (22)\",\"test (26)\"]}"
+github_close_reason: "Closed on GitHub as completed on 2026-10-16T00:42:37Z; closing PR https://github.com/unbraind/pm-github/pull/131 (\"Resolve caller default branch throughout gated sync\")"
+github_closed_at: "2026-10-16T00:42:37Z"
+github_created_at: "2026-10-15T12:37:28Z"
+github_link_only: false
 github_number: 128
+github_release: v2026.10.16
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-10-16T00:42:37Z"
 github_url: "https://github.com/unbraind/pm-github/issues/128"
 body: ""

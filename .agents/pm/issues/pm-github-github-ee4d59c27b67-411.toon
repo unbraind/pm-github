@@ -1,15 +1,16 @@
 id: pm-github-github-ee4d59c27b67-411
 title: CI Deep test harness assumes Node built-ins under native Bun
-description: "GH issue #411: https://github.com/unbraind/pm-github/issues/411 · author @unbraind · created 2026-12-16T13:21:19Z · updated 2026-12-16T13:47:25Z"
+description: "GH issue #411: https://github.com/unbraind/pm-github/issues/411 · author @unbraind · state reason completed · created 2026-12-16T13:21:19Z · updated 2026-12-16T21:46:45Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#411","github_author:unbraind"
 created_at: "2026-12-16T13:21:19Z"
-updated_at: "2026-12-16T21:49:23.834Z"
-closed_at: "2026-12-16T21:49:23.820Z"
-completed_at: "2026-12-16T21:49:23.820Z"
+updated_at: "2026-12-26T14:30:06.595Z"
+closed_at: "2026-12-16T21:46:45Z"
+completed_at: "2026-12-16T21:46:45Z"
 author: pm-github
+release: v2026.12.17
 resolution: Implemented and merged in #419 (8ce6446).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #419 as 8ce6446; checks successful at head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
@@ -40,15 +41,15 @@ tests[2]:
       source_ref: fix/bun-deep-harness-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
-close_reason: "Delivered by #419 \"Fix native Bun harness boundaries and nested test lint\" (merged as 8ce6446). Checks successful at the PR head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-16T21:46:45Z; closing PR https://github.com/unbraind/pm-github/pull/419 (\"Fix native Bun harness boundaries and nested test lint\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-16T21:46:45Z; closing PR https://github.com/unbraind/pm-github/pull/419 (\"Fix native Bun harness boundaries and nested test lint\")"
+github_closed_at: "2026-12-16T21:46:45Z"
 github_created_at: "2026-12-16T13:21:19Z"
 github_link_only: false
 github_number: 411
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-16T13:47:25Z"
+github_release: v2026.12.17
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-16T21:46:45Z"
 github_url: "https://github.com/unbraind/pm-github/issues/411"
-body: "Two test harness boundaries outside the durable-state and context mock work in #409 still assume Node-specific behavior under native Bun 1.4.5.\n\n- The minimum-SDK consumer test exercises the installed artifact, then launches a replay child with `process.execPath`, a Node-specific `registerHooks` import, and Node test flags. Under `bun test test/minimum-sdk-consumer.test.ts`, the child is Bun and exits before the replay with `Export named 'registerHooks' not found in module 'node:module'`. The Node tooling executable is already resolved earlier in this test. Preserve the native installed-artifact probe and exercise the real minimum SDK with the appropriate runtime for the Node-specific replay.\n- The CI timing harness test in `test/ci-time.test.ts` patches the default `node:child_process` object's `spawn` property, then calls `syncBuiltinESMExports()`. The function under test, `boundedCli` in `test/helpers/bounded-cli.ts`, imports `spawn` by name. A direct binding check on Node 24.19.0 sees the replacement. Bun 1.4.5 retains the original named function. The invalid-input assertions still run, but Bun's no-spawn assertion cannot observe a launch through that binding. Verify the spy boundary with a positive control that observes a spawn attempt without launching a process.\n\nKeep the existing test cases and coverage thresholds while fixing each harness boundary."
+body: "Two test harness boundaries outside the durable-state and context mock work in #409 still assume Node-specific behavior under native Bun 1.4.5.\n\n- The minimum-SDK consumer test exercises the installed artifact, then launches a replay child with `process.execPath`, a Node-specific `registerHooks` import, and Node test flags. Under `bun test test/minimum-sdk-consumer.test.ts`, the child is Bun and exits before the replay with `Export named 'registerHooks' not found in module 'node:module'`. The Node tooling executable is already resolved earlier in this test. Preserve the native installed-artifact probe and exercise the real minimum SDK with the appropriate runtime for the Node-specific replay.\n- The CI timing harness test in `test/ci-time.test.ts` patches the default `node:child_process` object's `spawn` property, then calls `syncBuiltinESMExports()`. The function under test, `boundedCli` in `test/helpers/bounded-cli.ts`, imports `spawn` by name. A direct binding check on Node 24.19.0 sees the replacement. Bun 1.4.5 retains the original named function. The invalid-input assertions still run, but Bun's no-spawn assertion cannot observe a launch through that binding. Verify the spy boundary with a positive control that observes a spawn attempt without launching a process.\n\nKeep the existing test cases and coverage thresholds while fixing each harness boundary.\n\n\n---\n\n### GitHub comments (1)\n\n> **@coderabbitai[bot]** (2026-12-16T13:21:33Z)\n>\n> <!-- coderabbit-ai-generated:v1 -->\n> \n> <!-- This is an auto-generated issue plan by CodeRabbit -->\n> <details>\n> <summary>🔗 Related PRs</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> unbraind/pm-github#249 - CI: keep required PR checks quick and move exhaustive gates to deep CI [closed]\n> </dd>\n> </dl>\n> </details>\n> \n> ---\n> <details>\n> <summary>📝 Issue Planner</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> <sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n> \n> - [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n> </dd>\n> </dl>\n> </details>\n> \n> \n> ---\n> <details>\n> <summary> 🧪 Issue enrichment is currently in open beta.</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> \n> You can configure auto-planning by selecting labels in the issue_enrichment configuration.\n> \n> To disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n> ```yaml\n> issue_enrichment:\n>   auto_enrich:\n>     enabled: false\n> ```\n> </dd>\n> </dl>\n> </details>\n> \n> 💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!"

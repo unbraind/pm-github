@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#235"
 created_at: "2026-12-07T22:59:22.205Z"
-updated_at: "2026-12-26T06:36:28.383Z"
-closed_at: "2026-12-26T06:36:28.373Z"
+updated_at: "2026-12-26T14:30:16.636Z"
+closed_at: "2026-12-08T04:25:00Z"
 completed_at: "2026-12-08T04:24:59.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -15,8 +15,10 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Both bot workflows required squash-compatible merge queues and refused an unproven queue before merging."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:1417; .github/workflows/pm-github-closeout.yml:1765; test/bot-pr-workflow.test.ts:337"
-comments[3]{created_at,author,text}:
+comments[5]{created_at,author,text}:
+  "2026-11-15T13:34:19Z",unbraind,"Live `.15` evidence for the ruleset/classic-freshness fixture in point 2: [PM Brief’s repinned sync job](https://github.com/unbraind/pm-brief/actions/runs/43707476417/job/132791575247) opened [pm-brief#224](https://github.com/unbraind/pm-brief/pull/224) and registered caller CI, but its native squash attempt stopped with `branch_freshness_unverified` after the GraphQL read returned `Resource not accessible by integration`. That proves the integration could not read it, not that the base was non-strict or that a fallback bypassed protection. Keep the fail-closed behavior for unreadable evidence. For acceptance, exercise both live-shaped cases: sufficient applicable strict rule evidence with classic GraphQL denied (no GraphQL call needed), and no verifiable strict rule with access denied (typed refusal, no arming). Don’t infer which rule configuration Brief has from this log alone. The producer also exited in 63s once on a runner; [native CI](https://github.com/unbraind/pm-brief/actions/runs/43714256651) and [dispatched CI](https://github.com/unbraind/pm-brief/actions/runs/43714255030) were both queued on the same head. This verifies a bounded changed-PR handoff, not protected landing or deduplication of CI.\n\n<!-- pm-github:comment:6895098090 -->"
   "2026-12-07T23:00:11.621Z",codex-sol,"On fb02b81 auto-merge trusts any merge_queue rule. Both workflow enable_auto_merge guards need the same queue-method policy. The ruleset-only regression still falls through to GraphQL and the cleanup harness still masks errexit, although production closeout now uses a guarded REST lookup."
+  "2026-12-07T23:11:12Z",unbraind,"Verified against `fb02b818561be578cf4462b4457f4367245ab7f2`. The strict ruleset freshness path and its no-GraphQL assertion already exist in #229 (`test/bot-pr-workflow.test.ts:326–334`, “strict ruleset supplies native freshness without classic strictness”). The separate inherited ruleset-only case at line 437 still needed the stricter fixture. The original unguarded cleanup PR listing is obsolete: closeout now checks errors from the REST lookup in `.github/workflows/pm-github-closeout.yml:183–193`, but the extracted cleanup test still ran in a Bash context that masked errexit.\n\n<!-- pm-github:comment:7499095830 -->"
   "2026-12-07T23:18:34.185Z",codex-sol,"Both enable_auto_merge guards now require every applicable queue to advertise SQUASH. Verified the linked selection 17/17. Reverting the queue gate failed eight cases, disabling strict ruleset freshness failed both inherited ruleset cases, and restoring the cleanup subshell masked the injected exit 37."
   "2026-12-08T03:07:54.735Z",codex-sol,The queue fixture now asserts the typed refusal and no merge invocation. Ordinary CI dispatch is no longer treated as evidence of scheduled fallback. Both workflows passed the focused queue matrix.
 files[5]{path,scope}:
@@ -30,6 +32,14 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope}:
   docs/bot-pr-automation.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both bot workflows required squash-compatible merge queues and refused an unproven queue before merging."
+github_close_reason: "Closed on GitHub as completed on 2026-12-08T04:25:00Z; closing PR https://github.com/unbraind/pm-github/pull/381 (\"Fence refresh replay and squash-only bot landing\")"
+github_closed_at: "2026-12-08T04:25:00Z"
+github_created_at: "2026-11-11T17:50:41Z"
+github_link_only: false
 github_number: 235
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-08T04:25:00Z"
 github_url: "https://github.com/unbraind/pm-github/issues/235"
 body: ""

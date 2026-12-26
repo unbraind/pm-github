@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#315"
 created_at: "2026-12-05T08:30:25.081Z"
-updated_at: "2026-12-26T06:45:52.934Z"
-closed_at: "2026-12-26T06:45:52.874Z"
+updated_at: "2026-12-26T14:30:01.481Z"
+closed_at: "2026-12-05T21:25:41Z"
 completed_at: "2026-12-05T21:25:39.000Z"
 author: codex-sol
 release: v2026.12.06
@@ -69,6 +69,14 @@ docs[2]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/pr-publication-recovery.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows retried transient PR publication failures while keeping the verified branch and caller CI handoff."
+github_close_reason: "Closed on GitHub as completed on 2026-12-05T21:25:41Z; closing PR https://github.com/unbraind/pm-github/pull/349 (\"Recover gated PR publication after transient GitHub failures\")"
+github_closed_at: "2026-12-05T21:25:41Z"
+github_created_at: "2026-11-30T15:58:03Z"
+github_link_only: false
 github_number: 315
+github_release: v2026.12.06
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-05T21:25:41Z"
 github_url: "https://github.com/unbraind/pm-github/issues/315"
 body: ""

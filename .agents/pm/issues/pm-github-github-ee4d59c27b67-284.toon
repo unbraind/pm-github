@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-284
 title: Gated sync refuses an otherwise valid GitHub issue when closed_at is two seconds newer than updated_at
-description: "GH issue #284: https://github.com/unbraind/pm-github/issues/284 · author @unbraind · created 2026-11-26T09:51:04Z · updated 2026-11-26T10:27:39Z"
+description: "GH issue #284: https://github.com/unbraind/pm-github/issues/284 · author @unbraind · state reason completed · created 2026-11-26T09:51:04Z · updated 2026-11-30T06:20:57Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#284","github_author:unbraind"
 created_at: "2026-11-26T09:51:04Z"
-updated_at: "2026-12-26T06:38:44.748Z"
-closed_at: "2026-12-26T06:38:44.715Z"
-completed_at: "2026-11-30T06:20:52.000Z"
+updated_at: "2026-12-26T14:29:58.462Z"
+closed_at: "2026-11-30T06:20:57Z"
+completed_at: "2026-11-30T06:20:57Z"
 author: pm-github
 release: v2026.11.30
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -23,15 +23,15 @@ files[1]{path,scope}:
   import-fidelity.ts,project
 docs[1]{path,scope,note}:
   README.md,project,Bounded source lifetime policy for import and refresh
-close_reason: Gated sync accepted both recorded two-second timestamp skews while preserving source dates and repeat idempotency.
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-11-30T06:20:57Z; closing PR https://github.com/unbraind/pm-github/pull/311 (\"Accept bounded close-after-update skew in GitHub imports\")"
+github_close_reason: "Closed on GitHub as completed on 2026-11-30T06:20:57Z; closing PR https://github.com/unbraind/pm-github/pull/311 (\"Accept bounded close-after-update skew in GitHub imports\")"
+github_closed_at: "2026-11-30T06:20:57Z"
 github_created_at: "2026-11-26T09:51:04Z"
 github_link_only: false
 github_number: 284
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-26T10:27:39Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-30T06:20:57Z"
 github_url: "https://github.com/unbraind/pm-github/issues/284"
-body: "## Hosted evidence\n\n[PM RL scheduled sync 45792732383, preview job 139815563224](https://github.com/unbraind/pm-rl/actions/runs/45792732383/job/139815563224) selects pm-github 2026.11.25 and stops at `GitHub issue #140 has an invalid source lifetime; nothing may be imported.` No branch was published. The separate failure alert is [pm-rl#210](https://github.com/unbraind/pm-rl/issues/210).\n\nThe [GitHub REST record](https://api.github.com/repos/unbraind/pm-rl/issues/140) independently returns a closed/completed issue with `created_at=2026-11-04T00:56:49Z`, `updated_at=2026-11-24T20:10:57Z` and `closed_at=2026-11-24T20:10:59Z`. In the exact published [validator](https://github.com/unbraind/pm-github/blob/3e453a856a0327acf6cc241ad6a15179b5ee9c54/import-fidelity.ts#L511-L520), `closed > updated` rejects this tuple. This is source date ordering, not #279's host/release compatibility refusal or #280's alert ownership issue.\n\n## Expected and acceptance\n\nPreserve all three original GitHub timestamps and recognize this provider timestamp ordering explicitly, or surface a safe and actionable per-record exception that preserves the batch's atomicity and makes clear what was not synchronized. Do not normalize away the source evidence or admit malformed dates or dates before creation. Cover the real two-second ordering with a sanitized fixture, alongside malformed dates, a closure before creation and a deterministic repeat import. Verify preview, apply and repeat against the same modeled provider data and report any configured policy or ownership refusal separately."
+body: "## Hosted evidence\n\n[PM RL scheduled sync 45792732383, preview job 139815563224](https://github.com/unbraind/pm-rl/actions/runs/45792732383/job/139815563224) selects pm-github 2026.11.25 and stops at `GitHub issue #140 has an invalid source lifetime; nothing may be imported.` No branch was published. The separate failure alert is [pm-rl#210](https://github.com/unbraind/pm-rl/issues/210).\n\nThe [GitHub REST record](https://api.github.com/repos/unbraind/pm-rl/issues/140) independently returns a closed/completed issue with `created_at=2026-11-04T00:56:49Z`, `updated_at=2026-11-24T20:10:57Z` and `closed_at=2026-11-24T20:10:59Z`. In the exact published [validator](https://github.com/unbraind/pm-github/blob/3e453a856a0327acf6cc241ad6a15179b5ee9c54/import-fidelity.ts#L511-L520), `closed > updated` rejects this tuple. This is source date ordering, not #279's host/release compatibility refusal or #280's alert ownership issue.\n\n## Expected and acceptance\n\nPreserve all three original GitHub timestamps and recognize this provider timestamp ordering explicitly, or surface a safe and actionable per-record exception that preserves the batch's atomicity and makes clear what was not synchronized. Do not normalize away the source evidence or admit malformed dates or dates before creation. Cover the real two-second ordering with a sanitized fixture, alongside malformed dates, a closure before creation and a deterministic repeat import. Verify preview, apply and repeat against the same modeled provider data and report any configured policy or ownership refusal separately.\n\n---\n\n### GitHub comments (1)\n\n> **@unbraind** (2026-11-26T10:27:39Z)\n>\n> Follow-up: [#285](https://github.com/unbraind/pm-github/issues/285) now tracks the same timestamp-ordering behavior and adds a second provider example (PM Memory #44). These are one underlying importer issue, not two failures that need separate fixes. Keep the exact PM RL hosted run linked above as verification evidence when resolving either report."

@@ -1,25 +1,25 @@
 id: pm-github-github-ee4d59c27b67-300
 title: Roll out tracker-only sync and closeout to reusable workflow callers
-description: "GH issue #300: https://github.com/unbraind/pm-github/issues/300 · author @unbraind · created 2026-11-27T20:38:36Z · updated 2026-11-27T20:39:01Z"
+description: "GH issue #300: https://github.com/unbraind/pm-github/issues/300 · author @unbraind · state reason completed · created 2026-11-27T20:38:36Z · updated 2026-12-23T21:25:58Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#300","github_author:unbraind"
 created_at: "2026-11-27T20:38:36Z"
-updated_at: "2026-12-26T13:56:21.042Z"
-closed_at: "2026-12-26T13:56:20.128Z"
-completed_at: "2026-12-23T21:25:58.000Z"
+updated_at: "2026-12-26T14:30:00.699Z"
+closed_at: "2026-12-23T21:25:58Z"
+completed_at: "2026-12-23T21:25:58Z"
 author: pm-github
 release: v2026.12.24
-close_reason: "Closed on GitHub as completed: the callers use the tracker-only sync and closeout. No pull request of this package delivered it."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-23T21:25:58Z"
+github_close_reason: "Closed on GitHub as completed on 2026-12-23T21:25:58Z"
+github_closed_at: "2026-12-23T21:25:58Z"
 github_created_at: "2026-11-27T20:38:36Z"
 github_link_only: false
 github_number: 300
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-27T20:39:01Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-23T21:25:58Z"
 github_url: "https://github.com/unbraind/pm-github/issues/300"
-body: "Tracks the caller rollout for #295 after releases of pm-changelog and the reusable pm-github workflows are available.\n\nThe audited caller workflows in pm-beads, pm-presets, pm-brief, pm-web, pm-ops, pm-glossary, pm-vcs, pm-swarm and pm-slack-standup currently pin the older workflow behavior. Repin those callers and verify that tracker-only sync and closeout candidates pass the consuming project's checks. Remove explicit `changelog:full` overrides only when their sole purpose is regenerating the changelog. Retain custom checks such as pm-presets' `closeout:check`.\n\npm-vcs is a coupled artifact caller. Its sync and closeout call `self-host:tracker-candidate`, which regenerates and stages `CHANGELOG.md` before writing `selfhost.bundle`. Its bundle verification includes the committed changelog. Update the workflow-only generator to build from the staged tracker and committed changelog when adopting tracker-only publication. Verify the bundle against the resulting commit, and keep release-time generation intact.\n\nThe independently strict caller changelog checks in pm-ops, pm-slack, pm-gantt-chart and pm-review are already tracked in unbraind/pm-changelog#385. Validate the caller's read-only exit policy before repinning a workflow that relies on a custom check."
+body: "Tracks the caller rollout for #295 after releases of pm-changelog and the reusable pm-github workflows are available.\n\nThe audited caller workflows in pm-beads, pm-presets, pm-brief, pm-web, pm-ops, pm-glossary, pm-vcs, pm-swarm and pm-slack-standup currently pin the older workflow behavior. Repin those callers and verify that tracker-only sync and closeout candidates pass the consuming project's checks. Remove explicit `changelog:full` overrides only when their sole purpose is regenerating the changelog. Retain custom checks such as pm-presets' `closeout:check`.\n\npm-vcs is a coupled artifact caller. Its sync and closeout call `self-host:tracker-candidate`, which regenerates and stages `CHANGELOG.md` before writing `selfhost.bundle`. Its bundle verification includes the committed changelog. Update the workflow-only generator to build from the staged tracker and committed changelog when adopting tracker-only publication. Verify the bundle against the resulting commit, and keep release-time generation intact.\n\nThe independently strict caller changelog checks in pm-ops, pm-slack, pm-gantt-chart and pm-review are already tracked in unbraind/pm-changelog#385. Validate the caller's read-only exit policy before repinning a workflow that relies on a custom check.\n\n\n---\n\n### GitHub comments (3)\n\n> **@coderabbitai[bot]** (2026-11-27T20:39:01Z)\n>\n> <!-- coderabbit-ai-generated:v1 -->\n> \n> <!-- This is an auto-generated issue plan by CodeRabbit -->\n> <details>\n> <summary>🔗 Related PRs</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> unbraind/pm-github#277 - Publish declared generated artifacts with gated tracker changes [merged]\n> unbraind/pm-github#261 - Honor caller changelog policy in gated sync and closeout [closed]\n> </dd>\n> </dl>\n> </details>\n> \n> ---\n> <details>\n> <summary>📝 Issue Planner</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> <sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n> \n> - [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n> </dd>\n> </dl>\n> </details>\n> \n> \n> ---\n> <details>\n> <summary> 🧪 Issue enrichment is currently in open beta.</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> \n> You can configure auto-planning by selecting labels in the issue_enrichment configuration.\n> \n> To disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n> ```yaml\n> issue_enrichment:\n>   auto_enrich:\n>     enabled: false\n> ```\n> </dd>\n> </dl>\n> </details>\n> \n> 💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n> **@unbraind** (2026-12-04T07:28:04Z)\n>\n> Rollout note (2026-12-04): Dependabot repinned pm-swarm and pm-presets to the 2026.11.29 workflow, and both gated syncs now fail in the caller changelog policy step. Callers adopting tracker-only publication need pm-changelog 2026.12.4 or newer, the first release that preserves published release blocks. The workflow's `--check-pending` probe accepts 2026.11.27, which still renders late-imported closures into published releases. Fix tracked in #339.\n\n> **@unbraind** (2026-12-23T21:25:57Z)\n>\n> The rollout is complete. Checked on the default branches on 2026-12-23:\n> \n> - All nine audited callers pin pm-github 2026.12.13 or newer, which publishes tracker changes without `CHANGELOG.md`.\n> - Every sync and closeout run since 2026-12-18 in those nine repositories succeeded.\n> - pm-vcs builds its bundle with `self-host:write -- --staged`, so its candidate no longer regenerates the changelog. pm-presets keeps its own `closeout:check`.\n> - pm-beads, pm-brief, pm-web, pm-ops, pm-swarm and pm-slack-standup still name `changelog:full` explicitly. The workflow runs it and discards its output, so this only costs a few seconds. It can go with the next change to those files."

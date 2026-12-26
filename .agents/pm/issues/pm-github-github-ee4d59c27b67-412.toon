@@ -1,15 +1,16 @@
 id: pm-github-github-ee4d59c27b67-412
 title: "Nested node:test lint guard flags RegExp.test inside mock.fn callbacks"
-description: "GH issue #412: https://github.com/unbraind/pm-github/issues/412 · author @unbraind · created 2026-12-16T13:38:10Z · updated 2026-12-16T13:38:10Z"
+description: "GH issue #412: https://github.com/unbraind/pm-github/issues/412 · author @unbraind · state reason completed · created 2026-12-16T13:38:10Z · updated 2026-12-16T21:46:46Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#412","github_author:unbraind"
 created_at: "2026-12-16T13:38:10Z"
-updated_at: "2026-12-16T21:49:28.782Z"
-closed_at: "2026-12-16T21:49:28.764Z"
-completed_at: "2026-12-16T21:49:28.764Z"
+updated_at: "2026-12-26T14:30:06.827Z"
+closed_at: "2026-12-16T21:46:46Z"
+completed_at: "2026-12-16T21:46:46Z"
 author: pm-github
+release: v2026.12.17
 resolution: Implemented and merged in #419 (8ce6446).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #419 as 8ce6446; checks successful at head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
@@ -48,15 +49,15 @@ tests[2]:
       source_ref: fix/bun-deep-harness-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
-close_reason: "Delivered by #419 \"Fix native Bun harness boundaries and nested test lint\" (merged as 8ce6446). Checks successful at the PR head 886bcca: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-16T21:46:46Z; closing PR https://github.com/unbraind/pm-github/pull/419 (\"Fix native Bun harness boundaries and nested test lint\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-16T21:46:46Z; closing PR https://github.com/unbraind/pm-github/pull/419 (\"Fix native Bun harness boundaries and nested test lint\")"
+github_closed_at: "2026-12-16T21:46:46Z"
 github_created_at: "2026-12-16T13:38:10Z"
 github_link_only: false
 github_number: 412
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-16T13:38:10Z"
+github_release: v2026.12.17
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-16T21:46:46Z"
 github_url: "https://github.com/unbraind/pm-github/issues/412"
 body: "Follow-up to #410 (CodeRabbit, minor). The guard in `test/support/no-nested-node-tests.ts` accepts any callback passed to an export imported from `node:test`, so this valid code is reported as a nested subtest:\n\n```ts\nimport { mock } from \"node:test\";\nconst matches = mock.fn((pattern: RegExp) => pattern.test(\"ok\"));\nmatches(/ok/);\n```\n\nThe call is `RegExp.prototype.test`, not `TestContext.test`. The guard fails closed (a lint error on valid code), so it cannot let a nested registration through, but it blocks legitimate mocks.\n\nExpected: report only when the callback comes from a test-registration export (`test`, `it`, `describe`, `suite` and their `.only`/`.skip`/`.todo` forms, default, aliased-named and namespace imports) and the nested call is on that callback's `TestContext` parameter. Keep a regression case for the snippet above plus the existing positive cases."

@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-303
 title: "Projects push: fence stale attachment plans and report partial outcomes (duplicate drafts; a rejected status write after an accepted attachment reports nothing written)"
-description: "GH issue #303: https://github.com/unbraind/pm-github/issues/303 · author @unbraind · created 2026-11-28T01:50:33Z · updated 2026-11-28T01:50:56Z"
+description: "GH issue #303: https://github.com/unbraind/pm-github/issues/303 · author @unbraind · state reason completed · created 2026-11-28T01:50:33Z · updated 2026-12-07T18:53:33Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#303","github_author:unbraind"
 created_at: "2026-11-28T01:50:33Z"
-updated_at: "2026-12-26T06:40:23.091Z"
-closed_at: "2026-12-26T06:40:22.843Z"
-completed_at: "2026-12-07T18:53:32.000Z"
+updated_at: "2026-12-26T14:30:01.029Z"
+closed_at: "2026-12-07T18:53:33Z"
+completed_at: "2026-12-07T18:53:33Z"
 author: pm-github
 release: v2026.12.07
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -400,15 +400,15 @@ tests[32]:
 docs[2]{path,scope,note}:
   docs/identity-ownership-inventory.md,project,"Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Round eight regenerated ownership anchors after merging current main.; Regenerate syntax-derived ownership anchors after the Projects source line shifts.; Regenerate checked source anchors after the sync arbitration edit."
   README.md,project,"Verified card ID recovery and separate provider and journal cleanup outcomes.; Status dispatch requires the current tracker tag and respects pull ownership through revalidation.; Define cleanup-only partial receipts and document live-tag journal settlement and bidirectional preference.; Round 5 post-tag revalidation and distinct workspace lease diagnostics in push receipts.; Round 6 quota retry, unknown delivery, and confirmed draft recovery.; Round 7 documents planner outcomes, provider identity, and Status tag checks.; Describe disputed draft recovery and native Status conflicts after bidirectional planning.; Explain the board Status baseline and paced dispatch and define lost pull binding receipts.; Describe the shared Status wave snapshot and delayed per-row card and complete tracker reads.; Document that a blocked push cannot grant the same item pull authority in a bidirectional run."
-close_reason: "Projects push attached one card across stale plans and reported card, Status and tracker-tag outcomes after partial writes."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-07T18:53:33Z; closing PR https://github.com/unbraind/pm-github/pull/305 (\"Fence Projects pushes and report partial writes\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-07T18:53:33Z; closing PR https://github.com/unbraind/pm-github/pull/305 (\"Fence Projects pushes and report partial writes\")"
+github_closed_at: "2026-12-07T18:53:33Z"
 github_created_at: "2026-11-28T01:50:33Z"
 github_link_only: false
 github_number: 303
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-28T01:50:56Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-07T18:53:33Z"
 github_url: "https://github.com/unbraind/pm-github/issues/303"
 body: "Found while reviewing the pull request that fixes issue 287 (repeat-import no-op). That pull request restored Projects push to main's behaviour to keep its scope, so both defects remain on main.\n\n\nWith one native item and an empty board, build two push plans before either applies. Applying both produces two remote drafts and two board tags on the same item. Separately, let `addProjectV2DraftIssue` return a card ID and reject `updateProjectV2ItemFieldValue`. Current `main` reports `Sync wrote nothing; 1 operation(s) failed.` after the provider has accepted the attachment. The previous PR implementation returned `pushed: 1, pushFailed: 0` in JSON for that same partial outcome.\n\nBefore attachment, revalidate the live board and complete tracker binding, including tags for cards absent from the original snapshot. Preserve or reconcile the confirmed card ID before retrying. Expose attachment, status, and tracker-tag results in JSON and TOON with an explicit partial outcome. Add real non-git tracker tests proving that two stale plans yield one card and one tag, and that a status refusal remains visible while retry reuses the attached card."

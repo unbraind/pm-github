@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#160"
 created_at: "2026-10-21T04:40:30.603Z"
-updated_at: "2026-12-26T13:07:20.082Z"
-closed_at: "2026-10-21T18:51:50.084Z"
+updated_at: "2026-12-26T14:29:54.525Z"
+closed_at: "2026-10-21T12:11:22Z"
 completed_at: "2026-10-21T18:51:50.084Z"
 author: codex-agent
 estimated_minutes: 240
@@ -46,6 +46,14 @@ tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope}:
   README.md,project
 close_reason: "Reverified main eebda9277e52 (unchanged since audit): [PR #162](https://github.com/unbraind/pm-github/pull/162) (eebda92) distinguishes bare-root regex literals and returns redacted privacy-match diagnostics. Retained evidence: gate.ts, test/coverage-edges.test.ts, test/gate-inputs.test.ts."
+github_close_reason: "Closed on GitHub as completed on 2026-10-21T12:11:22Z; closing PR https://github.com/unbraind/pm-github/pull/162 (\"Fix gated sync regex false positive and expose redacted matches\")"
+github_closed_at: "2026-10-21T12:11:22Z"
+github_created_at: "2026-10-20T21:57:11Z"
+github_link_only: false
 github_number: 160
+github_release: v2026.10.23
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-26T12:58:50Z"
 github_url: "https://github.com/unbraind/pm-github/issues/160"
 body: ""

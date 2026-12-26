@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#339"
 created_at: "2026-12-04T07:33:17.172Z"
-updated_at: "2026-12-26T13:07:40.874Z"
-closed_at: "2026-12-26T06:36:40.043Z"
+updated_at: "2026-12-26T14:30:13.784Z"
+closed_at: "2026-12-04T08:52:59Z"
 completed_at: "2026-12-04T08:52:57.000Z"
 author: codex-sol
 release: v2026.12.06
@@ -15,7 +15,8 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked the changelog version before tracker-only publication and covered late closures under both policies."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:619; .github/workflows/pm-github-closeout.yml:884; test/changelog-placement.test.ts:272"
-comments[8]{created_at,author,text}:
+comments[9]{created_at,author,text}:
+  "2026-12-04T07:28:18Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#301 - Publish gated tracker changes without pending changelog churn [merged]\nunbraind/pm-github#261 - Honor caller changelog policy in gated sync and closeout [closed]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7404710296 -->"
   "2026-12-04T07:33:30.158Z",codex-sol,Issue 339 and rollout issue 300 confirm pending support predates preservation. Share the capability decision across sync and closeout and replay a closure within a published release against both caller policies. Keep explicit hook and generated artifact behavior intact.
   "2026-12-04T07:38:56.659Z",codex-sol,Both workflow scopes load one probe from the immutable reusable workflow commit. The npm launcher and installed package metadata jointly determine eligibility. The real caller regressions install the two exact published versions into disposable callers and exercise the post-hook and read-only policy in both workflow scopes.
   "2026-12-04T07:43:43.228Z",codex-sol,"Revert proof against origin/main 1728178 with the new tests retained: node --test --test-name-pattern='workflow changelog capability|late closure within a published release' test/changelog-placement.test.ts exited 1 with all 10 new cases failing. All eight table cases reached their policy assertions. The 2026.11.27 replay failed the caller read-only check after the old flag-only decision skipped regeneration. The 2026.12.4 replay passed the read-only check and failed its missing-manifest control because the old decision still selected tracker-only. Both real-version replays passed with the fix."
@@ -46,6 +47,14 @@ docs[6]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked the changelog version before tracker-only publication and covered late closures under both policies."
+github_close_reason: "Closed on GitHub as completed on 2026-12-04T08:52:59Z; closing PR https://github.com/unbraind/pm-github/pull/340 (\"Require published changelog preservation for tracker-only workflows\")"
+github_closed_at: "2026-12-04T08:52:59Z"
+github_created_at: "2026-12-04T07:27:49Z"
+github_link_only: false
 github_number: 339
+github_release: v2026.12.06
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-04T08:53:00Z"
 github_url: "https://github.com/unbraind/pm-github/issues/339"
 body: ""

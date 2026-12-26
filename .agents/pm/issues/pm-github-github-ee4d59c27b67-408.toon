@@ -1,15 +1,16 @@
 id: pm-github-github-ee4d59c27b67-408
 title: "CI Deep fails in Bun's native test runner: test/closeout.test.ts nests t.test(), which Bun's node:test does not implement"
-description: "GH issue #408: https://github.com/unbraind/pm-github/issues/408 · author @unbraind · created 2026-12-16T11:45:21Z · updated 2026-12-16T11:45:21Z"
+description: "GH issue #408: https://github.com/unbraind/pm-github/issues/408 · author @unbraind · state reason completed · created 2026-12-16T11:45:21Z · updated 2026-12-16T13:40:37Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#408","github_author:unbraind"
 created_at: "2026-12-16T11:45:21Z"
-updated_at: "2026-12-16T13:41:17.238Z"
-closed_at: "2026-12-16T13:41:17.220Z"
-completed_at: "2026-12-16T13:41:17.220Z"
+updated_at: "2026-12-26T14:30:06.138Z"
+closed_at: "2026-12-16T13:40:37Z"
+completed_at: "2026-12-16T13:40:37Z"
 author: pm-github
+release: v2026.12.16
 resolution: Implemented and merged in #410 (890c6cd).
 expected_result: The change described by this item is on main.
 actual_result: "Merged in #410 as 890c6cd; checks successful at head 3c3a790: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
@@ -34,15 +35,15 @@ tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=1 test/ci-tiers.test.ts,project,codex-agent,"2026-12-16T11:54:13.473Z",local_mutation,fix/bun-native-nested-tests-1216
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
-close_reason: "Delivered by #410 \"Flatten nested native Bun test cases\" (merged as 890c6cd). Checks successful at the PR head 3c3a790: CodeQL, Node 26 coverage shard 1, Node 26 coverage shard 2, Node 26 coverage shard 3, codeql, scope, semgrep-cloud-platform/scan, test (22), test (26)."
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-12-16T13:40:37Z"
+github_close_reason: "Closed on GitHub as completed on 2026-12-16T13:40:37Z"
+github_closed_at: "2026-12-16T13:40:37Z"
 github_created_at: "2026-12-16T11:45:21Z"
 github_link_only: false
 github_number: 408
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-16T11:45:21Z"
+github_release: v2026.12.16
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-16T13:40:37Z"
 github_url: "https://github.com/unbraind/pm-github/issues/408"
-body: "The scheduled CI Deep run on 2026-12-15 failed in the **Exhaustive native Bun extension behavior** step on both Node legs: https://github.com/unbraind/pm-github/actions/runs/49652794993\n\n```\ntest/closeout.test.ts:670  for (const format of [\"json\", \"toon\"]) await t.test(`--since retry adds new attribution in ${format}`, ...)\ntest/closeout.test.ts:725  for (const runner of [\"npm\", \"bun\"]) for (const format of [\"json\", \"toon\"]) await t.test(`${runner}/${format}`, ...)\nNotImplementedError: test() inside another test() is not yet implemented in Bun (code ERR_NOT_IMPLEMENTED)\n```\n\nFailing tests include \"packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply\" and \"packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK 2026.10.23\". PR CI does not run the Bun native step, so the nesting merged green and only CI Deep fails, on every run.\n\nExpected:\n- Restructure the nested subtests (top-level `test()` per case, or plain loops inside one test) so the file passes under Node's runner and Bun's native `node:test`.\n- Keep every case and the 100% coverage gate.\n- Add a cheap guard that keeps nested `t.test()` out of files the Bun native step runs, or run that step's file set under Bun in PR CI, so this class cannot merge green again.\n- Prove the Bun native step passes locally with the current Bun release."
+body: "The scheduled CI Deep run on 2026-12-15 failed in the **Exhaustive native Bun extension behavior** step on both Node legs: https://github.com/unbraind/pm-github/actions/runs/49652794993\n\n```\ntest/closeout.test.ts:670  for (const format of [\"json\", \"toon\"]) await t.test(`--since retry adds new attribution in ${format}`, ...)\ntest/closeout.test.ts:725  for (const runner of [\"npm\", \"bun\"]) for (const format of [\"json\", \"toon\"]) await t.test(`${runner}/${format}`, ...)\nNotImplementedError: test() inside another test() is not yet implemented in Bun (code ERR_NOT_IMPLEMENTED)\n```\n\nFailing tests include \"packed CLI preserves repeatable selectors, TOON/JSON shape and no-op apply\" and \"packed npm and Bun closeout hold the second revision conflict in JSON and TOON on SDK 2026.10.23\". PR CI does not run the Bun native step, so the nesting merged green and only CI Deep fails, on every run.\n\nExpected:\n- Restructure the nested subtests (top-level `test()` per case, or plain loops inside one test) so the file passes under Node's runner and Bun's native `node:test`.\n- Keep every case and the 100% coverage gate.\n- Add a cheap guard that keeps nested `t.test()` out of files the Bun native step runs, or run that step's file set under Bun in PR CI, so this class cannot merge green again.\n- Prove the Bun native step passes locally with the current Bun release.\n\n---\n\n### GitHub comments (1)\n\n> **@unbraind** (2026-12-16T13:40:36Z)\n>\n> Fixed by #410 (merged): the five nested node:test registrations are sequential loops in their top-level tests with every assertion kept, and a lint rule with its own regression test forbids nested node:test context calls, so the Bun-only CI Deep step cannot be broken this way again. The remaining Bun failures in that step have independent causes and are tracked in #409 (fix in progress); the guard's mock.fn false positive is #412."

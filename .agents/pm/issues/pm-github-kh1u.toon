@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#380"
 created_at: "2026-12-07T22:59:21.505Z"
-updated_at: "2026-12-26T06:43:06.195Z"
-closed_at: "2026-12-26T06:43:06.168Z"
+updated_at: "2026-12-26T14:30:13.123Z"
+closed_at: "2026-12-08T04:54:07Z"
 completed_at: "2026-12-08T04:54:06.000Z"
 author: codex-sol
 release: v2026.12.07
@@ -15,12 +15,15 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Projects revalidated the live card before writing its tracker tag and refused changed or incomplete board evidence."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: index.ts:9020; test/project-sync.test.ts:1220"
-comments[7]{created_at,author,text}:
+comments[10]{created_at,author,text}:
+  "2026-12-07T21:54:01Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#305 - Fence Projects pushes and report partial writes [closed]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7497318579 -->"
   "2026-12-07T23:00:11.779Z",codex-sol,"On fb02b81 the push replans using a complete list, but the SDK tag hook checks that earlier inventory. Use the shared push binding guard with a single-card read immediately before and after the write, and ignore missing cards in live tag resolution."
+  "2026-12-07T23:18:19Z",unbraind,"Verified against `fb02b818561be578cf4462b4457f4367245ab7f2`. PR #379 already refreshes the complete board before reusing an untagged set-status card (`index.ts:8666–8671`, “Projects set-status rechecks an untagged card before writing its tracker tag” in `test/project-sync.test.ts:1182`). The native tag write still consumed that inventory without a targeted read (`index.ts:8766–8772`), and the planner still blocked tags pointing at absent cards (`projects.ts:572–575`).\n\n<!-- pm-github:comment:7499252392 -->"
   "2026-12-07T23:19:32.253Z",codex-sol,"The linked Projects selection passed five cases and the expanded focused run passed 13. Reverting the pre-write node check failed both removal and reassignment cases. Reverting post-write verification failed both the issue relink and retained draft recovery cases. Restoring stale-tag blocking failed the planner regression. A missing-card tag is not authority for a write, and confirmed replacement removes only the stale tags on that board."
   "2026-12-08T02:58:12.514Z",codex-sol,"The resumed race suite passed 24 cases and the final focused suite passed seven. A paired full-sync fixture confirms two live cards still block the selected item, while a missing second card does not block the unique live card. The local disposable read and live write tests cover removal, reassignment, post-write uncertainty, and replay."
   "2026-12-08T03:09:26.796Z",codex-sol,"The prior head passed all 349 named local cases. Review follow-up: a complete inventory is required before disregarding absent tags, including the tagged Status path. At a tag write, wrapped content and any obsolete tags require a fresh complete inventory under the native lock before the targeted card read. The focused run passed 16 cases. Reverting the review guards fails both partial-inventory cases, restored-tag refusal and duplicate wrapped-issue refusal."
   "2026-12-08T03:14:47.422Z",codex-sol,The repeat named suite passed 199 of 200 before the stable-path receipt assertion was aligned with the additional required complete inventory read. The focused rerun now passes all eight binding cases and proves that the locked inventory read precedes the targeted lookup. Unstable rows still stop with no provider mutation.
+  "2026-12-08T03:16:10Z",unbraind,"Scoped check of PR #382: the stable set-status test passes on `7f56d2df886369ad7c590662c0c0fea5ae9fb70a` but fails on `b4607c3faec1d10b2c62a3d158b1e63d196db9e2` (Node 24.22.3, same lockfile, built checkout). In `test/project-sync.test.ts:1250`, `Projects set-status rechecks an untagged card before writing its tracker tag (stable)` expects two board inventory reads and observes three. The fixture still gets one successful status update and tracker-tag write; the removed and reassigned controls both pass. The three-case comparison was 3/3 vs. 2/3, and the broader scoped run on the newer head had this as its only failure (192 passed, one skipped).\n\nThis is a PR-only request-count mismatch, not evidence that the extra read is unnecessary or that a live write is wrong. If the third read is intentional for the new locked recheck, update the assertion to verify the intended order and keep the refusal controls; otherwise remove only a demonstrably redundant read. Recheck with `node --test --test-name-pattern='Projects set-status rechecks an untagged card before writing its tracker tag' test/project-sync.test.ts` after building.\n\n<!-- pm-github:comment:7504521757 -->"
   "2026-12-08T03:43:12.583Z",codex-sol,"The prior exact-head CI passed Node 22 and all Node 26 test shards but failed the unchanged coverage threshold. Add fixtures for inventory failure under the tag lock, GraphQL HTTP and partial-data failures, and retained-draft removal or proof drift before retry. The seven targeted cases passed and all seven fail when the corresponding verification is bypassed."
   "2026-12-08T03:45:15.339Z",codex-sol,"The merged exact-head coverage receipts identified the missing-complete-inventory case as well. The final targeted command passed eight cases; selectively bypassing the card and inventory checks failed all eight. Earlier failing coverage run: https://github.com/unbraind/pm-github/actions/runs/47977452623."
 files[7]{path,scope}:
@@ -38,6 +41,14 @@ tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope}:
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Projects revalidated the live card before writing its tracker tag and refused changed or incomplete board evidence."
+github_close_reason: "Closed on GitHub as completed on 2026-12-08T04:54:07Z; closing PR https://github.com/unbraind/pm-github/pull/382 (\"Verify Projects push bindings and preflight import policy\")"
+github_closed_at: "2026-12-08T04:54:07Z"
+github_created_at: "2026-12-07T21:53:19Z"
+github_link_only: false
 github_number: 380
+github_release: v2026.12.07
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-08T04:54:07Z"
 github_url: "https://github.com/unbraind/pm-github/issues/380"
 body: ""

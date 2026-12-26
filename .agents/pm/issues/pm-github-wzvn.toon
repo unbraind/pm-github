@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[4]: changelog-unreleased,"gh:unbraind/pm-github#237",import,sync
 created_at: "2026-11-17T18:48:46.783Z"
-updated_at: "2026-12-26T13:07:31.098Z"
-closed_at: "2026-12-26T06:47:53.281Z"
+updated_at: "2026-12-26T14:30:15.594Z"
+closed_at: "2026-11-18T02:56:51Z"
 completed_at: "2026-11-18T02:56:49.000Z"
 author: pi-glm
 release: v2026.11.18
@@ -15,7 +15,11 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Strict trackers accepted GitHub mirrors with missing fields and recorded them for curation without inventing evidence."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: index.ts:5285; README.md:699; README.md:705"
-comments[11]{created_at,author,text}:
+comments[16]{created_at,author,text}:
+  "2026-11-12T11:46:09Z",unbraind,"Upstream SDK side filed as unbraind/pm-cli#1713: strict create accepts no deferred or unknown value for the required scalars, and `--unset` is refused. Even with #1713 resolved, this issue still covers the importer behaviour: refuse per item instead of rolling back the whole repo, and never invent values.\n\n<!-- pm-github:comment:6822715474 -->"
+  "2026-11-12T12:07:43Z",unbraind,"A second affected repository: pm-rust's scheduled sync fails the same way (`Missing required options --acceptance-criteria/--ac, --assignee, …` inside the atomic import), https://github.com/unbraind/pm-rust/actions/runs/43182519237. pm-rust also uses a strict create policy.\n\n<!-- pm-github:comment:6823172270 -->"
+  "2026-11-16T11:42:13Z",unbraind,"Versioned follow-up to the earlier pm-rust report: [Nov 16 hosted job](https://github.com/unbraind/pm-rust/actions/runs/43828004648/job/133166289911) resolved `pm-github 2026.11.15`. The preview step passed, then the gated import failed and the repeat/import-publication steps were skipped. [pm-rust #174](https://github.com/unbraind/pm-rust/pull/174) also records the missing-options rejection using a fresh synthetic strict tracker and its locked `pm-cli 2026.11.11`. This distinguishes a green preview from write admission on the newer importer pin. For #237’s regression, include a successful preview of a mixed strict plan, then verify on apply that an admitted update commits while the ineligible creation is reported without inventing required fields. No successful repair or scheduled rerun is claimed.\n\n<!-- pm-github:comment:6915434985 -->"
+  "2026-11-16T12:01:15Z",unbraind,"pm-rust hits the same failure on pinned pm-github 2026.11.15 (a3a2e7c): [run 43828004648](https://github.com/unbraind/pm-rust/actions/runs/43828004648), `Missing required options --acceptance-criteria/--ac, --assignee, --comment, --deadline, --dep, --doc, --estimate/--estimated-minutes, --file, --learning, --note, --priority, --test for type \"Issue\"`. It reproduces in a synthetic strict tracker with the importer's create shape (title, type, description, body, tags, author, status, message). No caller input can supply these fields, so every strict-preset caller (pm-changelog, pm-rust) stays red until the importer has an explicit admission policy for imported issues. The trackers should stay strict, and the importer should not invent deadlines or estimates.\n\n<!-- pm-github:comment:6915829903 -->"
   "2026-11-17T18:49:13.074Z",pi-glm,"Root cause: the importer creates new Issues with title, type, description, body, tags, author, status and message only. Strict-preset trackers set create_mode_default to strict, so the SDK requires acceptance criteria, assignee, comment, deadline, dependency, doc, estimate, file, learning, note, priority and test. One refused create rolls back the atomic import. Design: admit new imported items with createMode progressive, and when the SDK records deferrals, defer unknown deadline, assignee, acceptance criteria and estimate with an honest import reason. Never invent those values. Updates keep their current options."
   "2026-11-17T22:45:36.589Z",codex-sol,"Resumed the existing item. Atomic import forwards the create row through the public SDK bulk mutation API. The bundled development SDK types expose createMode, and the published PM CLI 2026.11.17 create contract also exposes defer and deferReason. Verifying the pinned failure and the persisted receipt with the real SDK."
   "2026-11-17T22:47:23.771Z",codex-sol,Reproduced at a3a2e7c using a temporary copy of the pm-changelog settings. The real SDK refused the new Issue with the same twelve missing options and left no item. The fix passes progressive mode and explicit unknown-field deferrals only to create operations under strict tracker defaults. It records the reason in create history for older SDKs and preserves any source assignee.
@@ -27,6 +31,7 @@ comments[11]{created_at,author,text}:
   "2026-11-17T23:32:33.782Z",codex-sol,"Ownership inventory generation and check passed. Both linked tests passed through pm test. Node 22 passed all 39 inventory, ownership regression and strict admission tests. The follow-up only refreshes the generated anchors and the tracker evidence."
   "2026-11-18T01:15:01.709Z",codex-sol,Round BN keeps progressive admission so GitHub issues remain mirrored while delivery fields await triage. Add a preflight count and carry the successful gated apply receipt into the sync review and job summary. Document the existing ownership compensation and scale the subprocess harness.
   "2026-11-18T02:17:03.134Z",codex-sol,"Round BN: PRRT_kwDOTbN4pM64tof_ maps to e836b51 for strict preflight and the gated Needs curation report. PRRT_kwDOTbN4pM64togE maps to e836b51 for the mapped-assignee compensation documentation and pm-github-s6xa link. PRRT_kwDOTbN4pM64togK maps to e836b51 for testTime on the subprocess harness. The linked full-depth 69-file gate ran 1801 tests with 1799 passed and two existing SDK compensation skips for pm-cli#1656. Node 22 passed seven strict admission and inventory tests. Build, test build, typecheck, lint, docstring, privacy, inventory, changelog, and duplication passed. The PR description records the design and preserves the existing links."
+  "2026-11-18T02:56:27Z",unbraind,"Design update from #260. A strict-preset tracker no longer refuses the import, and #260 also doesn't refuse individual creates. New GitHub mirrors are admitted with pm core's progressive create mode and explicit `--defer` fields plus a reason (SDK >= 2026.11.17; older SDKs record the reason in an item note). Unknown values are never invented. Per-issue refusal would leave an issue unmirrored indefinitely, and deferral is pm's own mechanism for intentionally incomplete items, so `pm health` / `pm validate` show these items as needing curation.\n\nThe reporting this issue asked for is kept:\n- the import preflight prints the strict policy and the number of issues admitted with deferrals;\n- the gated sync PR body and the job summary carry a **Needs curation** section that lists each deferred mirror (item id, issue number, deferred fields).\n\nUnrelated invalid creates still roll back the whole batch atomically. The remaining limitation, a strict assignee ownership refusal, is tracked as `pm-github-s6xa`.\n\n<!-- pm-github:comment:6967628906 -->"
 files[8]{path,scope}:
   .github/workflows/pm-github-sync.yml,project
   index.ts,project
@@ -46,6 +51,14 @@ docs[3]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Strict trackers accepted GitHub mirrors with missing fields and recorded them for curation without inventing evidence."
+github_close_reason: "Closed on GitHub as completed on 2026-11-18T02:56:51Z; closing PR https://github.com/unbraind/pm-github/pull/260 (\"Admit GitHub issue mirrors in strict trackers\")"
+github_closed_at: "2026-11-18T02:56:51Z"
+github_created_at: "2026-11-12T11:45:22Z"
+github_link_only: false
 github_number: 237
+github_release: v2026.11.18
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-18T02:56:51Z"
 github_url: "https://github.com/unbraind/pm-github/issues/237"
 body: ""

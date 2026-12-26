@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#279"
 created_at: "2026-11-26T08:22:23.276Z"
-updated_at: "2026-12-26T13:07:35.476Z"
-closed_at: "2026-12-26T06:47:27.287Z"
+updated_at: "2026-12-26T14:30:14.626Z"
+closed_at: "2026-11-27T20:21:11Z"
 completed_at: "2026-11-27T20:21:09.000Z"
 author: codex-agent
 acceptance_criteria: "Reject unsupported or unreadable installed pm CLI versions before both workflows run tracker commands. Report the release, host, tested range and pin remedy. Preserve mutation refusal details in apply failures."
@@ -16,7 +16,8 @@ repro_steps: The description and the first comments of this item record how the 
 resolution: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked host compatibility before tracker commands and kept actionable mutation refusals."
 expected_result: The acceptance criteria of this item are met on main.
 actual_result: "Checked on main on 2026-12-23: .github/workflows/pm-github-sync.yml:287; .github/workflows/pm-github-closeout.yml:433; test/closeout.test.ts:263"
-comments[36]{created_at,author,text}:
+comments[38]{created_at,author,text}:
+  "2026-11-26T02:01:31Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#225 - Explain scheduled workflow failures and preserve specific redacted causes [merged]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:7180383080 -->"
   "2026-11-26T08:24:45.083Z",codex-agent,"Reproduced against published packages with the real pm CLI 2026.11.23 and a synthetic GitHub REST issue. Preview passed on pm-github 2026.11.15 and 2026.11.25. The older apply failed in github-import-owner before create, and the newer apply imported one issue. The linked pm-rl run failed in preview, while the other three linked runs failed in apply. Plan: gate both workflows just after npm ci, read the installed local launcher, derive the range from the selected release metadata and preserve guard failures at the shared hook boundary."
   "2026-11-26T08:28:47.956Z",codex-agent,"Both workflows preflight the exact caller-local launcher with no global fallback. The release-selected npm metadata records a floor exercised by the packed minimum-SDK test and an inclusive ceiling from the exact lockfile-installed development host. The older release records 2026.10.23 through 2026.11.6. A supported version continues silently. Unreadable CLI or release evidence stops the job without leaking process output. The shared ownership/closeout hook wrapper preserves raw thrown detail across the SDK error boundary, and closeout redacts it before returning a report."
   "2026-11-26T08:56:58.031Z",codex-agent,"The first linked run executed 1,350 tests with 1,346 passes. Four inventory tests identified stale generated anchors shifted by the workflow and guard changes. Regenerated the ownership inventory from the changed source and will verify the focused inventory file again."
@@ -53,6 +54,7 @@ comments[36]{created_at,author,text}:
   "2026-11-27T13:44:06.209Z",pi-glm,"Identity gates resolved on the exact candidate head (a single commit on top of the previous head, committed as the fleet identity): the privacy gate passes in an isolated transport clone of the head — 9,632 objects audited, all identities approved, no secret or host-path matches — the two worktree violations were superseded commits with typo'd identities sitting orphaned in the shared object store outside this branch's ancestry, unreachable in the clone and in CI. The strict health gate passes with exit 0 in a CI-equivalent clean environment (HOME redirected): the stale/unowned/idle in-progress advisories are the same advisory set CI reported green on the previous head, and the sole exit-relevant local finding was the host's global installed pm-github extension skew, which no CI runner has. Publish attestation and the ownership inventory anchor check also pass on the head. Ready to push after the shared-runner hold."
   "2026-11-27T13:44:39.929Z",pi-glm,"Round complete for PRRT_kwDOTbN4pM68v8Q7: the single commit on the branch names the selected pm-github release in the newer-than-tested warning summary heading in both reusable workflows, pins it with the scenario runner and a no-hold fleet-pair regression (revert proof recorded above), and updates the caller README. The claim is released; the item stays open for the orchestrator's verification and the PR remains on merge hold."
   "2026-11-27T14:12:34.749Z",pi-glm,"Exact-head CI on the pushed head 8be15e1da53bcc4cc2f9f60a429ed4dce453da18 is green within the watch window: CI run 46009823585 completed success — test (22) 2227/2227, test (26) 2227/2227 including the strict health check, the quick npm release gate (35 authored modules, exact 100/100/100/100 coverage) and the Bun smoke tests; CodeQL run 46009824240 passed. The single commit 'Name the selected release in the warning summary heading' resolves the review thread PRRT_kwDOTbN4pM68v8Q7: both reusable workflows' newer-than-tested warning summary headings name the selected PM_GITHUB_VERSION, with the hint grammar, stop-case summaries and supported-host silence unchanged, pinned by the updated scenario runner and the no-hold fleet-pair regression whose revert proof is recorded above. The claim was released before the push; the item stays open for the orchestrator's verification and the PR stays on merge hold."
+  "2026-11-27T18:20:32Z",unbraind,"Acceptance criteria amended (2026-11-27). A stable host newer than the tested ceiling now warns and continues instead of stopping; older and unreadable hosts still stop before any tracker command. The reason is in the new Amendment section: stopping on every newer host would halt each repository's daily sync on every pm CLI release. This matches the design #283 implements.\n\n<!-- pm-github:comment:7225387385 -->"
 files[14]{path,scope}:
   .github/workflows/pm-github-closeout.yml,project
   .github/workflows/pm-github-sync.yml,project
@@ -138,6 +140,14 @@ docs[5]{path,scope}:
   docs/sync-workflow-caller.yml,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Both workflows checked host compatibility before tracker commands and kept actionable mutation refusals."
+github_close_reason: "Closed on GitHub as completed on 2026-11-27T20:21:11Z; closing PR https://github.com/unbraind/pm-github/pull/283 (\"Preflight pm CLI compatibility in gated sync and closeout\")"
+github_closed_at: "2026-11-27T20:21:11Z"
+github_created_at: "2026-11-26T02:01:03Z"
+github_link_only: false
 github_number: 279
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-27T20:21:11Z"
 github_url: "https://github.com/unbraind/pm-github/issues/279"
 body: ""

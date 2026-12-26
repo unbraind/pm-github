@@ -6,9 +6,9 @@ status: closed
 priority: 1
 tags[3]: changelog,ci,"gh:unbraind/pm-github#449"
 created_at: "2026-12-26T01:04:27.383Z"
-updated_at: "2026-12-26T01:09:32.133Z"
+updated_at: "2026-12-26T14:30:12.667Z"
 deadline: "2026-12-26T00:00:00.000Z"
-closed_at: "2026-12-26T01:05:04.874Z"
+closed_at: "2026-12-26T01:20:45Z"
 completed_at: "2026-12-26T01:05:04.874Z"
 author: claude-orchestrator
 estimated_minutes: 15
@@ -16,11 +16,21 @@ acceptance_criteria: "changelog:check passes on main and only the pending sectio
 resolution: Regenerated CHANGELOG.md from the tracker and the merged commits.
 expected_result: "changelog:check passes on main."
 actual_result: "changelog:check passes; one line was removed from the pending section."
-comments[1]{created_at,author,text}:
+comments[3]{created_at,author,text}:
+  "2026-12-25T17:32:04Z","coderabbitai[bot]","<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated issue plan by CodeRabbit -->\n<details>\n<summary>🔗 Related PRs</summary>\n<dl>\n<dd>\n<br>\n\nunbraind/pm-github#340 - Require published changelog preservation for tracker-only workflows [merged]\nunbraind/pm-github#274 - Keep published dependency updates in the generated changelog [merged]\nunbraind/pm-github#353 - Upgrade the PM SDK to 2026.12.5 and preserve guarded mutations [merged]\n</dd>\n</dl>\n</details>\n\n---\n<details>\n<summary>📝 Issue Planner</summary>\n<dl>\n<dd>\n<br>\n\n<sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n\n- [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n</dd>\n</dl>\n</details>\n\n\n---\n<details>\n<summary> 🧪 Issue enrichment is currently in open beta.</summary>\n<dl>\n<dd>\n<br>\n\n\nYou can configure auto-planning by selecting labels in the issue_enrichment configuration.\n\nTo disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n```yaml\nissue_enrichment:\n  auto_enrich:\n    enabled: false\n```\n</dd>\n</dl>\n</details>\n\n💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!\n\n<!-- pm-github:comment:8072359853 -->"
+  "2026-12-25T18:22:03Z",unbraind,"The drift is real, but it does not block the release.\n\n**Cause:** the branch of #448 contained a Dependabot commit, `chore(deps-dev): bump pm-ops`. The changelog listed it correctly on the branch. The squash merge removed that commit, so the generator no longer finds it on main.\n\n**Release:** the Daily Release workflow runs `changelog:full` before its own checks and does not read the Deep CI result. I ran that step on 3709022 with version 2026.12.26. The section changes from Unreleased to 2026.12.26, only `- Bump pm-ops` is removed, and `changelog:check` passes.\n\nI will leave this open until the next release is on npm, then confirm that the journal fix is in the package and that Deep CI passes.\n\n<!-- pm-github:comment:8073326877 -->"
   "2026-12-26T01:04:55.398Z",claude-orchestrator,"Reproduced with changelog:check on 3709022: the only difference is the bare pm-ops line. Regenerated with changelog:full; the check passes."
 files[1]{path,scope}:
   CHANGELOG.md,project
 close_reason: Fixed the nightly full check failing on a stale dependency line in the pending changelog
+github_close_reason: "Closed on GitHub as completed on 2026-12-26T01:20:45Z; closing PR https://github.com/unbraind/pm-github/pull/450 (\"Remove a stale line from the pending changelog\")"
+github_closed_at: "2026-12-26T01:20:45Z"
+github_created_at: "2026-12-25T17:31:30Z"
+github_link_only: false
 github_number: 449
+github_release: v2026.12.26
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-26T01:20:45Z"
 github_url: "https://github.com/unbraind/pm-github/issues/449"
 body: "The branch of #448 raised pm-ops and committed a line for that commit. The squash merge replaced the commit with one titled 'Read transaction journals through the SDK', so the generator no longer produces the line. Published sections are unchanged."

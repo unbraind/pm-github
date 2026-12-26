@@ -1,14 +1,14 @@
 id: pm-github-github-ee4d59c27b67-295
 title: "Gated sync commits a regenerated CHANGELOG.md in every sync PR; once pm-changelog treats Unreleased as pending, commit tracker files only"
-description: "GH issue #295: https://github.com/unbraind/pm-github/issues/295 · author @unbraind · created 2026-11-27T10:45:12Z · updated 2026-11-27T10:45:48Z"
+description: "GH issue #295: https://github.com/unbraind/pm-github/issues/295 · author @unbraind · state reason completed · created 2026-11-27T10:45:12Z · updated 2026-11-27T23:19:50Z"
 type: Issue
 status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#295","github_author:unbraind"
 created_at: "2026-11-27T10:45:12Z"
-updated_at: "2026-12-26T06:39:42.025Z"
-closed_at: "2026-12-26T06:39:41.983Z"
-completed_at: "2026-11-27T23:19:49.000Z"
+updated_at: "2026-12-26T14:30:00.003Z"
+closed_at: "2026-11-27T23:19:50Z"
+completed_at: "2026-11-27T23:19:50Z"
 author: pm-github
 release: v2026.11.28
 repro_steps: The description and the first comments of this item record how the problem was reproduced before the fix.
@@ -55,15 +55,15 @@ docs[5]{path,scope}:
   docs/identity-ownership-inventory.md,project
   docs/sync-workflow-caller.yml,project
   README.md,project
-close_reason: Tracker-only sync kept published changelog bytes and left concurrent proposals mergeable under the caller’s pending check.
-github_close_reason: ""
-github_closed_at: ""
+close_reason: "Closed on GitHub as completed on 2026-11-27T23:19:50Z; closing PR https://github.com/unbraind/pm-github/pull/301 (\"Publish gated tracker changes without pending changelog churn\")"
+github_close_reason: "Closed on GitHub as completed on 2026-11-27T23:19:50Z; closing PR https://github.com/unbraind/pm-github/pull/301 (\"Publish gated tracker changes without pending changelog churn\")"
+github_closed_at: "2026-11-27T23:19:50Z"
 github_created_at: "2026-11-27T10:45:12Z"
 github_link_only: false
 github_number: 295
 github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-11-27T10:45:48Z"
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-27T23:19:50Z"
 github_url: "https://github.com/unbraind/pm-github/issues/295"
-body: "## Problem\n\nThe gated sync runs the caller's `post-import-script` (default `changelog:full`) and commits the regenerated `CHANGELOG.md` in the sync PR. Each sync PR therefore edits the same `## Unreleased` hunk as every other open PR in the repository. Merging any of them makes the others conflict or fail `changelog:check`. The regenerated file is also where reviewers find real regressions that have nothing to do with the imported issues.\n\nOpen sync PRs on 2026-11-27, with Sourcery findings in `CHANGELOG.md` only:\n\n- pm-beads#233 and pm-presets#219: \"Dependency updates disappear from changelog\"\n- pm-brief#224: the same, plus duplicate records\n- pm-web#344: \"Current release disappears from changelog\"\n- pm-ops#332: \"Closure appears under wrong date\"\n\npm-glossary#47, pm-web#344, pm-vcs#217, pm-vcs#211, pm-swarm#81 and pm-slack-standup#202 also have red or dirty checks from the same drift.\n\n## Proposal (after pm-changelog#384 is released)\n\npm-changelog#384 makes `changelog:check` treat the `Unreleased` section as pending, so a PR no longer has to commit its own changelog entry. Once that is released:\n\n- the gated sync commits **only tracker files** (`.agents/pm/**`) plus any declared `generated-paths`;\n- the `post-import-script` default becomes empty;\n- when a caller still passes `changelog:full`, the sync warns once that the step is redundant and skips writing `CHANGELOG.md`, or the input is deprecated with a clear notice;\n- the next release regenerates `CHANGELOG.md` as it does today.\n\nThe closeout workflow should do the same if it also regenerates `CHANGELOG.md`.\n\n## Acceptance\n\n- A sync of a real fixture repository with two open sibling PRs produces a PR that changes no `CHANGELOG.md`. After one sibling merges, the sync PR and the other sibling both stay mergeable.\n- The caller's `changelog:check` passes on the sync PR with pm-changelog ≥ the #384 release.\n- The README and the workflow input docs explain the change. The template caller and the migration note for callers that pass `post-import-script` explicitly are updated.\n- Every new behaviour has a test that fails on revert.\n\nBlocked by unbraind/pm-changelog#384."
+body: "## Problem\n\nThe gated sync runs the caller's `post-import-script` (default `changelog:full`) and commits the regenerated `CHANGELOG.md` in the sync PR. Each sync PR therefore edits the same `## Unreleased` hunk as every other open PR in the repository. Merging any of them makes the others conflict or fail `changelog:check`. The regenerated file is also where reviewers find real regressions that have nothing to do with the imported issues.\n\nOpen sync PRs on 2026-11-27, with Sourcery findings in `CHANGELOG.md` only:\n\n- pm-beads#233 and pm-presets#219: \"Dependency updates disappear from changelog\"\n- pm-brief#224: the same, plus duplicate records\n- pm-web#344: \"Current release disappears from changelog\"\n- pm-ops#332: \"Closure appears under wrong date\"\n\npm-glossary#47, pm-web#344, pm-vcs#217, pm-vcs#211, pm-swarm#81 and pm-slack-standup#202 also have red or dirty checks from the same drift.\n\n## Proposal (after pm-changelog#384 is released)\n\npm-changelog#384 makes `changelog:check` treat the `Unreleased` section as pending, so a PR no longer has to commit its own changelog entry. Once that is released:\n\n- the gated sync commits **only tracker files** (`.agents/pm/**`) plus any declared `generated-paths`;\n- the `post-import-script` default becomes empty;\n- when a caller still passes `changelog:full`, the sync warns once that the step is redundant and skips writing `CHANGELOG.md`, or the input is deprecated with a clear notice;\n- the next release regenerates `CHANGELOG.md` as it does today.\n\nThe closeout workflow should do the same if it also regenerates `CHANGELOG.md`.\n\n## Acceptance\n\n- A sync of a real fixture repository with two open sibling PRs produces a PR that changes no `CHANGELOG.md`. After one sibling merges, the sync PR and the other sibling both stay mergeable.\n- The caller's `changelog:check` passes on the sync PR with pm-changelog ≥ the #384 release.\n- The README and the workflow input docs explain the change. The template caller and the migration note for callers that pass `post-import-script` explicitly are updated.\n- Every new behaviour has a test that fails on revert.\n\nBlocked by unbraind/pm-changelog#384.\n\n\n---\n\n### GitHub comments (1)\n\n> **@coderabbitai[bot]** (2026-11-27T10:45:48Z)\n>\n> <!-- coderabbit-ai-generated:v1 -->\n> \n> <!-- This is an auto-generated issue plan by CodeRabbit -->\n> <details>\n> <summary>🔗 Related PRs</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> unbraind/pm-github#261 - Honor caller changelog policy in gated sync and closeout [closed]\n> </dd>\n> </dl>\n> </details>\n> \n> ---\n> <details>\n> <summary>📝 Issue Planner</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> <sub>Check the box below or use the `@coderabbitai plan` command to generate an implementation plan and prompts that you can use with your favorite coding assistant.</sub>\n> \n> - [ ] <!-- {\"checkboxId\":\"8d4f2b9c-3e1a-4f7c-a9b2-d5e8f1c4a7b9\"} --> Create Plan\n> </dd>\n> </dl>\n> </details>\n> \n> \n> ---\n> <details>\n> <summary> 🧪 Issue enrichment is currently in open beta.</summary>\n> <dl>\n> <dd>\n> <br>\n> \n> \n> You can configure auto-planning by selecting labels in the issue_enrichment configuration.\n> \n> To disable automatic issue enrichment, add the following to your `.coderabbit.yaml`:\n> ```yaml\n> issue_enrichment:\n>   auto_enrich:\n>     enabled: false\n> ```\n> </dd>\n> </dl>\n> </details>\n> \n> 💬 Have feedback or questions? Drop into our [discord](https://discord.gg/coderabbit)!"

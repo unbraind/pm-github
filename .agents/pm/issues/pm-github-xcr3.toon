@@ -6,8 +6,8 @@ status: closed
 priority: 1
 tags[2]: changelog-unreleased,"gh:unbraind/pm-github#226"
 created_at: "2026-11-18T09:38:46.683Z"
-updated_at: "2026-12-26T13:07:28.954Z"
-closed_at: "2026-12-26T06:48:00.297Z"
+updated_at: "2026-12-26T14:29:55.833Z"
+closed_at: "2026-11-19T02:27:30Z"
 completed_at: "2026-11-19T02:27:28.000Z"
 author: codex-sol
 release: v2026.11.19
@@ -155,6 +155,14 @@ docs[3]{path,scope}:
   docs/identity-ownership-inventory.md,project
   README.md,project
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Gated sync and closeout ran the caller’s changelog policy and checked the result before publication."
+github_close_reason: "Closed on GitHub as completed on 2026-11-19T02:27:30Z; closing PR https://github.com/unbraind/pm-github/pull/261 (\"Honor caller changelog policy in gated sync and closeout\")"
+github_closed_at: "2026-11-19T02:27:30Z"
+github_created_at: "2026-11-08T07:32:24Z"
+github_link_only: false
 github_number: 226
+github_release: v2026.11.19
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-11-19T02:27:30Z"
 github_url: "https://github.com/unbraind/pm-github/issues/226"
 body: ""

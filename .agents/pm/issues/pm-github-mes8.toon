@@ -6,8 +6,8 @@ status: closed
 priority: 2
 tags[4]: changelog-unreleased,ci,fixtures,"gh:unbraind/pm-github#202"
 created_at: "2026-11-02T09:17:17.491Z"
-updated_at: "2026-12-26T13:07:27.800Z"
-closed_at: "2026-11-14T08:49:25.506Z"
+updated_at: "2026-12-26T14:29:55.690Z"
+closed_at: "2026-11-06T20:49:51Z"
 completed_at: "2026-11-06T20:49:50.000Z"
 author: pi-glm
 release: 2026.11.11
@@ -35,6 +35,14 @@ tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
 docs[1]{path,scope}:
   docs/packed-fixture-lifecycle.md,project
 close_reason: "https://github.com/unbraind/pm-github/pull/223 merged 2026-11-06T20:49:50Z; merge SHA 300e115242b4ebbe52f7e7437116517d2221c787; PR head 0c9525292b4baa6d90c7f85d841b0a9eb50f2a00. Delivered: Shared fixture ownership starts before setup, awaits fixture writers and preserves primary test failures through teardown, with Node/Bun and independent revert proofs. Green at that head: test (22), codeql, test (26), bun-release (22), bun-release (26), CodeQL, CodeRabbit, semgrep-cloud-platform/scan. Other check outcomes: verified-auto-merge: SKIPPED; verified-auto-merge: SKIPPED; verified-auto-merge: SKIPPED; verified-auto-merge: SKIPPED; audit-armed-requests: SKIPPED; audit-armed-requests: SKIPPED; audit-armed-requests: SKIPPED; audit-armed-requests: SKIPPED; cubic · AI code reviewer: NEUTRAL; Sourcery review: SKIPPED (not counted as green)."
+github_close_reason: "Closed on GitHub as completed on 2026-11-06T20:49:51Z; closing PR https://github.com/unbraind/pm-github/pull/223 (\"Await packed fixture writers and preserve cleanup failures\")"
+github_closed_at: "2026-11-06T20:49:51Z"
+github_created_at: "2026-10-30T09:36:20Z"
+github_link_only: false
 github_number: 202
+github_release: v2026.11.11
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-26T12:58:48Z"
 github_url: "https://github.com/unbraind/pm-github/issues/202"
 body: ""
