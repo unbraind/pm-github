@@ -1,0 +1,25 @@
+id: pm-github-github-ee4d59c27b67-138
+title: Closeout must not close items when required-check metadata is unavailable (GITHUB_TOKEN cannot read branch protection)
+description: "GH issue #138: https://github.com/unbraind/pm-github/issues/138 · author @unbraind · state reason completed · created 2026-10-16T13:40:45Z · updated 2026-10-16T22:35:18Z"
+type: Issue
+status: closed
+priority: 2
+tags[2]: "gh:unbraind/pm-github#138","github_author:unbraind"
+created_at: "2026-10-16T13:40:45Z"
+updated_at: "2026-12-26T14:01:27.183Z"
+closed_at: "2026-10-16T22:35:18Z"
+completed_at: "2026-10-16T22:35:18Z"
+author: pm-github
+release: v2026.10.19
+close_reason: "Closed on GitHub as completed on 2026-10-16T22:35:18Z; closing PR https://github.com/unbraind/pm-github/pull/140 (\"Never close items on unverified required checks when branch-protection metadata is unavailable\")"
+github_close_reason: "Closed on GitHub as completed on 2026-10-16T22:35:18Z; closing PR https://github.com/unbraind/pm-github/pull/140 (\"Never close items on unverified required checks when branch-protection metadata is unavailable\")"
+github_closed_at: "2026-10-16T22:35:18Z"
+github_created_at: "2026-10-16T13:40:45Z"
+github_link_only: false
+github_number: 138
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-10-16T22:35:18Z"
+github_url: "https://github.com/unbraind/pm-github/issues/138"
+body: "## Finding (raised by CodeRabbit on the closeout caller in unbraind/pm-lint#9)\n\nThe reusable closeout workflow grants `checks: read`. GitHub Actions has no `administration` permission key, so `GITHUB_TOKEN` cannot read branch-protection or ruleset metadata. When that metadata is unavailable, `closeout.ts` uses its fallback: it accepts a head when at least one completed run exists and every observed conclusion is `success`, `neutral` or `skipped`. That does **not** prove every *required* context ran. The workflow rejects `head_evidence_unavailable`, but not this fallback result.\n\n**Consequence:** a scheduled closeout can open or update a closeout PR for a merged PR whose required check never ran or is unverified.\n\n## Expected\n\nWhen required-check metadata is unavailable, the closeout must not treat the observed check runs as proof:\n- either make the row ineligible with a typed reason (e.g. `required_checks_unverified`) that the workflow treats like `head_evidence_unavailable`;\n- or require an explicit, caller-declared list of required contexts (a workflow input) to verify against when protection metadata cannot be read.\n\nAdd tests for the metadata-unavailable path: a missing required context must refuse, and all declared contexts green must close.\n\n## Optional hardening (raised on unbraind/pm-ops#176)\n\nMove the caller template's write scopes from the workflow level to the `gated-closeout` job and keep a read-only workflow default (`permissions: {}` at the top)."

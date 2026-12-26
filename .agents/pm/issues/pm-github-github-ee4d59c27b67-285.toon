@@ -2,12 +2,15 @@ id: pm-github-github-ee4d59c27b67-285
 title: Importer refuses the whole sync when GitHub reports closed_at a few seconds after updated_at
 description: "GH issue #285: https://github.com/unbraind/pm-github/issues/285 · author @unbraind · created 2026-11-26T09:58:53Z · updated 2026-11-26T09:59:16Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-github#285","github_author:unbraind"
 created_at: "2026-11-26T09:58:53Z"
-updated_at: "2026-11-30T04:22:33.576Z"
+updated_at: "2026-12-26T13:56:15.857Z"
+closed_at: "2026-12-26T13:56:14.680Z"
+completed_at: "2026-11-30T06:20:54.000Z"
 author: pm-github
+release: v2026.11.30
 comments[5]{created_at,author,text}:
   "2026-11-29T19:53:53.729Z",codex-agent,"Reproduced on d3ef365. The recorded issue 140 and 44 timestamp pairs both raised invalid source lifetime at two seconds of positive skew. The linked preview job failed before apply. Issue 284 exercises the same guard. Test a five-second inclusive limit, strict creation ordering, exact source fidelity and write-free repeats."
   "2026-11-29T19:59:08.661Z",codex-agent,"Behavioral revert in a disposable source copy at d3ef365 with the new tests and rebuilt dist: 6 failed, 0 passed. The boundary, actionable refusal, mixed gated batch, GraphQL refresh, persisted plan and packed CLI cases each failed for the original lifetime rule or erased diagnostic. Separate mutations removed the upper bound, close-before-creation, update-before-creation and malformed-closure checks one at a time. Each produced Missing expected exception. Restored focused tests passed 5/5 through the linked pm command."
@@ -25,6 +28,7 @@ tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   "node --test --test-concurrency=1 --test-name-pattern=\"source lifetime skew|persisted fidelity in every recovery plan\" test/import-fidelity.test.ts test/refresh.test.ts",project,240,codex-agent,"2026-11-29T19:57:34.884Z",local_mutation,fix/tolerate-close-after-update-skew
 docs[1]{path,scope,note}:
   README.md,project,Source lifetime policy and retry instructions
+close_reason: Closed on GitHub as completed; #311 accepts a bounded skew between closing and the last update. First released in v2026.11.30.
 github_close_reason: ""
 github_closed_at: ""
 github_created_at: "2026-11-26T09:58:53Z"

@@ -1,0 +1,25 @@
+id: pm-github-github-ee4d59c27b67-314
+title: Migrate revision-bound closeout before upgrading the PM CLI SDK
+description: "GH issue #314: https://github.com/unbraind/pm-github/issues/314 · author @unbraind · state reason completed · created 2026-11-30T09:20:21Z · updated 2026-12-05T19:52:44Z"
+type: Issue
+status: closed
+priority: 2
+tags[2]: "gh:unbraind/pm-github#314","github_author:unbraind"
+created_at: "2026-11-30T09:20:21Z"
+updated_at: "2026-12-26T14:01:28.011Z"
+closed_at: "2026-12-05T19:52:44Z"
+completed_at: "2026-12-05T19:52:44Z"
+author: pm-github
+release: v2026.12.06
+close_reason: "Closed on GitHub as completed on 2026-12-05T19:52:44Z; closing PR https://github.com/unbraind/pm-github/pull/353 (\"Upgrade the PM SDK to 2026.12.5 and preserve guarded mutations\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-05T19:52:44Z; closing PR https://github.com/unbraind/pm-github/pull/353 (\"Upgrade the PM SDK to 2026.12.5 and preserve guarded mutations\")"
+github_closed_at: "2026-12-05T19:52:44Z"
+github_created_at: "2026-11-30T09:20:21Z"
+github_link_only: false
+github_number: 314
+github_release: ""
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-05T19:52:44Z"
+github_url: "https://github.com/unbraind/pm-github/issues/314"
+body: "The toolchain upgrade proposed in [#313](https://github.com/unbraind/pm-github/pull/313) makes the existing revision-bound closeout fixture close from a stale item snapshot. The current PM GitHub main pin is not affected in this comparison.\n\n- [Node 22 CI on #313](https://github.com/unbraind/pm-github/actions/runs/46381550426/job/141721601767) failed 82 tests across several suites. This issue concerns the three independently reproduced closeout cases, not an attribution of all 82 failures.\n- In isolated Linux copies with Node 22.22.0, current main `6d5a06aeb9fea3f61b9c37bafbe465f352741aac` with its locked SDK 2026.11.22 passed 6/6 existing snapshot cases. Candidate `fa39251e66f4e02470cbf1ebf41e089d5b8a07b1` with its lockfile passed 3/6. Holding main's consumer source and other toolchain packages fixed and selecting only installed SDK 2026.11.27 or 2026.11.30 in disposable fixtures also gave 3/6 for each; selecting 2026.11.22 on the candidate restored 6/6.\n- The retag case closes with the old PR rather than reselecting the new one, the criteria case records the old expected result rather than the peer's current criteria, and the second delivery claim case closes instead of holding for review. The fresh peer-close, comment, and link controls remained green.\n- Run the existing [snapshot fixtures](https://github.com/unbraind/pm-github/blob/6d5a06aeb9fea3f61b9c37bafbe465f352741aac/test/closeout-revision.test.ts) after a locked isolated install/build on Node 22: `node --experimental-strip-types --test --test-name-pattern='at snapshot' test/closeout-revision.test.ts`. The fixture uses temporary trackers and stubbed GitHub responses, no live repo writes.\n\nThe current implementation [registers a local revision callback before a nested extension-disabled close](https://github.com/unbraind/pm-github/blob/6d5a06aeb9fea3f61b9c37bafbe465f352741aac/closeout.ts#L753-L774). The SDK scope change is a plausible compatibility explanation, not a verified standalone SDK regression. [Core #1576](https://github.com/unbraind/pm-cli/issues/1576) describes the supported expected-revision direction. Please keep the current pin until closeout uses a supported revision-bound operation, or establish an equivalent fail-closed guard with the intended SDK.\n\nAcceptance: retain authoritative current-revision selection, one bounded retry, typed stale refusal without a close/history event when the revision or ownership still conflicts, and revision coverage for any dependent writes. Pass the snapshot, interleaving and packed closeout checks on the supported Node floors with the proposed SDK.\n\n---\n\n### GitHub comments (1)\n\n> **@unbraind** (2026-11-30T18:27:17Z)\n>\n> Independent verification on [#318](https://github.com/unbraind/pm-github/pull/318) at `22ba8cf6b6122640baa93a4fe4a31b464ca176a3`: substituting only SDK `2026.11.27` in an isolated Node `24.22.3` copy, all **114/114** cases in `test/closeout-revision.test.ts` passed. That includes the original stale retag, stale acceptance criteria, and second-claim failures. This does not cover the importer work in #317.\n> \n> The [Node 22 lane](https://github.com/unbraind/pm-github/actions/runs/46479469445/job/142062562255) passed. The [Node 26 lane](https://github.com/unbraind/pm-github/actions/runs/46479469445/job/142062563015) failed its release coverage gate: 99.98% global branch coverage against the required 100%. It identifies [`closeout.ts:801`](https://github.com/unbraind/pm-github/blob/22ba8cf6b6122640baa93a4fe4a31b464ca176a3/closeout.ts#L800-L808), the compatibility check for a conflict without a structured error code. A targeted test of that fallback and a green Node 26 release gate would close this verification gap without weakening the coverage threshold."
