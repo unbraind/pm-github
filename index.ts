@@ -6590,23 +6590,35 @@ export function parseBlockerReferences(text: string): ParsedBlockerReference[] {
 /**
  * Resolve hint-dependent references and deduplicate the result.
  *
- * `GH-N`, bare `#N`, and `name#N` references resolve against the first
- * applicable hint — the item's own `gh:owner/repo#N` provenance repo, then
- * `--repo`. A `name#N` short form resolves only when the name matches the
- * hint's repo segment (so `pm-cli#854` resolves against `unbraind/pm-cli`, but
- * `other#854` stays unresolved instead of guessing an owner). References that
- * resolve to the same `owner/repo#N` collapse to the first-seen form.
+ * `GH-N` and bare `#N` take the repository from the strongest evidence that
+ * exists: the issue that the item owns, then tags and full references in the
+ * same text that name exactly this number, then `--repo` and the other tags. A
+ * `name#N` short form accepts only repositories with that name, so `pm-cli#854`
+ * can resolve to `unbraind/pm-cli` while `other#854` never guesses an owner. If
+ * the evidence names several repositories, the reference stays unresolved,
+ * because asking a guessed one could report an open blocker as cleared. It is
+ * dropped only if each of these issues is the item itself or named in full.
+ * References that resolve to the same `owner/repo#N` collapse to the first-seen
+ * form.
  *
  * @param parsed - References from {@link parseBlockerReferences}.
- * @param itemRepo - The item's provenance repo hint (`owner/repo`), when it has one.
+ * @param itemRepo - Repository (`owner/repo`) of the issue that the item owns. Several, if its claims contradict each other.
  * @param fallbackRepo - The `--repo` hint, when given.
+ * @param cited - Issues that tags of the item reference without owning them.
+ * @param own - Issues (`owner/repo#N`) that are the item itself and never its blocker.
  * @returns Deduplicated references, sorted by repo then number for a deterministic report.
  */
 export function resolveBlockerReferences(
   parsed: readonly ParsedBlockerReference[],
-  itemRepo: string | undefined,
+  itemRepo: string | readonly string[] | undefined,
   fallbackRepo: string | undefined,
+  cited: readonly { readonly repo: string; readonly number: number }[] = [],
+  own: ReadonlySet<string> = new Set(),
 ): BlockerReference[] {
+  const validRepos = (repos: readonly (string | undefined)[]): string[] =>
+    repos.flatMap((hint) => hint !== undefined && GITHUB_REPO_SHAPE.test(hint) ? [hint.toLowerCase()] : []);
+  const owned = [...new Set(validRepos(typeof itemRepo === "string" ? [itemRepo] : itemRepo ?? []))];
+  const possible = validRepos([fallbackRepo, ...cited.map((citation) => citation.repo)]);
   const out: BlockerReference[] = [];
   const seen = new Set<string>();
   for (const ref of parsed) {
@@ -6617,12 +6629,16 @@ export function resolveBlockerReferences(
     }
     let repo = ref.repo;
     if (repo === undefined) {
-      for (const hint of [itemRepo, fallbackRepo]) {
-        if (hint === undefined || !GITHUB_REPO_SHAPE.test(hint)) continue;
-        if (ref.form === "short_repo_hash" && hint.split("/")[1]!.toLowerCase() !== ref.raw.split("#")[0]!.toLowerCase()) continue;
-        repo = hint.toLowerCase();
-        break;
-      }
+      // Take a repository only if it is the single candidate of the strongest evidence. Picking one of several could
+      // read a closed issue elsewhere and report an open blocker as cleared.
+      const evidence = ref.form === "short_repo_hash"
+        ? [owned.length === 1 ? owned : [], [...owned, ...possible]].map((repos) => repos.filter((hint) => hint.split("/")[1] === ref.raw.split("#")[0]!.toLowerCase()))
+        : [owned, validRepos([...cited, ...parsed].flatMap((named) => named.number === ref.number ? [named.repo] : [])), possible];
+      const candidates = new Set(evidence.find((repos) => repos.length > 0));
+      if (candidates.size === 1) [repo] = candidates;
+      // Nothing is left open if each candidate is the item itself or is named in full, and so checked on its own.
+      else if (candidates.size > 1 && [...candidates].every((candidate) => own.has(`${candidate}#${ref.number}`)
+        || parsed.some((named) => named.number === ref.number && named.repo?.toLowerCase() === candidate))) continue;
     }
     const key = repo === undefined
       ? (ref.form === "short_repo_hash" ? `unresolved:${ref.raw.toLowerCase()}` : `unresolved:#${ref.number}`)
@@ -6655,22 +6671,22 @@ export function collectBlockerReferences(item: BlockerPmItem, fallbackRepo: stri
   }
   if (item.blockedBy !== undefined) texts.push(item.blockedBy);
   if (item.blockedReason !== undefined) texts.push(item.blockedReason);
-  texts.push(item.description);
+  // The importer writes "GH issue #9: <url>". The link names the issue in full, so the number before it adds nothing.
+  texts.push(item.description.replace(/^GH (?:issue|PR) #(\d+): (?=https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\1(?!\d))/i, ""));
   for (const comment of item.comments) texts.push(comment.text);
-  const itemRepo = (() => {
-    for (const tag of item.tags ?? []) {
-      const provenance = parseProvenanceTag(tag);
-      if (provenance && GITHUB_REPO_SHAPE.test(provenance.repo)) return provenance.repo;
-    }
-    return undefined;
-  })();
+  const tagged = (item.tags ?? []).flatMap((tag) => {
+    const provenance = parseProvenanceTag(tag);
+    return provenance && GITHUB_REPO_SHAPE.test(provenance.repo) ? [{ repo: provenance.repo.toLowerCase(), number: provenance.number }] : [];
+  });
   const parsed = texts.flatMap((text) => parseBlockerReferences(text));
   const ownership = buildGithubOwnershipIndex(peers);
   const own = ownershipStateOf(ownership, item);
   // This is a read-only self filter, not an authorization to mutate an owner.
   // An item disputing its own identity must not stop other blockers from being checked.
   const ownKeys = new Set(own.claims.length > 1 ? own.owners : githubOwnedIdentityKeys(item, ownership));
-  return resolveBlockerReferences(parsed, itemRepo, fallbackRepo).filter((ref) => !ownKeys.has(ref.key));
+  // A tag alone may only cite an issue elsewhere. It names the item's repository when the item also owns an issue there.
+  const owned = [...own.owners, ...own.claims].map((key) => key.slice(0, key.lastIndexOf("#")));
+  return resolveBlockerReferences(parsed, owned, fallbackRepo, tagged, ownKeys).filter((ref) => !ownKeys.has(ref.key));
 }
 
 /** Classify external dependency targets that explicitly name GitHub issues or PRs. */

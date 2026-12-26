@@ -423,7 +423,11 @@ Verdicts are `cleared` (all references closed or merged), `partially_cleared`
 (some cleared), `still_blocked` (open blockers, none cleared), and `unresolvable`
 (no references or only unknown states). GitHub hides nonexistent and inaccessible
 private references alike: both can appear as `not_found`. Explicit permission
-errors remain `error` and cannot clear a blocker. Prose URLs accept matching Markdown emphasis, code spans, autolinks, links, parentheses and trailing punctuation. Unsupported or malformed HTTP URLs remain visible as `form: unparsed_url`, `state: unparsed`, without an invented issue number. Their path/query fragments never become shorter references, and they prevent a fully cleared verdict or cleared annotation. Reference tags do not exclude a blocker as self; only resolved import ownership does. Structured identity fields still require complete URLs.
+errors remain `error` and cannot clear a blocker. A bare `#N` is resolved
+against the issue that the item owns. Without one, it needs a `gh:owner/repo#N`
+tag or a full reference in the same item that names this number, or a single
+possible repository from `--repo` and the tags. Otherwise it stays `unresolved`
+and cannot clear a blocker; write `owner/repo#N` to settle it. Prose URLs accept matching Markdown emphasis, code spans, autolinks, links, parentheses and trailing punctuation. Unsupported or malformed HTTP URLs remain visible as `form: unparsed_url`, `state: unparsed`, without an invented issue number. Their path/query fragments never become shorter references, and they prevent a fully cleared verdict or cleared annotation. Reference tags do not exclude a blocker as self; only resolved import ownership does. Structured identity fields still require complete URLs.
 
 Exit **0** means nothing cleared, **4** means at least one item has a cleared or
 partially cleared blocker, **1** means a query/comment failure (takes precedence
