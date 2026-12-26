@@ -248,6 +248,23 @@ test("collectBlockerReferences ignores shared tags and only excludes contradicto
     .map(ref => ref.key), ["unbraind/pm-cli#1", "unbraind/pm-cli#854", "unbraind/pm-web#2", "unbraind/pm-web#854"]);
 });
 
+test("a bare number is only resolved when its repository is certain", () => {
+  const item: github.BlockerPmItem = { id: "fixture-reference", title: "Blocked", status: "blocked", description: "", dependencies: [], comments: [],
+    tags: ["gh:a/r#7"], blockedReason: "Blocked by #2 and GH-7" };
+  const keys = (overrides: Partial<github.BlockerPmItem>, repo?: string) => github.collectBlockerReferences({ ...item, ...overrides }, repo).map(ref => ref.key);
+  assert.deepEqual(keys({}, "b/r").sort(), ["a/r#7", "unresolved:#2"], "the tag cites #7 itself; #2 could be in either repository");
+  assert.deepEqual(keys({ blockedReason: "Blocked by d/r#2; #2 is still open" }, "b/r"), ["d/r#2"], "the text names #2 in full");
+  assert.deepEqual(keys({}, "A/R"), ["a/r#2", "a/r#7"], "tag and --repo agree");
+  assert.deepEqual(keys({}), ["a/r#2", "a/r#7"], "one cited repository and no other hint");
+  assert.deepEqual(keys({ tags: ["gh:a/r#7", "gh:b/r#8"] }).sort(), ["a/r#7", "unresolved:#2"], "two cited repositories");
+  assert.deepEqual(keys({ tags: ["ordinary"] }, "b/r"), ["b/r#2", "b/r#7"], "only --repo");
+  const owned = { github_url: "https://github.com/c/r/issues/9" };
+  assert.deepEqual(keys(owned, "b/r"), ["c/r#2", "c/r#7"], "the owned issue decides");
+  assert.deepEqual(keys({ ...owned, tags: ["gh:a/r#7", "gh:c/r#9"] }, "b/r"), ["c/r#2", "c/r#7"], "also when a reference tag comes first");
+  // A short name says which repository it means, so any hint with that name may complete it.
+  assert.deepEqual(keys({ tags: ["gh:a/other#7"], blockedReason: "other#4" }, "b/r"), ["a/other#4"]);
+});
+
 test("selectBlockerCandidates keeps blocked items and external blocked_by dependencies, nothing else", () => {
   const item = (overrides: Partial<github.BlockerPmItem>): github.BlockerPmItem => ({
     id: "fixture-x",
