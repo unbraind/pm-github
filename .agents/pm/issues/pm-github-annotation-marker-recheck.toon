@@ -6,7 +6,7 @@ status: closed
 priority: 1
 tags[3]: changelog-unreleased,"gh:unbraind/pm-github#337","gh:unbraind/pm-github#342"
 created_at: "2026-12-04T15:29:15.349Z"
-updated_at: "2026-12-26T06:36:54.105Z"
+updated_at: "2026-12-26T13:07:39.704Z"
 closed_at: "2026-12-26T06:36:54.041Z"
 completed_at: "2026-12-04T18:24:14.000Z"
 author: codex-sol
@@ -43,4 +43,6 @@ docs[3]{path,scope,note}:
   docs/identity-ownership-inventory.md,project,Generated source anchors revalidated after the importer edit
   README.md,project,Native comment annotation and gated import behavior
 close_reason: "Duplicate of the entry for this item, which the changelog already lists. Plain and atomic imports rechecked comment markers and refused a relocated annotation before writing it."
+github_number: 337
+github_url: "https://github.com/unbraind/pm-github/issues/337"
 body: ""

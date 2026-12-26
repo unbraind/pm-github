@@ -6,7 +6,7 @@ status: closed
 priority: 1
 tags[4]: changelog-unreleased,"gh:unbraind/pm-github#168",sync,workflow
 created_at: "2026-10-24T05:12:10.201Z"
-updated_at: "2026-10-24T23:10:59.553Z"
+updated_at: "2026-12-26T13:07:21.025Z"
 closed_at: "2026-10-24T21:45:45.339Z"
 completed_at: "2026-10-24T06:01:04.000Z"
 author: codex-agent
@@ -58,4 +58,6 @@ tests[4]:
 docs[1]{path,scope}:
   README.md,project
 close_reason: "https://github.com/unbraind/pm-github/pull/173, merged 2026-10-24T06:01:04Z, merge f4c29e8391462d03be4c3303e8309ece7864c025: Restores workflow-owned setup artifacts before tracker publication and proves only authorized tracker/changelog changes are published."
+github_number: 168
+github_url: "https://github.com/unbraind/pm-github/issues/168"
 body: ""

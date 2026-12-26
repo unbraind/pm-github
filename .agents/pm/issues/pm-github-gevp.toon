@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags[7]: ci,dependencies,fixtures,"gh:unbraind/pm-github#194","gh:unbraind/pm-github#199",migration,sdk
 created_at: "2026-11-02T09:17:16.438Z"
-updated_at: "2026-11-14T10:06:57.617Z"
+updated_at: "2026-12-26T13:07:26.854Z"
 closed_at: "2026-11-14T08:49:42.207Z"
 completed_at: "2026-11-05T07:27:33.000Z"
 author: pi-glm
@@ -40,4 +40,6 @@ docs[3]{path,scope}:
   docs/toolchain-1104-validation.md,project
   README.md,project
 close_reason: "https://github.com/unbraind/pm-github/pull/194 merged 2026-11-05T07:27:33Z; merge SHA 650797d569e4a50ea98945c2f2dda389cd6c0eb7; PR head 943e5403860b731970275f4063a08e34ee614b81. Delivered: Minimum-SDK consumer fixture isolates runtime dependencies and the declared CLI floor from incompatible development-tool peer dependencies. Green at that head: test (22), codeql, test (26), bun-release (22), bun-release (26), CodeQL, semgrep-cloud-platform/scan. Other check outcomes: CodeRabbit: SKIPPED; Sourcery review: SKIPPED (not counted as green)."
+github_number: 199
+github_url: "https://github.com/unbraind/pm-github/issues/199"
 body: ""
