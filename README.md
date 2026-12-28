@@ -1299,6 +1299,12 @@ updates:
           - "unbraind/pm-github/*"
 ```
 
+pm-github is versioned by the calendar, so the first release of a year reads as
+a semver-major update. If these pull requests should merge by themselves, allow
+the group: `extra-allowed-groups: pm-github-workflows` in the
+[verified auto-merge](#verified-dependabot-auto-merge), or a condition on the
+dependency names in a workflow of your own.
+
 Let a test hold the pair together. [The one in pm-csv](https://github.com/unbraind/pm-csv/blob/main/test/pm-github-callers.test.ts)
 reads both callers and refuses different releases, a pin without its release
 comment, a release that is too old for the caller's pm CLI, and a missing group.
