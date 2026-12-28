@@ -25,10 +25,10 @@ Status sync and export updates use explicit upstream ownership too. Shared refer
 ## Installation
 
 ```bash
-pm install npm:pm-github --global
+pm package install npm:pm-github --global
 ```
 
-> The `npm:` prefix is required. A bare `pm install pm-github` resolves only a local
+> The `npm:` prefix is required. A bare `pm package install pm-github` resolves only a local
 > directory or a bundled alias, never the registry, and a
 > `github.com/unbraind/pm-github` source cannot work either — pm copies a GitHub
 > source as-is without building it, and this repository does not commit `dist/`.
@@ -1282,6 +1282,27 @@ the caller's npm lockfile and both workflow SHAs (and matching tag comments)
 in the same change. Remove any stale `pm-github-version` hold. If the workflows
 refuse the new CLI, remove or update the `pm-github-version` hold that selected
 the release, or move the workflow pin to a release that supports it.
+
+Dependabot can move both pins in one pull request. Without a group it opens one
+for each workflow, and a check that wants both on one release refuses each of
+them. Add the group to the `github-actions` entry of `.github/dependabot.yml`:
+
+```yaml
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      pm-github-workflows:
+        patterns:
+          - "unbraind/pm-github/*"
+```
+
+Let a test hold the pair together. [The one in pm-csv](https://github.com/unbraind/pm-csv/blob/main/test/pm-github-callers.test.ts)
+reads both callers and refuses different releases, a pin without its release
+comment, a release that is too old for the caller's pm CLI, and a missing group.
+Do not compare with one fixed SHA: then every update fails.
 
 Both workflows check the actual caller-local `pm --version` immediately after
 `npm ci`, before installing the extension, previewing the sync, or applying
