@@ -849,8 +849,9 @@ export function buildProjectPullPlan(
     }
     const status = nativeProjectStatus(pm, statuses);
     if (status.value === toStatus || meansStatus(pi.statusName, status.value, { statusMap, statuses })) continue;
-    // Finished work cannot be closed once more, whichever column the map names for it.
-    if (githubStatusIsTerminal(status.value, statuses) && githubStatusKind(status.value, statuses) === githubStatusKind(toStatus, statuses)) continue;
+    // Finished work cannot be closed once more, whichever column the map names for it. It can still get another finished status.
+    const role = githubStatusKind(toStatus, statuses);
+    if (githubStatusIsTerminal(status.value, statuses) && githubStatusKind(status.value, statuses) === role && canonicalGithubStatus(role, statuses) === toStatus) continue;
     const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
     projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
