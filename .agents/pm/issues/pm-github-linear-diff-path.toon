@@ -1,0 +1,25 @@
+id: pm-github-linear-diff-path
+title: A long path in an issue holds up the sync
+description: "After a repeated import, the failure message names the first item file of the diff. The pattern tried each slash as a start, so an issue with 65,000 characters of /a/a/a held the job for nine seconds. GitHub accepts issues of that length from everybody."
+type: Issue
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-28T21:33:37.219Z"
+updated_at: "2026-12-28T21:45:56.659Z"
+closed_at: "2026-12-28T21:33:44.907Z"
+completed_at: "2026-12-28T21:33:44.907Z"
+author: claude-orchestrator
+estimated_minutes: 30
+acceptance_criteria: A long hostile text is read in one pass; ordinary texts give the same result; a test fails with the earlier pattern
+repro_steps: "Run the test with the earlier pattern: it takes nine seconds for 65,000 characters."
+resolution: "Every path of the diff is read once, and the last item file in it is named. A changelog label without a link is taken as a whole."
+expected_result: "The time grows with the length of the text, not with its square."
+actual_result: "A diff with 65,536 characters of path is read in milliseconds, and the item behind it is named (test/scheduled-refusals.test.ts)."
+files[2]{path,scope}:
+  test/scheduled-refusals.test.ts,project
+  workflow-diagnostic.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/scheduled-refusals.test.ts,project,240,claude-orchestrator,"2026-12-28T21:33:43.729Z",local_mutation,fix/linear-patterns
+close_reason: "Every path of the diff is read once, and the last item file in it is named. A changelog label without a link is taken as a whole."
+body: ""

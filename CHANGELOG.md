@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A long path in an issue holds up the sync ([pm-github-linear-diff-path](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-linear-diff-path.toon))
 - A push leaves a card in a column that says the same ([pm-github-board-same-status](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-board-same-status.toon))
 
 ### Other
