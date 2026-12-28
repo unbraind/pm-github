@@ -361,11 +361,12 @@ export function mapOptionNameToPmStatus(
 /**
  * Whether a board column already says what the status of an item says. A board can have several columns for one pm status,
  * such as "In Review" beside "In Progress", and a tracker several statuses with the role of one column. Only people know
- * which of them is right. A status that `--status-map` names has exactly one column.
+ * which of them is right. A status or a column that `--status-map` names belongs to its partner alone.
  */
 function meansStatus(optionName: string | undefined, status: string, { statusMap, statuses }: PushPlanOptions): boolean {
   const own = canonicalGithubStatus(status, statuses), shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
-  return shown !== undefined && mappedOption(own, statusMap, statuses) === undefined && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
+  const mapped = mappedOption(own, statusMap, statuses) !== undefined || [...statusMap?.values() ?? []].some(name => normalizeName(name) === normalizeName(optionName ?? ""));
+  return shown !== undefined && !mapped && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
 }
 
 // ---------------------------------------------------------------------------

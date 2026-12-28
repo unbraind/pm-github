@@ -303,6 +303,7 @@ test("buildProjectPushPlan: a card stays in a column that means the status of it
   assert.deepEqual([["In Review", "in_progress"], ["Backlog", "open"], ["Waiting", "on_ice"]].map(([column, status]) => action(column, status!)), ["noop", "noop", "noop"]);
   assert.deepEqual([["In Review", "closed"], ["Backlog", "in_progress"], [undefined, "open"]].map(([column, status]) => action(column, status!)), ["Done", "In Progress", "Todo"]);
   assert.deepEqual([action("Blocked", "on_ice", new Map([["on_ice", "Waiting"]])), action("In Review", "in_progress", new Map([["in-progress", "In Progress"]]))], ["Waiting", "In Progress"], "a map names one column for a status");
+  assert.equal(action("Waiting", "blocked", new Map([["on_ice", "waiting"]])), "Blocked", "and keeps this column for that status");
   const item = { id: "pm-1", title: "X", status: "open", tags: [] };
   const draft: ProjectItem = { id, statusOptionId: "Backlog", statusName: "Backlog", content: { typename: "DraftIssue", title: "X", body: projectDraftBody(REF, item) } };
   const [recovered] = buildProjectPushPlan([item], REF, [draft], field).entries;
