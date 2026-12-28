@@ -9789,7 +9789,7 @@ export default defineExtension({
       description:
         "Push pm item status changes back to GitHub: close/reopen the linked " +
         "issue (resolved through explicit GitHub provenance) to match the pm " +
-        "item's status. Requires a GitHub token and explicit --repo. Use --dry-run " +
+        "item's status. Requires a GitHub token and the repository, as --repo or as the first argument. Use --dry-run " +
         "to preview the plan without mutating anything.",
       intent: "sync pm item status to the linked GitHub issue state",
       examples: [
@@ -9800,7 +9800,7 @@ export default defineExtension({
       flags: SYNC_FLAGS,
       failure_hints: [
         "Set GITHUB_TOKEN/GH_TOKEN or run `gh auth login` (sync mutates remote issues).",
-        "Pass --repo <owner/repo> explicitly; sync never guesses the target repo.",
+        "Pass <owner/repo> as --repo or as the first argument; sync never guesses the target repo.",
         "Use --ids <pm-1,pm-2> to scope sync; unknown IDs fail fast to avoid silent misses.",
         "Link items with github_url; gh: tags remain references.",
         "Use --dry-run to preview the close/reopen plan before pushing.",
