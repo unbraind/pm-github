@@ -485,8 +485,8 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
 
 /** Item reference forms a published changelog section can list an item in. */
 const CHANGELOG_ITEM_REFERENCE_PATTERNS = [
-  // pm-changelog's `([id](...))` item link: the label carries the full item id.
-  /\[([^\]\n]+)\]\(/g,
+  // pm-changelog's `([id](...))` item link: the label carries the full item id. No bracket inside, so a row of brackets stays cheap.
+  /\[([^[\]\n]+)\]\(/g,
   // The canonical `.toon` blob-link target names the item file.
   /\/(\w[\w.-]*)\.toon(?![\w.-])/g,
   // pm-changelog's plain `(id)` label style falls back to a parenthesized id.

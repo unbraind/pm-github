@@ -259,3 +259,14 @@ test("public workflow diagnostic command reads private files and tolerates missi
     assert.match(readWorkflowFailure(report, error, diff).reason, /stderr failure/);
   }
 }));
+
+test("a long path in an issue does not hold up the failure message, and the item is still named", () => {
+  const named = (diff: string) => /changed ([\w-]+)/.exec(workflowFailure({}, diff))?.[1];
+  assert.equal(named("--- a/.agents/pm/issues/fixture-1.toon\n+++ b/.agents/pm/issues/fixture-1.toon\n+status: closed"), "fixture-1");
+  assert.equal(named("+see /a.toon/fixture-2.toon and /fixture-3.toon"), "fixture-2", "the last file of the first path counts");
+  assert.equal(named("+no item/here.toonx"), "tracker");
+  // GitHub accepts 65,536 characters in an issue. The earlier pattern took nine seconds for this one.
+  const started = performance.now();
+  assert.equal(named(`+${"/a".repeat(32_768)}\n+++ b/issues/fixture-4.toon`), "fixture-4");
+  assert.ok(performance.now() - started < 2_000);
+});

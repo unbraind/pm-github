@@ -79,10 +79,19 @@ function receipt(file: string | undefined): string {
   try { return readFileSync(file!, "utf8"); } catch { return ""; }
 }
 
+/** Name the first item file of a diff. The text of an issue can be in it, so every path is read once: a pattern that tries each slash as a start takes seconds for a long one. */
+function changedItem(diff: string): string | undefined {
+  for (const [path] of diff.matchAll(/\/(?:[^/\s]+\/)*[^/\s]*/g)) {
+    const file = [...path.matchAll(/\/([a-zA-Z0-9_-]+)\.toon\b/g)].at(-1);
+    if (file) return file[1];
+  }
+  return undefined;
+}
+
 /** Pick one actionable failure; the workflow privacy-scans the resulting text before logging it. */
 export function workflowFailure(report: Record<string, unknown>, diff = ""): string {
   if (diff) {
-    const item = /\/(?:[^/\s]+\/)*([a-zA-Z0-9_-]+)\.toon\b/.exec(diff)?.[1];
+    const item = changedItem(diff);
     const field = /^[+-]([a-z][a-z0-9_]*):/m.exec(diff)?.[1];
     return `Repeat import changed ${item ?? "tracker state"}${field ? ` field ${field}` : ""}; retry with the current pm-github release and inspect concurrent source changes. No branch was published.`;
   }
