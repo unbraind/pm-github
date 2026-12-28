@@ -716,8 +716,9 @@ test("runSync rejects a missing --repo with a usage error", async () => {
 test("runSync rejects --ids with no values", async () => {
   const ext = await harnessPromise;
   await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
-    await assert.rejects(
-      ext.runCommand({ command: "github sync", options: { repo: "a/b", ids: "" }, global: { json: true } }),
+    // The repository can also be the first argument.
+    for (const call of [{ options: { repo: "a/b", ids: "" } }, { args: ["a/b"], options: { ids: "" } }]) await assert.rejects(
+      ext.runCommand({ command: "github sync", ...call, global: { json: true } }),
       (err: unknown) => err instanceof Error && /--ids requires/.test(err.message),
     );
   });
