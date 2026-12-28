@@ -485,8 +485,9 @@ export function matchImportedIssue(items: readonly PmItem[], issue: GhIssue, _ta
 
 /** Item reference forms a published changelog section can list an item in. */
 const CHANGELOG_ITEM_REFERENCE_PATTERNS = [
-  // pm-changelog's `([id](...))` item link: the label carries the full item id. No bracket inside, so a row of brackets stays cheap.
-  /\[([^[\]\n]+)\]\(/g,
+  // pm-changelog's `([id](...))` item link: the label carries the full item id.
+  // A label without a link is taken as a whole too, or each bracket in a row of them is tried again.
+  /\[(?:([^\]\n]+)\]\(|[^\]\n]+)/g,
   // The canonical `.toon` blob-link target names the item file.
   /\/(\w[\w.-]*)\.toon(?![\w.-])/g,
   // pm-changelog's plain `(id)` label style falls back to a parenthesized id.
@@ -538,7 +539,7 @@ function changelogReleaseSection(markdown: string, tag: string): string | undefi
 function changelogItemReferences(markdown: string): ReadonlySet<string> {
   const references = new Set<string>();
   for (const pattern of CHANGELOG_ITEM_REFERENCE_PATTERNS) {
-    for (const match of markdown.matchAll(pattern)) references.add(match[1]!);
+    for (const match of markdown.matchAll(pattern)) if (match[1] !== undefined) references.add(match[1]);
   }
   for (const match of markdown.matchAll(CHANGELOG_ISSUE_URL_PATTERN)) references.add(match[0].toLowerCase());
   return references;
