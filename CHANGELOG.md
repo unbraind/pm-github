@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Describe the declarations that the docstring check did not see ([pm-github-docstrings-after-interfaces](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-docstrings-after-interfaces.toon))
+
+### Closed
+
+- Closed: Daily gated issue sync is failing ([pm-github-github-ee4d59c27b67-455](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-455.toon))
+
 ## 2026.12.27 - 2026-12-27
 
 ### Fixed

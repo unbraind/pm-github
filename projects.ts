@@ -37,17 +37,23 @@ export interface ProjectRef {
   number: number;
 }
 
+/** One choice of the board's Status field. Status writes need `id`; `name` is what
+ * the candidate lists and a `--status-map` are matched against, case-insensitively. */
 export interface ProjectStatusOption {
   id: string;
   name: string;
 }
 
+/** The board's single-select Status field and its choices. A board without one
+ * yields `undefined`, and status is then neither pushed nor pulled. */
 export interface ProjectStatusField {
   id: string;
   name: string;
   options: ProjectStatusOption[];
 }
 
+/** Which kind of account owns a board. The list query asks for the user and the
+ * organization side of a login in one request and reports the side that exists. */
 export type ProjectOwnerType = "user" | "organization";
 
 /**
@@ -69,6 +75,9 @@ export interface ProjectMeta {
   statusField?: ProjectStatusField;
 }
 
+/** What a project card points at: an issue, a pull request, a draft note or content
+ * this package does not recognize. Draft notes have no repo or number; cards with
+ * `Unknown` content are left alone by import. */
 export interface ProjectItemContent {
   typename: "DraftIssue" | "Issue" | "PullRequest" | "Unknown";
   title: string;
@@ -85,6 +94,9 @@ export interface ProjectItemContent {
   repo?: string;
 }
 
+/** Board-side state of one card, as observed when a plan is built. It is kept with
+ * each planned entry and compared with the live card before the write, so a
+ * status changed on the board in the meantime is not overwritten blindly. */
 export interface BoardStatus {
   /** Board item modification time, when available. */
   updatedAt?: string;
@@ -94,14 +106,16 @@ export interface BoardStatus {
   statusName?: string;
 }
 
+/** One card of a Projects v2 board. `id` is the stable key that re-syncs on: it is
+ * stored hex-encoded in the item's `gh-project:` provenance tag. */
 export interface ProjectItem extends BoardStatus {
   /** ProjectV2Item node id — the stable idempotency key. */
   id: string;
   content: ProjectItemContent;
 }
 
-// A minimal pm item shape (mirrors the one in index.ts; duplicated to keep this
-// module independent of command handlers).
+/** A minimal pm item shape (mirrors the one in index.ts; duplicated to keep this
+ * module independent of command handlers). */
 export interface PmItemLike {
   [key: string]: unknown;
   id?: string;
@@ -116,11 +130,12 @@ export interface PmItemLike {
 // Reference parsing
 // ---------------------------------------------------------------------------
 
-// Accept the human shorthand `owner/number` (and the tolerant `owner#number`),
-// or a full Projects v2 URL:
-//   https://github.com/orgs/<owner>/projects/<n>
-//   https://github.com/users/<owner>/projects/<n>
-// Returns undefined for anything unparseable so callers can fail fast.
+/** Accept the human shorthand `owner/number` (and the tolerant `owner#number`),
+ * or a full Projects v2 URL:
+ *   https://github.com/orgs/<owner>/projects/<n>
+ *   https://github.com/users/<owner>/projects/<n>
+ * Returns undefined for anything unparseable so callers can fail fast. The
+ * owner is taken from the URL path, so a board URL never depends on its title. */
 export function parseProjectRef(input: string | undefined): ProjectRef | undefined {
   if (!input) return undefined;
   const raw = input.trim();
@@ -145,18 +160,18 @@ export function parseProjectRef(input: string | undefined): ProjectRef | undefin
 // Provenance tags (idempotency keys)
 // ---------------------------------------------------------------------------
 
-// A ProjectV2Item node id (e.g. `PVTI_lAHOABGZtc4BdHj8zGYf8pU`) is CASE
-// SENSITIVE, but pm normalizes tag values to lowercase — storing the raw id in a
-// tag corrupts it, breaking idempotency (a re-sync would duplicate the item) and
-// pull (a linked item would look unlinked). To survive that round-trip losslessly
-// we hex-encode the id inside the tag; hex is `[0-9a-f]` so lowercasing is a
-// no-op. This is the difference between "no data loss" and silent double-adds.
+/** A ProjectV2Item node id (e.g. `PVTI_lAHOABGZtc4BdHj8zGYf8pU`) is CASE
+ * SENSITIVE, but pm normalizes tag values to lowercase — storing the raw id in a
+ * tag corrupts it, breaking idempotency (a re-sync would duplicate the item) and
+ * pull (a linked item would look unlinked). To survive that round-trip losslessly
+ * we hex-encode the id inside the tag; hex is `[0-9a-f]` so lowercasing is a
+ * no-op. This is the difference between "no data loss" and silent double-adds. */
 export function encodeItemId(id: string): string {
   return Buffer.from(id, "utf8").toString("hex");
 }
 
-// Decode a hex-encoded project item id back to its original GraphQL id;
-// returns undefined for malformed (empty, odd-length, non-hex) input.
+/** Decode a hex-encoded project item id back to its original GraphQL id;
+ * returns undefined for malformed (empty, odd-length, non-hex) input. */
 export function decodeItemId(encoded: string): string | undefined {
   if (encoded.length === 0 || encoded.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(encoded)) {
     return undefined;
@@ -165,17 +180,17 @@ export function decodeItemId(encoded: string): string | undefined {
   return Buffer.from(encoded, "hex").toString("utf8");
 }
 
-// The project link rides on a machine-parseable tag, like the issue provenance
-// tag (`gh:owner/repo#N`). The node id is hex-encoded (see above) so it survives
-// pm's lowercasing; a re-import/re-sync then finds the existing pm item and the
-// existing project item instead of duplicating either side.
+/** The project link rides on a machine-parseable tag, like the issue provenance
+ * tag (`gh:owner/repo#N`). The node id is hex-encoded (see above) so it survives
+ * pm's lowercasing; a re-import/re-sync then finds the existing pm item and the
+ * existing project item instead of duplicating either side. */
 export function projectItemTag(ref: ProjectRef, itemId: string): string {
   return `gh-project:${ref.owner.toLowerCase()}/${ref.number}#${encodeItemId(itemId)}`;
 }
 
-// Parse a `gh-project:owner/number#hexItemId` provenance tag into its parts,
-// rejecting non-string tags and malformed encodings. Returns undefined when the
-// tag is not a project-item provenance tag.
+/** Parse a `gh-project:owner/number#hexItemId` provenance tag into its parts,
+ * rejecting non-string tags and malformed encodings. Returns undefined when the
+ * tag is not a project-item provenance tag. */
 export function parseProjectItemTag(
   tag: string,
 ): { owner: string; number: number; itemId: string } | undefined {
@@ -187,8 +202,8 @@ export function parseProjectItemTag(
   return { owner: m[1].toLowerCase(), number: Number(m[2]), itemId };
 }
 
-// Reuse of the issue provenance format so a project item that wraps a real
-// GitHub issue can also carry a `gh:owner/repo#N` tag (dual linkage).
+/** Reuse of the issue provenance format so a project item that wraps a real
+ * GitHub issue can also carry a `gh:owner/repo#N` tag (dual linkage). */
 export function issueProvenanceTag(repo: string, number: number): string {
   return `gh:${repo.toLowerCase()}#${number}`;
 }
@@ -197,9 +212,10 @@ export function issueProvenanceTag(repo: string, number: number): string {
 // Status mapping (pm status  <->  Project "Status" single-select option)
 // ---------------------------------------------------------------------------
 
-// Canonical pm statuses we know how to place on a board, mapped to an ordered
-// list of candidate Status-option names (matched case-insensitively against the
-// project's ACTUAL options). First match wins; if none match we skip the write.
+/** Canonical pm statuses we know how to place on a board, mapped to an ordered
+ * list of candidate Status-option names (matched case-insensitively against the
+ * project's ACTUAL options). First match wins; if none match we skip the write,
+ * because a guessed option would put the item in the wrong column. */
 export const DEFAULT_STATUS_CANDIDATES: Record<string, string[]> = {
   draft: ["Draft", "Backlog", "Todo", "To Do"],
   open: ["Todo", "To Do", "Backlog", "New", "Open", "Triage", "Ready"],
@@ -531,6 +547,10 @@ export interface PushPlan {
   statusSkipped: Array<{ pmId: string; title: string; status: string }>;
 }
 
+/** Switches and extra inputs of the push plan. `corpus` supplies the unselected
+ * peers when a command plans only some items, so ownership conflicts with items
+ * outside the selection are still caught; `quietOwnership` suppresses the
+ * diagnostics a caller has already printed for the same items. */
 export interface PushPlanOptions {
   /** When false, never add missing pm items to the board (only set status of
    * already-linked ones). Default true. */
@@ -543,8 +563,10 @@ export interface PushPlanOptions {
   quietOwnership?: boolean;
 }
 
-// Build the pm → project plan. Pure and side-effect free so it is unit-testable
-// and printable verbatim in --dry-run.
+/** Build the pm → project plan. Pure and side-effect free so it is unit-testable
+ * and printable verbatim in --dry-run. Every selected item with an id gets
+ * exactly one entry; an item whose status matches no board option is listed
+ * as skipped and left in its current column rather than moved to a guessed one. */
 export function buildProjectPushPlan(
   pmItems: Array<PmItemLike | null | undefined>,
   ref: ProjectRef,
@@ -657,6 +679,9 @@ function addProjectClaim(claims: Map<string, Set<PmItemLike>>, key: string, item
 // Pull plan (project -> pm status)
 // ---------------------------------------------------------------------------
 
+/** One status change proposed for a linked pm item: the pm status that the card's
+ * Status option maps to replaces the item's current status. Nothing else of the
+ * item is pulled from the board. */
 export interface PullPlanEntry {
   itemId: string;
   pmId: string;
@@ -775,9 +800,11 @@ export interface PullPlan {
   statusSkipped: Array<{ itemId: string; optionName?: string }>;
 }
 
-// Build the project → pm plan: for each project item linked to a pm item, if the
-// board's Status maps to a pm status that differs from the pm item's current
-// status, propose an update. Only status changes; never touches title/body/tags.
+/** Build the project → pm plan: for each project item linked to a pm item, if the
+ * board's Status maps to a pm status that differs from the pm item's current
+ * status, propose an update. Only status changes; never touches title/body/tags.
+ * Unlinked cards are left to import, and a card whose option maps to no pm status
+ * is reported as skipped. */
 export function buildProjectPullPlan(
   pmItems: PmItemLike[],
   ref: ProjectRef,
@@ -818,6 +845,10 @@ export function buildProjectPullPlan(
 // Import plan (project items -> pm items)
 // ---------------------------------------------------------------------------
 
+/** One project item planned to become a pm item or to refresh the one it is linked
+ * to. `status` is the value a new item gets; an update writes the status only when
+ * `mappedStatus` is present, so an unmapped board option never overwrites the
+ * existing pm state. */
 export interface ImportPlanEntry {
   action: "create" | "update";
   itemId: string;
@@ -840,9 +871,11 @@ export interface ImportPlanEntry {
   content: ProjectItemContent;
 }
 
-// Build the plan to import project items as pm items. Idempotent: a project item
-// already linked (by project tag, or by the issue it wraps) UPDATEs the existing
-// pm item; everything else CREATEs. Draft issues import as pm items too.
+/** Build the plan to import project items as pm items. Idempotent: a project item
+ * already linked (by project tag, or by the issue it wraps) UPDATEs the existing
+ * pm item; everything else CREATEs. Draft issues import as pm items too. Cards
+ * with unrecognized content are skipped, and a new item's status prefers the
+ * board's Status over the wrapped issue's own state. */
 export function buildProjectImportPlan(
   projectItems: ProjectItem[],
   ref: ProjectRef,

@@ -190,6 +190,9 @@ export interface GhIssue {
   draft?: boolean;
 }
 
+/** One comment of an imported issue, as the REST endpoint lists it. The author is
+ * `null` once GitHub no longer retains the account, so the import records an
+ * unknown author instead of failing on a deleted user. */
 export interface GhComment {
   id: number;
   user: { login: string } | null;
@@ -305,6 +308,10 @@ export interface AtomicImportOptions {
   readSettings?: ReadSettings;
 }
 
+/** Collaborators one import run may receive instead of using this module's own
+ * GitHub, tracker and SDK calls. A member that a caller leaves out falls back to the
+ * real implementation, with two exceptions: injected issues have no timeline unless
+ * `fetchIssueTimeline` is injected too, and a test hook that is left out does nothing. */
 export interface ImportRunDependencies {
   resolveToken?: () => string | undefined;
   fetchIssues?: (
@@ -354,9 +361,10 @@ export interface FetchResult {
   linkHeader?: string;
 }
 
-// Resolve a GitHub token so the importer is not stuck on the 60 req/hr
-// unauthenticated quota and can read private repos. Order: explicit env vars,
-// then the locally authenticated `gh` CLI if present.
+/** Resolve a GitHub token so the importer is not stuck on the 60 req/hr
+ * unauthenticated quota and can read private repos. Order: explicit env vars,
+ * then the locally authenticated `gh` CLI if present. Returns `undefined` when
+ * neither source yields one, and the import then runs unauthenticated. */
 export function resolveGitHubToken(): string | undefined {
   const envToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   if (envToken && envToken.trim()) return envToken.trim();
@@ -591,8 +599,10 @@ export interface RateLimitInfo {
   low: boolean;
 }
 
-// Read GitHub's x-ratelimit-* headers into a structured snapshot, reporting a
-// low-remaining warning once the budget drops below `lowThreshold`.
+/** Read GitHub's x-ratelimit-* headers into a structured snapshot, reporting a
+ * low-remaining warning once the budget drops below `lowThreshold`. Header names
+ * are matched case-insensitively and a missing or non-numeric header stays
+ * `undefined` rather than becoming `0`, which would read as an exhausted quota. */
 export function parseRateLimit(
   headers: Record<string, string | string[] | undefined>,
   lowThreshold = 10,
@@ -622,9 +632,10 @@ export function parseRateLimit(
   };
 }
 
-// Human-readable one-liner for a rate-limit snapshot, e.g.
-// "GitHub API quota: 4998/5000 remaining (resets 2026-06-04T01:00:00.000Z)".
-// Returns undefined when no quota headers were present.
+/** Human-readable one-liner for a rate-limit snapshot, e.g.
+ * "GitHub API quota: 4998/5000 remaining (resets 2026-06-04T01:00:00.000Z)".
+ * Returns undefined when no quota headers were present, so a response without
+ * rate-limit headers prints nothing rather than a misleading zero. */
 export function formatRateLimit(info: RateLimitInfo): string | undefined {
   if (info.remaining === undefined) return undefined;
   const limitPart = info.limit !== undefined ? `/${info.limit}` : "";
@@ -710,8 +721,10 @@ export function fetchJSON(url: string, token?: string): Promise<FetchResult> {
   return request("GET", url, token);
 }
 
-// Follow GitHub's RFC 5988 Link header so repos with more than one page of
-// issues are fully imported instead of silently truncated at per_page.
+/** Follow GitHub's RFC 5988 Link header so repos with more than one page of
+ * issues are fully imported instead of silently truncated at per_page. Returns
+ * `undefined` when there is no `rel="next"` part, which is how the last page
+ * ends the loop. */
 export function parseNextLink(linkHeader?: string): string | undefined {
   if (!linkHeader) return undefined;
   for (const part of linkHeader.split(",")) {
@@ -721,15 +734,17 @@ export function parseNextLink(linkHeader?: string): string | undefined {
   return undefined;
 }
 
-// Map a GitHub issue/PR state (+ optional stateReason) onto a pm status,
-// preserving `not_planned` closures as `canceled` rather than `closed`.
+/** Map a GitHub issue/PR state (+ optional stateReason) onto a pm status,
+ * preserving `not_planned` and `duplicate` closures as `canceled` rather than
+ * `closed`, so a rejected issue does not count as delivered work. */
 export function mapState(state: string, stateReason?: string | null): string {
   if (state === "closed" && (stateReason === "not_planned" || stateReason === "duplicate")) return "canceled";
   return state === "closed" ? "closed" : "open";
 }
 
-// Flags may arrive under their kebab-case (`dry-run`) or camelCase (`dryRun`)
-// key depending on runtime normalization, so check every candidate.
+/** Read a boolean flag. Flags may arrive under their kebab-case (`dry-run`) or
+ * camelCase (`dryRun`) key depending on runtime normalization, so every candidate
+ * key is checked; the string forms `"true"` and `"1"` count as set. */
 export function optionEnabled(options: Record<string, unknown>, ...keys: string[]): boolean {
   return keys.some((k) => {
     const v = ownValue(options, k);
@@ -737,8 +752,9 @@ export function optionEnabled(options: Record<string, unknown>, ...keys: string[
   });
 }
 
-// Read the first non-empty trimmed string option under any of the given
-// (kebab- or camel-case) keys; returns undefined when none are set.
+/** Read the first non-empty trimmed string option under any of the given
+ * (kebab- or camel-case) keys; returns undefined when none are set, so callers
+ * can treat an omitted flag and an empty value alike. */
 export function optionString(options: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const v = ownValue(options, k);
@@ -747,16 +763,19 @@ export function optionString(options: Record<string, unknown>, ...keys: string[]
   return undefined;
 }
 
-// Whether an option key was explicitly provided (even if empty/falsey).
+/** Whether an option key was explicitly provided (even if empty/falsey). Used to
+ * tell an omitted flag from one the user passed with an empty value: the latter
+ * is a usage error, the former falls back to defaults. */
 export function optionProvided(options: Record<string, unknown>, ...keys: string[]): boolean {
   return keys.some((k) => Object.hasOwn(options, k));
 }
 
-// Parse a `--since` value into an ISO timestamp the GitHub `since` query param
-// accepts. Accepts either an ISO 8601 timestamp (passed through, invalid date
-// returns undefined) or a relative duration like `7d` / `12h` / `1w` / `30m`,
-// resolved against `now`. This enables incremental imports without the caller
-// having to compute an absolute timestamp first.
+/** Parse a `--since` value into an ISO timestamp the GitHub `since` query param
+ * accepts. Accepts either an ISO 8601 timestamp (passed through, invalid date
+ * returns undefined) or a relative duration like `7d` / `12h` / `1w` / `30m`,
+ * resolved against `now`. This enables incremental imports without the caller
+ * having to compute an absolute timestamp first. A zero or negative relative
+ * duration is rejected like an unparsable date, so `0d` never means "everything". */
 export function parseSince(value: string | undefined, nowMs: number = Date.now()): string | undefined {
   if (!value || !value.trim()) return undefined;
   const v = value.trim();
@@ -779,11 +798,12 @@ export function parseSince(value: string | undefined, nowMs: number = Date.now()
   return d.toISOString();
 }
 
-// Parse a `--label-map` option into a translation table from pm tag/label
-// names to GitHub label names. Accepts `from=to` pairs, comma-separated in a
-// single value ("bug=kind/bug,enhancement=kind/enhancement") or repeated as an
-// array. Entries without a `=` or with an empty side are skipped. Returns
-// undefined when no usable mapping was provided so callers can short-circuit.
+/** Parse a `--label-map` option into a translation table from pm tag/label
+ * names to GitHub label names. Accepts `from=to` pairs, comma-separated in a
+ * single value ("bug=kind/bug,enhancement=kind/enhancement") or repeated as an
+ * array. Entries without a `=` or with an empty side are skipped. Returns
+ * undefined when no usable mapping was provided so callers can short-circuit.
+ * When no keys are given, both `label-map` and `labelMap` are read. */
 export function parseLabelMap(
   options: Record<string, unknown>,
   ...keys: string[]
@@ -793,10 +813,11 @@ export function parseLabelMap(
   return parseAssignmentMap(raw);
 }
 
-// Apply a label translation table to a list of labels. Labels with a mapping
-// are replaced; unmapped labels pass through unchanged. Two source labels that
-// map to the same GitHub label are collapsed (GitHub rejects duplicate labels
-// on an issue with a 422), preserving first-seen order.
+/** Apply a label translation table to a list of labels. Labels with a mapping
+ * are replaced; unmapped labels pass through unchanged. Two source labels that
+ * map to the same GitHub label are collapsed (GitHub rejects duplicate labels
+ * on an issue with a 422), preserving first-seen order. An undefined map still
+ * collapses duplicates, so it is safe to call without a `--label-map`. */
 export function applyLabelMap(
   labels: string[],
   labelMap: Map<string, string> | undefined,
@@ -804,8 +825,10 @@ export function applyLabelMap(
   return uniqueGithubLabelNames(labels.map(label => labelMap?.get(label) ?? label));
 }
 
-// Parse one or more CSV-like option values into a deduplicated string list.
-// Accepts a single string ("a,b") or repeated values (["a,b", "c"]).
+/** Parse one or more CSV-like option values into a deduplicated string list.
+ * Accepts a single string ("a,b") or repeated values (["a,b", "c"]). Empty
+ * pieces are dropped and order follows first appearance; non-string values
+ * are ignored rather than stringified. */
 export function optionCsv(options: Record<string, unknown>, ...keys: string[]): string[] {
   const rawChunks: string[] = [];
   for (const k of keys) {
@@ -833,14 +856,16 @@ export function optionCsv(options: Record<string, unknown>, ...keys: string[]): 
   return out;
 }
 
-// pm's extension command runtime only treats a thrown error as a cleanly
-// handled non-zero exit when the error carries a numeric `exitCode` property
-// (see @unbrained/pm-cli runCommandHandler). A plain `Error` makes the runtime
-// fall through to its "unhandled" path, which RE-INVOKES the command handler a
-// second time — doubling side effects (e.g. a second GitHub fetch) and exiting
-// with a generic code instead of a semantic one. We mirror the SDK's EXIT_CODE
-// contract here rather than importing it: standalone-installed extensions load
-// only their own `dist/`, so `@unbrained/pm-cli` is not resolvable at runtime.
+/** pm's extension command runtime only treats a thrown error as a cleanly
+ * handled non-zero exit when the error carries a numeric `exitCode` property
+ * (see @unbrained/pm-cli runCommandHandler). A plain `Error` makes the runtime
+ * fall through to its "unhandled" path, which RE-INVOKES the command handler a
+ * second time — doubling side effects (e.g. a second GitHub fetch) and exiting
+ * with a generic code instead of a semantic one. We mirror the SDK's EXIT_CODE
+ * contract here rather than importing it: standalone-installed extensions load
+ * only their own `dist/`, so `@unbrained/pm-cli` is not resolvable at runtime.
+ * Codes are thrown on a {@link CommandError}; the SDK's three are failures,
+ * while a code above them reports a finding. */
 export const EXIT_CODE = {
   GENERIC_FAILURE: 1,
   USAGE: 2,
@@ -950,13 +975,16 @@ export interface PmItem {
   tags?: string[];
 }
 
+/** Items narrowed to explicit ids, together with the requested ids that matched
+ * nothing, so a handler can report the unknown ids instead of ignoring them. */
 export interface ItemScopeResult<TItem> {
   selected: TItem[];
   missing: string[];
 }
 
-// Narrow a set of pm items to explicit IDs. Unknown IDs are surfaced so
-// command handlers can fail fast instead of silently ignoring typos.
+/** Narrow a set of pm items to explicit IDs. Unknown IDs are surfaced so
+ * command handlers can fail fast instead of silently ignoring typos. Without ids
+ * every item is selected and nothing is missing. */
 export function scopeItemsByIds<TItem extends { id?: string }>(
   items: TItem[],
   ids: string[] | undefined,
@@ -1493,6 +1521,10 @@ export interface PreparedGithubImport {
   match?: PmItem;
 }
 
+/** Narrow one SDK export to its function type, or fail with a usage error that
+ * names the missing export and the SDK version that introduces it, so an
+ * outdated install is reported as an upgrade requirement instead of crashing at
+ * the first call. */
 function assertSdkFunction<F>(fn: unknown, exportName: string): F {
   if (typeof fn !== "function") {
     throw new CommandError(
@@ -1527,6 +1559,10 @@ export async function resolveCommitItemMutations(
   return cachedCommitItemMutations;
 }
 
+/** Fill the atomic import's SDK collaborators from the injected options, falling
+ * back to the real SDK for every member a caller did not supply. Each fallback is
+ * checked once here, so the transaction never reaches an SDK that lacks a
+ * primitive it needs. */
 async function resolveAtomicSdkFunctions(opts: AtomicImportOptions): Promise<{
   commitItemMutations: CommitItemMutations;
   normalizeItemId: NormalizeItemId;
@@ -3070,6 +3106,8 @@ export interface ImportLockPayload {
   ttl_seconds: number;
 }
 
+/** Handle on one item's comment-sync lock. The holder releases it in a `finally`
+ * block; a crash that skips the release leaves the lock to expire by its TTL. */
 export interface ImportLock {
   /** Absolute path of the held lock file (diagnostics/tests). */
   path: string;
@@ -3077,11 +3115,12 @@ export interface ImportLock {
   release(): void;
 }
 
+/** Outcome of taking one item's import lock. A contended lock makes the caller
+ * skip that item's comment sync rather than wait longer; a degraded acquisition
+ * means the lock mechanism itself failed and the caller proceeds unlocked. */
 export type ImportLockAcquisition =
   | { status: "acquired"; lock: ImportLock }
-  // Another live process held the lock past the wait budget.
   | { status: "contended" }
-  // The lock mechanism itself failed (fs error) — caller may proceed unlocked.
   | { status: "degraded" };
 
 /**
@@ -5794,7 +5833,10 @@ async function withNativeRestIssueTarget<T>(root: string, repo: string, entry: {
   finally { await lease.release(); }
 }
 
-// Build the pm → GitHub state plan from the same explicit ownership resolver used by export.
+/** Build the pm → GitHub state plan from the same explicit ownership resolver used by export.
+ * Only items that own an issue in `repo` get an entry, by import or because someone set
+ * its `github_url`; a reference tag alone owns nothing. The plan records the issue's current state as the opposite of the
+ * desired one, because GitHub's own state is not read here. */
 export function planSync(items: PmItem[], repo: string, statuses?: GithubStatusRegistry, options: UpstreamIdentityOptions = {}): SyncPlanEntry[] {
   const ownership = statusSyncOwnership(options.corpus ?? items, repo, options.pmRoot);
   for (const item of items) githubOwnedIdentityKeys(item, ownership);
@@ -5808,8 +5850,11 @@ export function planSync(items: PmItem[], repo: string, statuses?: GithubStatusR
   });
 }
 
-// Command handler for `pm github sync`: preview or apply the pm → GitHub issue
-// sync plan, scoped by --ids and honoring --dry-run / --apply.
+/** Command handler for `pm github sync`: preview or apply the pm → GitHub issue
+ * sync plan, scoped by --ids and honoring --dry-run / --apply. Each issue's live
+ * state is read before any write; an issue that cannot be read, or already has
+ * the desired state, is counted as skipped. Applying needs a token, a preview
+ * does not. */
 async function runSync(ctx: CommandHandlerContext) {
   const options = ctx.options;
   const repo = optionString(options, "repo") || (ctx.args[0] as string | undefined);
@@ -5928,6 +5973,9 @@ async function runSync(ctx: CommandHandlerContext) {
 // Export core — render pm items as a GitHub-issues payload
 // ---------------------------------------------------------------------------
 
+/** What an export writes to the GitHub issue of one pm item. `state` is sent only when an
+ * existing issue is updated, because GitHub creates every issue open. It knows only `open`
+ * and `closed`, so a canceled pm item closes the issue with no marker of the rejection. */
 export interface GithubExportPayload {
   title: string;
   body: string;
@@ -5935,8 +5983,10 @@ export interface GithubExportPayload {
   state: "open" | "closed";
 }
 
-// Convert a pm item into the GitHub issue create/update payload, dropping
-// internal provenance tags from labels and applying the optional label map.
+/** Convert a pm item into the GitHub issue create/update payload, dropping
+ * internal provenance tags from labels and applying the optional label map.
+ * Falls back to the description when the body is empty and to "(untitled)"
+ * when no title exists, because GitHub rejects an empty title. */
 function itemToGithubPayload(item: PmItem, labelMap?: Map<string, string>, statuses?: GithubStatusRegistry): GithubExportPayload {
   // Drop our internal provenance tags from exported labels, then apply any
   // user-supplied label mapping (pm tag → GitHub label). Both issue provenance
@@ -5954,7 +6004,9 @@ function itemToGithubPayload(item: PmItem, labelMap?: Map<string, string>, statu
   };
 }
 
-// A native export creates, updates a known issue, or holds an unresolved delivery.
+/** A native export creates, updates a known issue, or holds an unresolved delivery.
+ * A `reconcile` entry carries no issue number and is never written: the item's
+ * delivery target could not be resolved, so the plan reports it for review. */
 export interface ExportPlanEntry {
   id?: string;
   /** Preserve the native target across JSON serialization without exposing a tracker path. */
@@ -5964,8 +6016,10 @@ export interface ExportPlanEntry {
   payload: GithubExportPayload;
 }
 
-// Build create/update entries only for selected items, retaining the complete
-// ownership snapshot to refuse competing peers before each upstream write.
+/** Build one export entry per selected item: an update for an issue the item
+ * already owns, a create for an item with no recorded delivery, or a reconcile
+ * entry for a delivery whose target is unresolved. The complete ownership
+ * snapshot is retained to refuse competing peers before each upstream write. */
 export function buildExportPlan(
   items: PmItem[],
   repo: string | undefined,
@@ -6014,17 +6068,19 @@ export function buildExportPlan(
   return plan;
 }
 
-// Export is SAFE BY DEFAULT: it only performs real GitHub writes when the user
-// explicitly opts in (--apply / --no-dry-run, or the legacy --push alias) AND
-// has not also passed --dry-run (which always wins). Anything else is a
-// preview that prints the plan without touching GitHub.
+/** Export is SAFE BY DEFAULT: it only performs real GitHub writes when the user
+ * explicitly opts in (--apply / --no-dry-run, or the legacy --push alias) AND
+ * has not also passed --dry-run (which always wins). Anything else is a
+ * preview that prints the plan without touching GitHub. */
 export function exportWillApply(options: Record<string, unknown>): boolean {
   if (optionEnabled(options, "dry-run", "dryRun")) return false;
   if (optionEnabled(options, "no-dry-run", "noDryRun")) return true;
   return optionEnabled(options, "apply", "push");
 }
 
-// A single per-item write failure encountered while applying an export plan.
+/** A single per-item write failure encountered while applying an export plan.
+ * The apply loop records one of these and moves on to the next item, so one bad
+ * label does not undo the writes that already succeeded. */
 export interface ExportApplyFailure {
   id?: string;
   action: ExportPlanEntry["action"];
@@ -6033,7 +6089,9 @@ export interface ExportApplyFailure {
   error: string;
 }
 
-// Outcome of applying an export plan to GitHub.
+/** Outcome of applying an export plan to GitHub. `creates` holds a receipt per
+ * issue created in the run; it also travels on the error when a later item aborts
+ * the batch, so created issues are never lost track of. */
 export interface ExportApplyResult {
   created: number;
   updated: number;
@@ -6042,8 +6100,8 @@ export interface ExportApplyResult {
   creates?: CreateReceipt[];
 }
 
-// The minimal signature the apply loop needs from `request`. Kept injectable so
-// the per-item isolation can be unit-tested without real network I/O.
+/** The minimal signature the apply loop needs from `request`. Kept injectable so
+ * the per-item isolation can be unit-tested without real network I/O. */
 export type ExportRequestFn = (
   method: string,
   url: string,
@@ -6472,7 +6530,9 @@ export interface BlockerReferenceState {
   error?: string;
 }
 
-/** Per-item revalidation outcome. */
+/** Per-item revalidation outcome. `unresolvable` means the item's blockers cannot
+ * be rechecked automatically: either the text names no GitHub reference, or
+ * every reference it names is unreadable. */
 export type BlockerVerdict = "cleared" | "partially_cleared" | "still_blocked" | "unresolvable";
 
 /** One revalidated candidate item, as reported. */
@@ -7492,8 +7552,10 @@ function detectTokenSource(): "env" | "gh" | "none" {
   return token ? "gh" : "none";
 }
 
-// Command handler for `pm github validate`: checks token source, gh CLI, rate
-// limit, and the reachable issue counts for the configured repo.
+/** Command handler for `pm github validate`: checks token source, gh CLI, rate
+ * limit, and the reachable issue counts for the configured repo. A missing token
+ * or CLI is reported in the result rather than thrown, so the report shows
+ * every finding from one run. */
 async function runValidate(ctx: CommandHandlerContext): Promise<ValidateReport & { httpRefusal?: PmCliExpectedError }> {
   const options = ctx.options;
   const repo = optionString(options, "repo") || (ctx.args[0] as string | undefined);
@@ -8208,11 +8270,12 @@ export interface ProjectsV2Page {
   pageInfo?: { hasNextPage?: boolean; endCursor?: string };
 }
 
-// Paginate a GitHub Projects v2 connection until pageInfo.hasNextPage is false.
-// `fetchPage` returns the connection object (nodes + pageInfo) for the given
-// cursor and may return null/undefined to stop early. Pure over the injected
-// fetcher so the multi-page contract (no silent truncation, cursor threading)
-// is unit-testable without network I/O. Mirrors the fetchProjectItems loop.
+/** Paginate a GitHub Projects v2 connection until pageInfo.hasNextPage is false.
+ * `fetchPage` returns the connection object (nodes + pageInfo) for the given
+ * cursor and may return null/undefined to stop early. Pure over the injected
+ * fetcher so the multi-page contract (no silent truncation, cursor threading)
+ * is unit-testable without network I/O. Mirrors the fetchProjectItems loop. Paging
+ * stops when GitHub reports a next page but gives no cursor, rather than looping. */
 export async function collectProjectsV2Pages(
   fetchPage: (cursor: string | undefined) => Promise<ProjectsV2Page | null | undefined>,
 ): Promise<GraphqlProjectsV2Node[]> {
@@ -8234,9 +8297,9 @@ export async function collectProjectsV2Pages(
   return out;
 }
 
-// Injectable GraphQL transport shape (matches githubGraphQL minus the token,
-// which the caller closes over). Exported so the listing pagination path can be
-// runtime-tested without network by passing a fake transport.
+/** Injectable GraphQL transport shape (matches githubGraphQL minus the token,
+ * which the caller closes over). Exported so the listing pagination path can be
+ * runtime-tested without network by passing a fake transport. */
 export type GraphQLTransport = (
   query: string,
   variables: Record<string, unknown>,
