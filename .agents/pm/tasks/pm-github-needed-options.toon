@@ -1,20 +1,20 @@
 id: pm-github-needed-options
-title: Tell pm which options a command needs
-description: "The help called some options required, but the command did not declare them to pm. A call without one reached the package and got a general refusal that names no missing option."
+title: Say that sync also takes the repository as its first argument
+description: "The help called --repo required, but pm github sync owner/repo works as well."
 type: Task
 status: closed
 priority: 2
 tags[2]: agent-ux,help
 created_at: "2026-12-28T14:30:09.189Z"
-updated_at: "2026-12-28T14:30:19.828Z"
+updated_at: "2026-12-28T14:46:44.321Z"
 closed_at: "2026-12-28T14:30:18.143Z"
 completed_at: "2026-12-28T14:30:18.143Z"
 author: claude-orchestrator
 estimated_minutes: 25
 acceptance_criteria: pm names a missing option and suggests the call; an empty value still gets the refusal of the package; the exit code stays 2
-resolution: Each option without which the command always refuses is declared as required
-expected_result: A missing option is named with the suggested call
-actual_result: "The option help check finds no gap, and the tests of these commands pass with the refusal of pm"
+resolution: "The option text names both ways, and a test covers the argument"
+expected_result: The help matches the command
+actual_result: Both ways reach the same check; 39 tests pass
 files[2]{path,scope}:
   index.ts,project
   test/handler-failures.test.ts,project

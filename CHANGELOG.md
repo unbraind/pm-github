@@ -8,7 +8,7 @@
 
 ### Other
 
-- Tell pm which options a command needs ([pm-github-needed-options](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-needed-options.toon))
+- Say that sync also takes the repository as its first argument ([pm-github-needed-options](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-needed-options.toon))
 
 ## 2026.12.28 - 2026-12-28
 
