@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { resolveRuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
 import { captureStderr } from "./helpers/mock-github-server.ts";
 import { withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
 
@@ -24,6 +25,7 @@ import {
   type ProjectItem,
   type ProjectRef,
   type ProjectStatusField,
+  projectDraftBody,
 } from "../projects.ts";
 
 const REF: ProjectRef = { owner: "unbraind", number: 5 };
@@ -286,6 +288,35 @@ test("buildProjectPushPlan: already-in-sync linked item is a noop", () => {
   const plan = buildProjectPushPlan(pmItems, REF, projectItems, STATUS_FIELD);
   assert.equal(plan.entries[0].action, "noop");
   assert.equal(plan.entries[0].reason, "already in sync");
+});
+
+test("buildProjectPushPlan: a card stays in a column that means the status of its item", () => {
+  const id = "PVTI_x";
+  const field = { ...STATUS_FIELD, options: ["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Waiting", "Done"].map((name) => ({ id: name, name })) };
+  const statuses = { ...resolveRuntimeStatusRegistry({ statuses: [{ id: "on_ice", roles: ["blocked"] }, { id: "verified", roles: ["terminal", "terminal_done"] }] } as Parameters<typeof resolveRuntimeStatusRegistry>[0]), close_status: "closed" };
+  /** What a push does with a card in a column. */
+  const action = (statusName: string | undefined, status: string, statusMap?: Map<string, string>) => {
+    const card: ProjectItem = { id, statusOptionId: statusName, statusName, content: { typename: "DraftIssue", title: "X" } };
+    const [entry] = buildProjectPushPlan([{ id: "pm-1", title: "X", status, tags: [projectItemTag(REF, id)] }], REF, [card], field, { statusMap, statuses }).entries;
+    return entry!.targetOptionId ?? entry!.action;
+  };
+  assert.deepEqual([["In Review", "in_progress"], ["Backlog", "open"], ["Waiting", "on_ice"]].map(([column, status]) => action(column, status!)), ["noop", "noop", "noop"]);
+  assert.deepEqual([["In Review", "closed"], ["Backlog", "in_progress"], [undefined, "open"]].map(([column, status]) => action(column, status!)), ["Done", "In Progress", "Todo"]);
+  assert.deepEqual([action("Blocked", "on_ice", new Map([["on_ice", "Waiting"]])), action("In Review", "in_progress", new Map([["in-progress", "In Progress"]]))], ["Waiting", "In Progress"], "a map names one column for a status");
+  assert.equal(action("Waiting", "blocked", new Map([["on_ice", "waiting"]])), "Blocked", "and keeps this column for that status");
+  const item = { id: "pm-1", title: "X", status: "open", tags: [] };
+  const draft: ProjectItem = { id, statusOptionId: "Backlog", statusName: "Backlog", content: { typename: "DraftIssue", title: "X", body: projectDraftBody(REF, item) } };
+  const [recovered] = buildProjectPushPlan([item], REF, [draft], field).entries;
+  assert.deepEqual([recovered!.action, recovered!.targetOptionId], ["verify-draft", undefined], "a recovered draft stays in its column too");
+  /** The status that a pull gives an item of another one. */
+  const pulled = (statusName: string, status: string, statusMap?: Map<string, string>) => buildProjectPullPlan([{ id: "pm-1", title: "X", status, tags: [projectItemTag(REF, id)] }], REF,
+    [{ id, statusOptionId: statusName, statusName, content: { typename: "DraftIssue", title: "X" } }], statusMap, statuses).entries[0]?.toStatus;
+  assert.deepEqual([pulled("Waiting", "on_ice"), pulled("In Review", "on_ice")], [undefined, "in_progress"], "a pull keeps a status with the role of the column");
+  assert.equal(pulled("Done", "verified", new Map([["closed", "Done"]])), undefined, "finished work is not closed once more");
+  assert.equal(pulled("Verified", "closed", new Map([["closed", "Done"], ["verified", "Verified"]])), "verified", "but it can get another finished status");
+  const closing = { ...statuses, close_status: "verified" };
+  assert.deepEqual(buildProjectPullPlan([{ id: "pm-1", title: "X", status: "closed", tags: [projectItemTag(REF, id)] }], REF,
+    [{ id, statusOptionId: "Verified", statusName: "Verified", content: { typename: "DraftIssue", title: "X" } }], new Map([["verified", "Verified"]]), closing).entries, [], "unless that one is how this tracker closes");
 });
 
 test("buildProjectPushPlan: issue-linked pm item attaches the existing issue", () => {

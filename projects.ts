@@ -269,6 +269,11 @@ export function parseAssignmentMap(raw: readonly string[], normalizeKeys = false
 
 const normalizeName = (s: string): string => s.trim().toLowerCase();
 
+/** The board column that `--status-map` names for a canonical status, whichever alias the map uses. */
+function mappedOption(status: string, override: Map<string, string> | undefined, statuses?: GithubStatusRegistry): string | undefined {
+  return override && [...override].find(([key]) => normalizeName(canonicalGithubStatus(key, statuses)) === normalizeName(status))?.[1];
+}
+
 /**
  * Resolve which board Status option a given pm status should be written to,
  * measured against the project's real single-select options.
@@ -295,7 +300,7 @@ export function resolveOptionForStatus(
     if (o && typeof o.name === "string") byName.set(normalizeName(o.name), o);
   }
 
-  const overrideName = override && [...override].find(([key]) => normalizeName(canonicalGithubStatus(key, statuses)) === normalizeName(status))?.[1];
+  const overrideName = mappedOption(status, override, statuses);
   if (overrideName) {
     const hit = byName.get(normalizeName(overrideName));
     if (hit) return hit;
@@ -351,6 +356,18 @@ export function mapOptionNameToPmStatus(
   if (/(done|closed|complete|shipped|resolved|merged)/.test(name)) return canonicalGithubStatus("closed", statuses);
   if (/(todo|to\s*do|backlog|new|open|triage|ready)/.test(name)) return canonicalGithubStatus("open", statuses);
   return undefined;
+}
+
+/**
+ * Whether a board column already says what the status of an item says. A board can have several columns for one pm status,
+ * such as "In Review" beside "In Progress", and a tracker several statuses with the role of one column. Only people know
+ * which of them is right. A status or a column that `--status-map` names belongs to its partner alone.
+ */
+function meansStatus(optionName: string | undefined, status: string, { statusMap, statuses }: PushPlanOptions): boolean {
+  const own = canonicalGithubStatus(status, statuses), shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
+  if (optionName === undefined || shown === undefined || mappedOption(own, statusMap, statuses) !== undefined) return false;
+  const mapped = [...statusMap?.values() ?? []].some(name => normalizeName(name) === normalizeName(optionName));
+  return !mapped && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +634,7 @@ export function buildProjectPushPlan(
     if (statusField && !targetOption) statusSkipped.push({ pmId: item.id, title, status });
     if (linked) {
       linkedItems.push(item);
-      const needsStatus = targetOption && linked.statusOptionId !== targetOption.id;
+      const needsStatus = targetOption && linked.statusOptionId !== targetOption.id && !meansStatus(linked.statusName, status, opts);
       const entry: PushPlanEntry = {
         ...identity, action: needsStatus ? "set-status" : taggedId ? "noop" : "link-card",
         itemId: linked.id, currentOptionName: linked.statusName,
@@ -641,7 +658,7 @@ export function buildProjectPushPlan(
     }
     const candidate = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
     if (candidate === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
-    const needsStatus = candidate?.statusOptionId !== targetOption?.id;
+    const needsStatus = candidate?.statusOptionId !== targetOption?.id && !meansStatus(candidate?.statusName, status, opts);
     const entry: PushPlanEntry = {
       action: candidate ? "verify-draft" : issueKey ? "add-issue" : "add-draft",
       ...(candidate ? { itemId: candidate.id, reason: "Verify the draft marker against a trusted local attempt before linking." } : {}),
@@ -832,7 +849,9 @@ export function buildProjectPullPlan(
       assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
     }
     const status = nativeProjectStatus(pm, statuses);
-    if (status.value === toStatus) continue;
+    if (status.value === toStatus || meansStatus(pi.statusName, status.value, { statusMap, statuses })) continue;
+    // Finished work cannot be closed once more, whichever column the map names for it. It can still get another finished status.
+    if (toStatus === (statuses?.close_status ?? "closed") && githubStatusKind(status.value, statuses) === githubStatusKind(toStatus, statuses)) continue;
     const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
     projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
