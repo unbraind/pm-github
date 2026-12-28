@@ -1,0 +1,27 @@
+id: pm-github-export-closes-finished
+title: An export closes the issues of finished items
+description: "pm github export --apply created an open GitHub issue for every closed or canceled pm item, because GitHub ignores a state on create. Export and sync also closed the issue of a canceled item as completed, so the next import turned the item from canceled into closed."
+type: Issue
+status: closed
+priority: 1
+tags[2]: export,sync
+created_at: "2026-12-28T01:34:31.359Z"
+updated_at: "2026-12-28T01:41:34.086Z"
+closed_at: "2026-12-28T01:41:32.594Z"
+completed_at: "2026-12-28T01:41:32.594Z"
+author: claude-orchestrator
+estimated_minutes: 90
+acceptance_criteria: A finished item's new issue ends closed; a canceled item's issue is not planned and an import reads it back as canceled; a failed close is reported and the next export repairs it; an issue closed as a duplicate keeps its reason
+resolution: The export closes the created issue in a second request under the same leases; githubIssueState gives export and sync the same state and reason
+expected_result: "Open, closed and canceled items survive an export and an import"
+actual_result: Six new tests pass; 370 neighbouring tests pass
+files[3]{path,scope,note}:
+  export-binding.ts,project,closeError on the receipt
+  index.ts,project,githubIssueState and closeCreatedIssue
+  test/export-finished-items.test.ts,project,six tests against a simulated GitHub
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/export-finished-items.test.ts,project,claude-orchestrator,"2026-12-28T01:34:36.235Z",local_mutation,fix/export-closed-items
+docs[1]{path,scope,note}:
+  README.md,project,Export and sync of finished items
+close_reason: "Issues of finished items end closed, canceled ones as not planned"
+body: Found by the review of the docstrings (pm-github#460).

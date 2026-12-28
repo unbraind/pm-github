@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- An export closes the issues of finished items ([pm-github-export-closes-finished](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-export-closes-finished.toon))
+
 ### Other
 
 - Describe the declarations that the docstring check did not see ([pm-github-docstrings-after-interfaces](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-docstrings-after-interfaces.toon))
