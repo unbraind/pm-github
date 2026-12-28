@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A push leaves a card in a column that says the same ([pm-github-board-same-status](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-board-same-status.toon))
 - An export closes the issues of finished items ([pm-github-export-closes-finished](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-export-closes-finished.toon))
 
 ### Other

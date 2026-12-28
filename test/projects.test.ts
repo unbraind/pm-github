@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { resolveRuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
 import { captureStderr } from "./helpers/mock-github-server.ts";
 import { withGithubOwnershipWork, type GithubOwnershipWork } from "../import-ownership.ts";
 
@@ -286,6 +287,21 @@ test("buildProjectPushPlan: already-in-sync linked item is a noop", () => {
   const plan = buildProjectPushPlan(pmItems, REF, projectItems, STATUS_FIELD);
   assert.equal(plan.entries[0].action, "noop");
   assert.equal(plan.entries[0].reason, "already in sync");
+});
+
+test("buildProjectPushPlan: a card stays in a column that means the status of its item", () => {
+  const id = "PVTI_x";
+  const field = { ...STATUS_FIELD, options: ["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Waiting", "Done"].map((name) => ({ id: name, name })) };
+  const statuses = resolveRuntimeStatusRegistry({ statuses: [{ id: "on_ice", roles: ["blocked"] }] } as Parameters<typeof resolveRuntimeStatusRegistry>[0]);
+  /** What a push does with a card in a column. */
+  const action = (statusName: string | undefined, status: string, statusMap?: Map<string, string>) => {
+    const card: ProjectItem = { id, statusOptionId: statusName, statusName, content: { typename: "DraftIssue", title: "X" } };
+    const [entry] = buildProjectPushPlan([{ id: "pm-1", title: "X", status, tags: [projectItemTag(REF, id)] }], REF, [card], field, { statusMap, statuses }).entries;
+    return entry!.targetOptionId ?? entry!.action;
+  };
+  assert.deepEqual([["In Review", "in_progress"], ["Backlog", "open"], ["Waiting", "on_ice"]].map(([column, status]) => action(column, status!)), ["noop", "noop", "noop"]);
+  assert.deepEqual([["In Review", "closed"], ["Backlog", "in_progress"], [undefined, "open"]].map(([column, status]) => action(column, status!)), ["Done", "In Progress", "Todo"]);
+  assert.equal(action("Blocked", "on_ice", new Map([["on_ice", "Waiting"]])), "Waiting", "a map names one column for this status");
 });
 
 test("buildProjectPushPlan: issue-linked pm item attaches the existing issue", () => {

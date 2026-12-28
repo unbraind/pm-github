@@ -1,0 +1,27 @@
+id: pm-github-board-same-status
+title: A push leaves a card in a column that says the same
+description: "pm github project sync --push moved every card from In Review to In Progress and from Backlog to Todo, because it compared columns and not their meaning. Several columns of a board are one pm status, and the pull reads them so."
+type: Issue
+status: closed
+priority: 1
+tags[2]: projects,sync
+created_at: "2026-12-28T05:57:56.573Z"
+updated_at: "2026-12-28T05:58:06.479Z"
+closed_at: "2026-12-28T05:58:04.609Z"
+completed_at: "2026-12-28T05:58:04.609Z"
+author: claude-orchestrator
+estimated_minutes: 45
+acceptance_criteria: A card stays in a column that the pull reads as the status of its item; a status that --status-map names goes to that column; a card without a column gets one
+repro_steps: Put the card of an in_progress item into In Review and run pm github project sync OWNER/N --push
+resolution: The push plan compares what a column means with the status of the item; mapped statuses are compared exactly
+expected_result: Push and pull agree about each card
+actual_result: The new test and 215 neighbouring ones pass
+files[2]{path,scope,note}:
+  projects.ts,project,meansStatus
+  test/projects.test.ts,project,one test
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/projects.test.ts,project,claude-orchestrator,"2026-12-28T05:58:02.852Z",local_mutation,fix/board-status-same-meaning
+docs[1]{path,scope,note}:
+  README.md,project,Project sync
+close_reason: Cards stay in columns with the same meaning
+body: Same cause as pm-linear#320.

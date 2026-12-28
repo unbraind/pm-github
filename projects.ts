@@ -269,6 +269,11 @@ export function parseAssignmentMap(raw: readonly string[], normalizeKeys = false
 
 const normalizeName = (s: string): string => s.trim().toLowerCase();
 
+/** The board column that `--status-map` names for a canonical status, whichever alias the map uses. */
+function mappedOption(status: string, override: Map<string, string> | undefined, statuses?: GithubStatusRegistry): string | undefined {
+  return override && [...override].find(([key]) => normalizeName(canonicalGithubStatus(key, statuses)) === normalizeName(status))?.[1];
+}
+
 /**
  * Resolve which board Status option a given pm status should be written to,
  * measured against the project's real single-select options.
@@ -295,7 +300,7 @@ export function resolveOptionForStatus(
     if (o && typeof o.name === "string") byName.set(normalizeName(o.name), o);
   }
 
-  const overrideName = override && [...override].find(([key]) => normalizeName(canonicalGithubStatus(key, statuses)) === normalizeName(status))?.[1];
+  const overrideName = mappedOption(status, override, statuses);
   if (overrideName) {
     const hit = byName.get(normalizeName(overrideName));
     if (hit) return hit;
@@ -351,6 +356,18 @@ export function mapOptionNameToPmStatus(
   if (/(done|closed|complete|shipped|resolved|merged)/.test(name)) return canonicalGithubStatus("closed", statuses);
   if (/(todo|to\s*do|backlog|new|open|triage|ready)/.test(name)) return canonicalGithubStatus("open", statuses);
   return undefined;
+}
+
+/**
+ * Whether a board column already says what the status of an item says. A board can have several columns for one pm status,
+ * such as "In Review" beside "In Progress", and only people know which of them is right. A status that `--status-map` names
+ * is compared exactly, any other by its role.
+ */
+function meansStatus(optionName: string | undefined, status: string, { statusMap, statuses }: PushPlanOptions): boolean {
+  const shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
+  if (shown === undefined) return false;
+  const own = canonicalGithubStatus(status, statuses);
+  return shown === own || mappedOption(own, statusMap, statuses) === undefined && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +634,7 @@ export function buildProjectPushPlan(
     if (statusField && !targetOption) statusSkipped.push({ pmId: item.id, title, status });
     if (linked) {
       linkedItems.push(item);
-      const needsStatus = targetOption && linked.statusOptionId !== targetOption.id;
+      const needsStatus = targetOption && linked.statusOptionId !== targetOption.id && !meansStatus(linked.statusName, status, opts);
       const entry: PushPlanEntry = {
         ...identity, action: needsStatus ? "set-status" : taggedId ? "noop" : "link-card",
         itemId: linked.id, currentOptionName: linked.statusName,
