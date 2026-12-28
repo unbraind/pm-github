@@ -82,6 +82,8 @@ export interface AmbiguousCitationPlan {
 
 /** Carry a typed refusal from identity resolution into the batch's reviewable plan. */
 export class AmbiguousCitationError extends Error {
+  /** The plan the message serializes; kept typed so the batch can list the
+   * candidates without parsing the JSON message. */
   readonly entry: AmbiguousCitationPlan;
   /** Retain candidate IDs and the exact provenance tag needed to resolve the conflict. */
   constructor(repo: string, number: number, candidates: string[], incidental: CitationCandidate[] = []) {
