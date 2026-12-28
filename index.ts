@@ -309,8 +309,9 @@ export interface AtomicImportOptions {
 }
 
 /** Collaborators one import run may receive instead of using this module's own
- * GitHub, tracker and SDK calls. Tests inject the members a case needs; every
- * member a caller leaves out falls back to the real implementation. */
+ * GitHub, tracker and SDK calls. A member that a caller leaves out falls back to the
+ * real implementation, with two exceptions: injected issues have no timeline unless
+ * `fetchIssueTimeline` is injected too, and a test hook that is left out does nothing. */
 export interface ImportRunDependencies {
   resolveToken?: () => string | undefined;
   fetchIssues?: (
@@ -5833,8 +5834,8 @@ async function withNativeRestIssueTarget<T>(root: string, repo: string, entry: {
 }
 
 /** Build the pm → GitHub state plan from the same explicit ownership resolver used by export.
- * Only items whose importer-owned provenance names an issue in `repo` get an
- * entry; the plan records the issue's current state as the opposite of the
+ * Only items that own an issue in `repo` get an entry, by import or because someone set
+ * its `github_url`; a reference tag alone owns nothing. The plan records the issue's current state as the opposite of the
  * desired one, because GitHub's own state is not read here. */
 export function planSync(items: PmItem[], repo: string, statuses?: GithubStatusRegistry, options: UpstreamIdentityOptions = {}): SyncPlanEntry[] {
   const ownership = statusSyncOwnership(options.corpus ?? items, repo, options.pmRoot);
@@ -5972,9 +5973,9 @@ async function runSync(ctx: CommandHandlerContext) {
 // Export core — render pm items as a GitHub-issues payload
 // ---------------------------------------------------------------------------
 
-/** Body of the GitHub issue create/update request for one pm item. GitHub's issue
- * API knows only `open` and `closed`, so a canceled pm item leaves the issue
- * closed with no marker of the rejection. */
+/** What an export writes to the GitHub issue of one pm item. `state` is sent only when an
+ * existing issue is updated, because GitHub creates every issue open. It knows only `open`
+ * and `closed`, so a canceled pm item closes the issue with no marker of the rejection. */
 export interface GithubExportPayload {
   title: string;
   body: string;
