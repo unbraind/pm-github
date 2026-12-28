@@ -9520,7 +9520,7 @@ const EXPORT_FLAGS = [
 
 const SYNC_FLAGS = [
   { long: "--allow-reference-tags", description: "Deprecated compatibility flag; reference tags grant no GitHub write authority. Set github_url explicitly." },
-  { long: "--repo", value_name: "owner/repo", description: "Target GitHub repo (required)" },
+  { long: "--repo", value_name: "owner/repo", required: true, description: "Target GitHub repo" },
   { long: "--ids", value_name: "pm-1,pm-2", description: "Only sync these pm item IDs (comma-separated)" },
   { long: "--dry-run", description: "Preview the close/reopen plan without mutating GitHub" },
 ];

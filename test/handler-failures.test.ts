@@ -706,8 +706,9 @@ test("github project fields reports NOT_FOUND when the project is inaccessible",
 test("runSync rejects a missing --repo with a usage error", async () => {
   const ext = await harnessPromise;
   await withEnv({ GITHUB_TOKEN: "tok", GH_TOKEN: undefined }, async () => {
+    await assert.rejects(ext.runCommand({ command: "github sync", options: {}, global: { json: true } }), { code: "missing_required_option" });
     await assert.rejects(
-      ext.runCommand({ command: "github sync", options: {}, global: { json: true } }),
+      ext.runCommand({ command: "github sync", options: { repo: " " }, global: { json: true } }),
       (err: unknown) => err instanceof Error && /Usage: pm github sync --repo/.test(err.message),
     );
   });
