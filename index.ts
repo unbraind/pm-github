@@ -6159,11 +6159,10 @@ async function applyTrackedExportEntry(root: string, repo: string, entry: Export
     if (entry.action === "reconcile" || live.action === "reconcile") return { id: item.id, outcome: "ambiguous" };
     if (entry.action !== live.action) throw new GithubImportOwnershipError(item.id, repo, ["export action changed"]);
     if (entry.action === "create") {
+      // The item may have been reopened since the plan was made. Read before the request, so that nothing fails after it.
+      const state = githubIssueState(item, (await readGithubWorkspace(root)).statuses);
       const receipt = await createExportIssue(root, repo, item.id, send);
-      if (receipt.outcome !== "created") return receipt;
-      // The item may have been reopened since the plan was made.
-      const { statuses } = await readGithubWorkspace(root);
-      return { ...receipt, ...await close(receipt.number!, githubIssueState(item, statuses)) };
+      return receipt.outcome === "created" ? { ...receipt, ...await close(receipt.number!, state) } : receipt;
     }
     await send();
     return undefined;
