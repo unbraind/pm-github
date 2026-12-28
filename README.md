@@ -796,11 +796,13 @@ pm github export --repo owner/repo --ids pm-12,pm-34 --apply
 | `--apply` | boolean | Perform real GitHub writes (alias: `--no-dry-run`, legacy `--push`). Requires a token + `--repo` |
 | `--dry-run` | boolean | Force preview even alongside `--apply` (dry-run always wins) |
 
+GitHub creates every issue open. For a finished item the export closes the new issue in a second request, and a canceled item's issue is closed as not planned, so that an import reads it back as canceled. Use `--ids` to leave finished items out.
+
 Export saves one binding per native item and destination repository in the tracker's `github-exports/` directory. Keep these records with the tracker when backing it up or moving it. A confirmed issue number changes the next preview to `update`. Applying an older create plan returns `already_bound` without sending its stale payload. Export preserves the native item and its history, including any links to other repositories.
 
 SDK callers can pass `{ pmRoot, corpus }` as the fifth argument to `buildExportPlan` to include the tracker's export bindings in a preview. When applying a serialized native plan, select the original tracker with `PM_PATH` or pass its path as the sixth argument to `applyExportPlan`. Detached transport entries without a native tracker identity retain caller-managed delivery.
 
-JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. An empty plan and an all-`already_bound` replay both exit successfully. The command exits nonzero when at least one item fails and no issue write is confirmed. It reports `github_export_ambiguous` with the affected rows only if at least one create has an `ambiguous` outcome. A batch that only receives definitive refusals such as HTTP 422 exits through the generic failure path.
+JSON and TOON apply receipts include a `creates` row for each confirmed or uncertain create. A `created` row identifies the item, issue number and URL. A `binding_failed` row includes the confirmed remote identity when local confirmation failed. A `created` row with `closeError` names an issue that is still open although its item is finished; the next export closes it. A dropped response, a server error or a response without a usable issue number yields `ambiguous`. An empty plan and an all-`already_bound` replay both exit successfully. The command exits nonzero when at least one item fails and no issue write is confirmed. It reports `github_export_ambiguous` with the affected rows only if at least one create has an `ambiguous` outcome. A batch that only receives definitive refusals such as HTTP 422 exits through the generic failure path.
 
 REST export and status sync hold the workspace ownership lease and the selected
 item's native writer lease through revalidation and the GitHub request. An
@@ -822,7 +824,7 @@ With a confirmed issue number, importing the repository links the GitHub issue t
 
 ### `pm github sync`
 
-Push pm status changes back to GitHub: close/reopen the explicitly linked issue to match the pm item's status. Requires a token and explicit `--repo`. Shared reference tags do not select a target; the deprecated `--allow-reference-tags` flag does not grant ownership.
+Push pm status changes back to GitHub: close/reopen the explicitly linked issue to match the pm item's status. A canceled item closes its issue as not planned. Requires a token and explicit `--repo`. Shared reference tags do not select a target; the deprecated `--allow-reference-tags` flag does not grant ownership.
 
 ```bash
 pm github sync --repo owner/repo --dry-run    # preview the close/reopen plan

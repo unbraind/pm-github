@@ -19,7 +19,7 @@ export function validExportRepository(repo: unknown): repo is string {
 /** A null issue number reserves the item until delivery is reconciled. */
 export type ExportBinding = { repo: string; id: string; number: number | null };
 /** Per-item evidence shared by programmatic, JSON and TOON export receipts. */
-export type CreateReceipt = { id: string; outcome: "created" | "already_bound" | "ambiguous" | "binding_failed"; number?: number; url?: string; cleanupError?: string };
+export type CreateReceipt = { id: string; outcome: "created" | "already_bound" | "ambiguous" | "binding_failed"; number?: number; url?: string; cleanupError?: string; closeError?: string };
 
 /** Hash both identifiers so even legacy native IDs cannot affect the path. */
 export function exportBindingFile(root: string, repo: string, id: string): string {
@@ -84,7 +84,7 @@ function validNumber(number: unknown): number is number {
 }
 
 /** Recover an issue number from either the REST adapter or a supplied fetch transport. */
-async function createdIssueNumber(response: unknown, repo: string): Promise<number> {
+export async function createdIssueNumber(response: unknown, repo: string): Promise<number> {
   if (response && typeof response === "object" && "status" in response && typeof response.status === "number" &&
       (response.status < 200 || response.status >= 300)) {
     throw githubHttpRefusal(response.status, "POST", `/repos/${repo}/issues`, undefined);
