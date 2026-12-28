@@ -1297,7 +1297,12 @@ updates:
       pm-github-workflows:
         patterns:
           - "unbraind/pm-github/*"
+        exclude-patterns:
+          - "unbraind/pm-github/.github/workflows/pm-github-dependabot-merge.yml"
 ```
+
+The excluded workflow can merge pull requests. If you call it, a new version of
+it should have a review of its own.
 
 pm-github is versioned by the calendar, so the first release of a year reads as
 a semver-major update. If these pull requests should merge by themselves, allow
