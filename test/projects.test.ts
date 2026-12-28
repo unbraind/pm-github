@@ -25,6 +25,7 @@ import {
   type ProjectItem,
   type ProjectRef,
   type ProjectStatusField,
+  projectDraftBody,
 } from "../projects.ts";
 
 const REF: ProjectRef = { owner: "unbraind", number: 5 };
@@ -301,7 +302,15 @@ test("buildProjectPushPlan: a card stays in a column that means the status of it
   };
   assert.deepEqual([["In Review", "in_progress"], ["Backlog", "open"], ["Waiting", "on_ice"]].map(([column, status]) => action(column, status!)), ["noop", "noop", "noop"]);
   assert.deepEqual([["In Review", "closed"], ["Backlog", "in_progress"], [undefined, "open"]].map(([column, status]) => action(column, status!)), ["Done", "In Progress", "Todo"]);
-  assert.equal(action("Blocked", "on_ice", new Map([["on_ice", "Waiting"]])), "Waiting", "a map names one column for this status");
+  assert.deepEqual([action("Blocked", "on_ice", new Map([["on_ice", "Waiting"]])), action("In Review", "in_progress", new Map([["in-progress", "In Progress"]]))], ["Waiting", "In Progress"], "a map names one column for a status");
+  const item = { id: "pm-1", title: "X", status: "open", tags: [] };
+  const draft: ProjectItem = { id, statusOptionId: "Backlog", statusName: "Backlog", content: { typename: "DraftIssue", title: "X", body: projectDraftBody(REF, item) } };
+  const [recovered] = buildProjectPushPlan([item], REF, [draft], field).entries;
+  assert.deepEqual([recovered!.action, recovered!.targetOptionId], ["verify-draft", undefined], "a recovered draft stays in its column too");
+  /** The status that a pull gives an item of another one. */
+  const pulled = (statusName: string, status: string) => buildProjectPullPlan([{ id: "pm-1", title: "X", status, tags: [projectItemTag(REF, id)] }], REF,
+    [{ id, statusOptionId: statusName, statusName, content: { typename: "DraftIssue", title: "X" } }], undefined, statuses).entries[0]?.toStatus;
+  assert.deepEqual([pulled("Waiting", "on_ice"), pulled("In Review", "on_ice")], [undefined, "in_progress"], "a pull keeps a status with the role of the column");
 });
 
 test("buildProjectPushPlan: issue-linked pm item attaches the existing issue", () => {

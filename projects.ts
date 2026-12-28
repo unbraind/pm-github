@@ -360,14 +360,12 @@ export function mapOptionNameToPmStatus(
 
 /**
  * Whether a board column already says what the status of an item says. A board can have several columns for one pm status,
- * such as "In Review" beside "In Progress", and only people know which of them is right. A status that `--status-map` names
- * is compared exactly, any other by its role.
+ * such as "In Review" beside "In Progress", and a tracker several statuses with the role of one column. Only people know
+ * which of them is right. A status that `--status-map` names has exactly one column.
  */
 function meansStatus(optionName: string | undefined, status: string, { statusMap, statuses }: PushPlanOptions): boolean {
-  const shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
-  if (shown === undefined) return false;
-  const own = canonicalGithubStatus(status, statuses);
-  return shown === own || mappedOption(own, statusMap, statuses) === undefined && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
+  const own = canonicalGithubStatus(status, statuses), shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
+  return shown !== undefined && mappedOption(own, statusMap, statuses) === undefined && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
 }
 
 // ---------------------------------------------------------------------------
@@ -658,7 +656,7 @@ export function buildProjectPushPlan(
     }
     const candidate = issueKey ? undefined : draftsByKey.get(projectDraftKey(ref, item));
     if (candidate === null) throw projectLinkConflict("Multiple drafts carry the same tracker provenance.");
-    const needsStatus = candidate?.statusOptionId !== targetOption?.id;
+    const needsStatus = candidate?.statusOptionId !== targetOption?.id && !meansStatus(candidate?.statusName, status, opts);
     const entry: PushPlanEntry = {
       action: candidate ? "verify-draft" : issueKey ? "add-issue" : "add-draft",
       ...(candidate ? { itemId: candidate.id, reason: "Verify the draft marker against a trusted local attempt before linking." } : {}),
@@ -849,7 +847,7 @@ export function buildProjectPullPlan(
       assertGithubOwnershipConsistency(pm, { id: pm.id, repo: pi.content.repo, number: pi.content.number }, ownership);
     }
     const status = nativeProjectStatus(pm, statuses);
-    if (status.value === toStatus) continue;
+    if (status.value === toStatus || meansStatus(pi.statusName, status.value, { statusMap, statuses })) continue;
     const entry = { itemId: pi.id, pmId: pm.id, title: pm.title ?? "(untitled)", fromStatus: status.value, toStatus };
     projectWriteBindings.set(entry, { scope, board: { ...pi }, owners: githubOwnedIdentityKeys(pm, ownership), status });
     entries.push(entry);
