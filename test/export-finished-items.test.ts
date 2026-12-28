@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { create, get, init, runWithActiveExtensions, update } from "@unbrained/pm-cli/sdk";
+import { create, get, init, update } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { applyExportPlan, buildExportPlan, parseImportOptions, runImport, type ExportApplyResult, type GhIssue } from "../index.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
@@ -38,6 +38,13 @@ async function exporting(status: string, run: (at: { root: string; id: string; i
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
+/** Import the issue as GitHub shows it now. */
+async function importing(root: string, issue: Partial<GhIssue>) {
+  const at = "2026-01-01T00:00:00Z";
+  const remote = { body: "", labels: [], user: null, assignee: null, milestone: null, created_at: at, updated_at: at, closed_at: issue.state === "open" ? null : at, html_url: `https://github.com/${REPO}/issues/7`, ...issue } as GhIssue;
+  await captureStderr(() => runImport(REPO, root, parseImportOptions({ state: "all", atomic: true }), { resolveToken: () => undefined, fetchIssues: async () => [remote], fetchIssueComments: async () => [] }));
+}
+
 for (const [status, requests, state] of [
   ["open", ["POST"], ["open", null]],
   ["closed", ["POST", "PATCH closed"], ["closed", "completed"]],
@@ -46,9 +53,7 @@ for (const [status, requests, state] of [
   test(`a new issue shows that its item is ${status}, and an import reads that back`, () => exporting(status, async ({ root, id, issue, sent, command }) => {
     const { created, failures } = await command("export", { apply: true }) as ExportApplyResult;
     assert.deepEqual([created, failures, sent, [issue.state, issue.state_reason]], [1, [], requests, state]);
-    const at = "2026-01-01T00:00:00Z";
-    const remote = { body: "", labels: [], user: null, assignee: null, milestone: null, created_at: at, updated_at: at, closed_at: status === "open" ? null : at, html_url: `https://github.com/${REPO}/issues/7`, ...issue } as GhIssue;
-    await captureStderr(() => runImport(REPO, root, parseImportOptions({ state: "all", atomic: true }), { resolveToken: () => undefined, fetchIssues: async () => [remote], fetchIssueComments: async () => [] }));
+    await importing(root, issue);
     assert.equal((await get(id, {}, { pmRoot: root })).item.status, status);
   }));
 }
@@ -65,7 +70,8 @@ test("an issue that could not be closed is reported, and the next export closes 
 
 test("a status sync closes the issue of a canceled item as not planned", () => exporting("open", async ({ root, id, issue, command }) => {
   await command("export", { apply: true });
-  await runWithActiveExtensions({ path: root }, () => update(id, { status: "canceled", closeReason: "Not needed", field: [`github_url=https://github.com/${REPO}/issues/7`] }, { pmRoot: root }));
+  await importing(root, issue);
+  await update(id, { status: "canceled", closeReason: "Not needed" }, { pmRoot: root, noExtensions: true });
   await command("sync", {});
   assert.deepEqual([issue.state, issue.state_reason], ["closed", "not_planned"]);
 }));
