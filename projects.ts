@@ -365,8 +365,9 @@ export function mapOptionNameToPmStatus(
  */
 function meansStatus(optionName: string | undefined, status: string, { statusMap, statuses }: PushPlanOptions): boolean {
   const own = canonicalGithubStatus(status, statuses), shown = mapOptionNameToPmStatus(optionName, statusMap, statuses);
-  const mapped = mappedOption(own, statusMap, statuses) !== undefined || [...statusMap?.values() ?? []].some(name => normalizeName(name) === normalizeName(optionName ?? ""));
-  return shown !== undefined && !mapped && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
+  if (optionName === undefined || shown === undefined || mappedOption(own, statusMap, statuses) !== undefined) return false;
+  const mapped = [...statusMap?.values() ?? []].some(name => normalizeName(name) === normalizeName(optionName));
+  return !mapped && githubStatusKind(shown, statuses) === githubStatusKind(own, statuses);
 }
 
 // ---------------------------------------------------------------------------
