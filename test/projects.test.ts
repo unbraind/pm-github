@@ -314,6 +314,9 @@ test("buildProjectPushPlan: a card stays in a column that means the status of it
   assert.deepEqual([pulled("Waiting", "on_ice"), pulled("In Review", "on_ice")], [undefined, "in_progress"], "a pull keeps a status with the role of the column");
   assert.equal(pulled("Done", "verified", new Map([["closed", "Done"]])), undefined, "finished work is not closed once more");
   assert.equal(pulled("Verified", "closed", new Map([["closed", "Done"], ["verified", "Verified"]])), "verified", "but it can get another finished status");
+  const closing = { ...statuses, close_status: "verified" };
+  assert.deepEqual(buildProjectPullPlan([{ id: "pm-1", title: "X", status: "closed", tags: [projectItemTag(REF, id)] }], REF,
+    [{ id, statusOptionId: "Verified", statusName: "Verified", content: { typename: "DraftIssue", title: "X" } }], new Map([["verified", "Verified"]]), closing).entries, [], "unless that one is how this tracker closes");
 });
 
 test("buildProjectPushPlan: issue-linked pm item attaches the existing issue", () => {
