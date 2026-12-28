@@ -1,4 +1,4 @@
-import { GITHUB_REPO_SHAPE, validExportRepository, confirmedExport, createExportIssue, createdIssueNumber, readExportBinding, readExportBindings, type CreateReceipt } from "./export-binding.ts";
+import { GITHUB_REPO_SHAPE, validExportRepository, confirmedExport, createExportIssue, createdIssueNumber, readExportBinding, refuseGithubFailure, readExportBindings, type CreateReceipt } from "./export-binding.ts";
 import { applyLocalIssueReferences, canLinkImportReferences, guardLocalIssueReferences, localIssueReferenceMutation, localIssueReferenceReceipt, planLocalIssueReferences, type IssueMirror, type LocalIssueReference } from "./import-references.ts";
 import { writeGithubStateAtomic, reserveGithubState, syncGithubStatePath, type GithubStateWriteOptions } from "./durable-state.ts";
 import { buildGithubOwnershipIndex, warnGithubOwnershipScope, withGithubOwnershipLock, withGithubItemConsistency, readGithubOwnershipSnapshot, githubRepositoryHash, githubOwnershipClaims, githubOwnedIdentityKeys, assertGithubOwnershipConsistency, assertGithubImportOwner, GithubImportOwnershipError, readGithubImportOwner, withGithubImportOwners, mutateGithubOwnedItem, type GithubOwnershipIndex, type GithubOwnedTarget, ownershipStateOf } from "./import-ownership.ts";
@@ -5739,12 +5739,11 @@ function failClosedOnPlanDivergence(
 
 /**
  * The state that GitHub shows for an item. A canceled item is closed as not planned, because the import reads that back
- * as canceled; an issue that GitHub closed as a duplicate keeps its reason.
+ * as canceled. GitHub uses the reason only when the state changes, so an issue that is closed already keeps its own.
  */
-function githubIssueState(item: PmItem, statuses?: GithubStatusRegistry): Pick<GithubExportPayload, "state" | "state_reason"> {
+function githubIssueState(item: PmItem, statuses?: GithubStatusRegistry): GithubIssueState {
   if (!githubStatusIsTerminal(item.status, statuses)) return { state: "open" };
-  const notPlanned = githubStatusKind(item.status, statuses) === "canceled" && item.github_state_reason !== "duplicate";
-  return { state: "closed", ...(notPlanned ? { state_reason: "not_planned" as const } : {}) };
+  return { state: "closed", ...(githubStatusKind(item.status, statuses) === "canceled" ? { state_reason: "not_planned" as const } : {}) };
 }
 
 /**
@@ -5990,6 +5989,9 @@ export interface GithubExportPayload {
   state_reason?: "not_planned";
 }
 
+/** The part of an issue that says whether the work is over, and why. */
+type GithubIssueState = Pick<GithubExportPayload, "state" | "state_reason">;
+
 /** Convert a pm item into the GitHub issue create/update payload, dropping
  * internal provenance tags from labels and applying the optional label map.
  * Falls back to the description when the body is empty and to "(untitled)"
@@ -6131,17 +6133,17 @@ function writeExportEntry(entry: ExportPlanEntry, url: string, token: string | u
   return requestFn("POST", url, token, JSON.stringify(payload));
 }
 
-/** Close the issue that was just created for a finished item. The issue exists by now, so a failure is returned and the next export, an update, closes it. */
-async function closeCreatedIssue({ payload: { state, state_reason } }: ExportPlanEntry, url: string, token: string | undefined, requestFn: ExportRequestFn): Promise<{ closeError?: string }> {
+/** Close the issue that was just created for a finished item. The issue exists by now, so a failure is returned and not thrown. */
+async function closeCreatedIssue({ state, state_reason }: GithubIssueState, url: string, token: string | undefined, requestFn: ExportRequestFn): Promise<{ closeError?: string }> {
   if (state !== "closed") return {};
   try {
-    await requestFn("PATCH", url, token, JSON.stringify({ state, state_reason }));
+    refuseGithubFailure(await requestFn("PATCH", url, token, JSON.stringify({ state, state_reason })), "PATCH", new URL(url).pathname);
     return {};
   } catch (error) { return { closeError: errorMessage(error) }; }
 }
 
 /** Hold the tracker ownership lease and the native item fence through REST dispatch and binding publication. */
-async function applyTrackedExportEntry(root: string, repo: string, entry: ExportPlanEntry, send: () => Promise<unknown>, close: (number: number) => Promise<{ closeError?: string }>): Promise<CreateReceipt | undefined> {
+async function applyTrackedExportEntry(root: string, repo: string, entry: ExportPlanEntry, send: () => Promise<unknown>, close: (number: number, state: GithubIssueState) => Promise<{ closeError?: string }>): Promise<CreateReceipt | undefined> {
   const dispatch = async (): Promise<CreateReceipt | undefined> => {
     const corpus = await readGithubItems(root);
     const item = corpus.find(candidate => candidate.id === entry.id);
@@ -6158,7 +6160,10 @@ async function applyTrackedExportEntry(root: string, repo: string, entry: Export
     if (entry.action !== live.action) throw new GithubImportOwnershipError(item.id, repo, ["export action changed"]);
     if (entry.action === "create") {
       const receipt = await createExportIssue(root, repo, item.id, send);
-      return receipt.outcome === "created" ? { ...receipt, ...await close(receipt.number!) } : receipt;
+      if (receipt.outcome !== "created") return receipt;
+      // The item may have been reopened since the plan was made.
+      const { statuses } = await readGithubWorkspace(root);
+      return { ...receipt, ...await close(receipt.number!, githubIssueState(item, statuses)) };
     }
     await send();
     return undefined;
@@ -6240,9 +6245,9 @@ export async function applyExportPlan(
       try {
         const url = `${githubApiBase()}/repos/${repo}/issues`;
         const send = () => writeExportEntry(entry, url, token, requestFn);
-        const close = (number: number) => closeCreatedIssue(entry, `${url}/${number}`, token, requestFn);
-        const requireClosed = ({ closeError }: { closeError?: string }, issue: string) => {
-          if (closeError) throw new Error(`Created ${issue}, but closing it failed: ${closeError}. Export again to close it.`);
+        const close = (number: number, state: GithubIssueState) => closeCreatedIssue(state, `${url}/${number}`, token, requestFn);
+        const requireClosed = ({ closeError }: { closeError?: string }, issue: string, remedy: string) => {
+          if (closeError) throw new Error(`Created ${issue}, but closing it failed: ${closeError}. ${remedy}`);
         };
         if (root) {
           const receipt = await applyTrackedExportEntry(sdkResolvePmRoot(process.cwd(), root), repo, entry, send, close);
@@ -6252,16 +6257,17 @@ export async function applyExportPlan(
             if (receipt.outcome === "already_bound") continue;
             created++;
             if (receipt.outcome === "binding_failed") throw new Error(`Created ${receipt.url}, but saving the export binding failed. Reconcile this confirmed issue before retrying.`);
-            requireClosed(receipt, receipt.url!);
+            requireClosed(receipt, receipt.url!, "Export again to close it, before the next import opens the item.");
           } else updated++;
         } else {
           const response = await send();
           if (entry.action === "update") updated++;
           else {
+            refuseGithubFailure(response, "POST", `/repos/${repo}/issues`);
             created++;
             if (p.state === "closed") {
               const number = await createdIssueNumber(response, repo);
-              requireClosed(await close(number), `${repo}#${number}`);
+              requireClosed(await close(number, p), `${repo}#${number}`, "Close it on GitHub; this plan keeps no link to it.");
             }
           }
         }

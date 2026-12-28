@@ -83,12 +83,17 @@ function validNumber(number: unknown): number is number {
   return typeof number === "number" && Number.isSafeInteger(number) && number > 0;
 }
 
-/** Recover an issue number from either the REST adapter or a supplied fetch transport. */
-export async function createdIssueNumber(response: unknown, repo: string): Promise<number> {
+/** Throw for an error status, because a supplied fetch transport resolves with it instead of rejecting. */
+export function refuseGithubFailure(response: unknown, method: "POST" | "PATCH", path: string): void {
   if (response && typeof response === "object" && "status" in response && typeof response.status === "number" &&
       (response.status < 200 || response.status >= 300)) {
-    throw githubHttpRefusal(response.status, "POST", `/repos/${repo}/issues`, undefined);
+    throw githubHttpRefusal(response.status, method, path, undefined);
   }
+}
+
+/** Recover an issue number from either the REST adapter or a supplied fetch transport. */
+export async function createdIssueNumber(response: unknown, repo: string): Promise<number> {
+  refuseGithubFailure(response, "POST", `/repos/${repo}/issues`);
   const body: unknown = response instanceof Response ? await response.json()
     : response && typeof response === "object" && "body" in response && typeof response.body === "string" ? JSON.parse(response.body) : response;
   const number = body && typeof body === "object" ? ownValue(body as Record<string, unknown>, "number") : undefined;

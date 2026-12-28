@@ -796,7 +796,7 @@ pm github export --repo owner/repo --ids pm-12,pm-34 --apply
 | `--apply` | boolean | Perform real GitHub writes (alias: `--no-dry-run`, legacy `--push`). Requires a token + `--repo` |
 | `--dry-run` | boolean | Force preview even alongside `--apply` (dry-run always wins) |
 
-GitHub creates every issue open. For a finished item the export closes the new issue in a second request, and a canceled item's issue is closed as not planned, so that an import reads it back as canceled. Use `--ids` to leave finished items out.
+GitHub creates every issue open. For a finished item the export closes the new issue in a second request, and a canceled item's issue is closed as not planned, so that an import reads it back as canceled. An issue that is closed already keeps its reason, because GitHub changes a reason only together with the state. Use `--ids` to leave finished items out.
 
 Export saves one binding per native item and destination repository in the tracker's `github-exports/` directory. Keep these records with the tracker when backing it up or moving it. A confirmed issue number changes the next preview to `update`. Applying an older create plan returns `already_bound` without sending its stale payload. Export preserves the native item and its history, including any links to other repositories.
 

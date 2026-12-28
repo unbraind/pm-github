@@ -57,7 +57,7 @@ test("an issue that could not be closed is reported, and the next export closes 
   refuse.close = true;
   const first = await command("export", { apply: true }) as ExportApplyResult;
   assert.deepEqual([first.created, first.creates?.map(({ outcome, closeError }) => [outcome, typeof closeError]), issue.state], [1, [["created", "string"]], "open"]);
-  assert.match(first.failures[0]!.error, /^Created https:\/\/github\.com\/fixture\/repo\/issues\/7, but closing it failed: .*Export again to close it\.$/s);
+  assert.match(first.failures[0]!.error, /^Created https:\/\/github\.com\/fixture\/repo\/issues\/7, but closing it failed: .*Export again to close it, before the next import opens the item\.$/s);
   refuse.close = false;
   const { created, updated } = await command("export", { apply: true }) as ExportApplyResult;
   assert.deepEqual([created, updated, issue.state, sent], [0, 1, "closed", ["POST", "PATCH closed", "PATCH closed"]]);
@@ -70,15 +70,30 @@ test("a status sync closes the issue of a canceled item as not planned", () => e
   assert.deepEqual([issue.state, issue.state_reason], ["closed", "not_planned"]);
 }));
 
-test("a plan without a tracker closes the issue too, and a duplicate keeps its reason", async () => {
+test("an item that was reopened after the plan keeps its new issue open", () => exporting("closed", async ({ root, id, issue, sent }) => {
+  const plan = buildExportPlan([(await get(id, {}, { pmRoot: root })).item as never], REPO, undefined, undefined, { pmRoot: root });
+  await update(id, { status: "open" }, { pmRoot: root, noExtensions: true });
+  const { result } = await captureStderr(() => applyExportPlan(plan, REPO, "token", async (method, _url, _token, payload) => {
+    sent.push(`${method} ${JSON.parse(payload!).state ?? ""}`.trim());
+    return Object.assign(issue, { number: 7 });
+  }, undefined, root));
+  assert.deepEqual([(result as ExportApplyResult).created, sent], [1, ["POST"]]);
+}));
+
+test("a plan without a tracker closes the issue too and tells what is left to do", async () => {
   const sent: unknown[] = [];
-  const items = [{ title: "Done", status: "closed" }, { title: "Twice", status: "canceled", github_state_reason: "duplicate" }, { title: "Lost", status: "closed" }];
-  const result = await captureStderr(() => applyExportPlan(buildExportPlan(items as never, REPO).map(({ payload }) => ({ action: "create" as const, payload })), REPO, "token", async (method, url, _token, payload) => {
-    const { title, ...fields } = JSON.parse(payload!);
-    sent.push([method, url.slice(url.indexOf("/issues")), fields.state, fields.state_reason]);
-    return title === "Lost" ? {} : { number: 7 };
+  const answers: Record<string, unknown> = { "POST Lost": {}, "POST Refused": new Response("", { status: 422 }), "PATCH Stuck": new Response("", { status: 422 }) };
+  const items = ["Done", "Dropped", "Lost", "Refused", "Stuck"].map((title) => ({ title, status: title === "Dropped" ? "canceled" : "closed" }));
+  let title = "";
+  const { result } = await captureStderr(() => applyExportPlan(buildExportPlan(items as never, REPO).map(({ payload }) => ({ action: "create" as const, payload })), REPO, "token", async (method, url, _token, payload) => {
+    const fields = JSON.parse(payload!);
+    title = fields.title ?? title;
+    sent.push([method, title, url.slice(url.indexOf("/issues")), fields.state, fields.state_reason]);
+    return answers[`${method} ${title}`] ?? { number: 7 };
   }));
-  const { created, failures } = result.result as ExportApplyResult;
-  assert.deepEqual([created, failures.map(({ title, error }) => [title, error])], [3, [["Lost", "Missing GitHub issue number."]]]);
-  assert.deepEqual(sent, [["POST", "/issues", undefined, undefined], ["PATCH", "/issues/7", "closed", undefined], ["POST", "/issues", undefined, undefined], ["PATCH", "/issues/7", "closed", undefined], ["POST", "/issues", undefined, undefined]]);
+  const { created, failures } = result as ExportApplyResult;
+  assert.equal(created, 4, "a refused request creates nothing");
+  assert.deepEqual(failures.map((failure) => failure.title), ["Lost", "Refused", "Stuck"]);
+  assert.match(failures[2]!.error, /^Created fixture\/repo#7, but closing it failed: .*422.*Close it on GitHub; this plan keeps no link to it\.$/s);
+  assert.deepEqual(sent.slice(0, 4), [["POST", "Done", "/issues", undefined, undefined], ["PATCH", "Done", "/issues/7", "closed", undefined], ["POST", "Dropped", "/issues", undefined, undefined], ["PATCH", "Dropped", "/issues/7", "closed", "not_planned"]]);
 });
