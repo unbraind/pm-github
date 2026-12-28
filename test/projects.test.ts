@@ -293,7 +293,7 @@ test("buildProjectPushPlan: already-in-sync linked item is a noop", () => {
 test("buildProjectPushPlan: a card stays in a column that means the status of its item", () => {
   const id = "PVTI_x";
   const field = { ...STATUS_FIELD, options: ["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Waiting", "Done"].map((name) => ({ id: name, name })) };
-  const statuses = resolveRuntimeStatusRegistry({ statuses: [{ id: "on_ice", roles: ["blocked"] }, { id: "verified", roles: ["terminal", "terminal_done"] }] } as Parameters<typeof resolveRuntimeStatusRegistry>[0]);
+  const statuses = { ...resolveRuntimeStatusRegistry({ statuses: [{ id: "on_ice", roles: ["blocked"] }, { id: "verified", roles: ["terminal", "terminal_done"] }] } as Parameters<typeof resolveRuntimeStatusRegistry>[0]), close_status: "closed" };
   /** What a push does with a card in a column. */
   const action = (statusName: string | undefined, status: string, statusMap?: Map<string, string>) => {
     const card: ProjectItem = { id, statusOptionId: statusName, statusName, content: { typename: "DraftIssue", title: "X" } };
