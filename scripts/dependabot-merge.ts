@@ -122,7 +122,7 @@ export function runDependabotMerge(input: MergeInput, gh: (args: readonly string
     else if (audit && before.state === "open" && after.state === "open" && before.user.login === bot && after.user.login === bot) {
       return { armed: false, message: `Verified Dependabot head ${after.head.sha.slice(0, 12)} retained; audit never arms auto-merge.` };
     }
-    else if (input.event !== "pull_request_target" || audit) message = "Only trusted pull_request_target callers can arm auto-merge.";
+    else if (!["pull_request", "pull_request_target"].includes(input.event) || audit) message = "Only pull request events can arm auto-merge.";
     else if (input.actor !== bot || input.triggeringActor !== bot || input.author !== bot || before.user.login !== bot || after.user.login !== bot) message = "PR author and event/re-run actors must all be dependabot[bot].";
     else if (before.state !== "open" || after.state !== "open" || !shaPattern.test(input.head) || input.head !== after.head.sha) message = "PR is closed or the event head is stale.";
     else if (input.metadataOutcome !== "success") message = "Dependabot metadata unavailable or failed; auto-merge not armed.";

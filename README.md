@@ -1059,7 +1059,7 @@ original options before starting a new snapshot-bound import.
 Use [the reusable merge workflow](.github/workflows/pm-github-dependabot-merge.yml)
 instead of copying merge logic into each repository. It clears existing
 auto-merge before tooling or metadata, then requests squash auto-merge only for
-`pull_request_target` events whose PR author, event actor and re-run actor are all
+pull request events whose PR author, event actor and re-run actor are all
 `dependabot[bot]`. It reads **every page** of the PR commits API and requires
 each commit's API-linked author to be Dependabot and its committer to be either
 Dependabot or `web-flow`. Every commit must also have GitHub verification
@@ -1078,7 +1078,7 @@ updates outside those groups wait for review. The arm request includes
 ```yaml
 name: dependabot-auto-merge
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
   schedule:
     - cron: "23 4 * * *"
@@ -1086,7 +1086,7 @@ on:
 permissions: {}
 jobs:
   verified-auto-merge:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write
       pull-requests: write
@@ -1136,15 +1136,14 @@ inability to revoke is an operational failure that warns the request may remain
 armed, rather than a false successful safety claim.
 No PR files, Git author names/emails, commit messages or raw API errors are
 printed. Actions are SHA-pinned and no PR code is checked out or executed.
-The caller runs on `pull_request_target`, so its YAML and local reusable
-workflow come from the trusted default branch. Remote callers pin the reusable
-workflow to a reviewed release SHA. In both cases the standalone policy is
-fetched from that exact `job.workflow_sha`; no policy override reads a mutable
-branch or PR revision. Before this change reaches the default branch, the new
-trusted caller does not run. Configure an Actions event policy permitting
-`pull_request_target` where required; GitHub's default public-repository policy
-is scheduled for enforcement on December 2, 2026. See
-[GitHub's trusted-trigger guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+The caller runs on `pull_request`. GitHub refuses `pull_request_target` on public
+repositories by default since December 2026, and every such run ends before it
+starts ([GitHub's guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)).
+So the caller comes from the pull request. That is safe because the policy arms
+nothing unless every commit is a verified one of Dependabot: a change of somebody
+else to the caller ends the request. Remote callers pin the reusable workflow to a
+reviewed release SHA, and the policy is fetched from that exact `job.workflow_sha`.
+A repository whose Actions policy allows `pull_request_target` can still use it.
 
 Migration: replace the **entire** copied `dependabot-auto-merge.yml` with the
 caller above. Retain `synchronize` and the PR-author-only caller guard. Other

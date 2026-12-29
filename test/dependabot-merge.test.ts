@@ -93,7 +93,7 @@ for (const [name, mutate] of [
 }
 
 for (const changes of [
-  { event: "pull_request" }, { event: "workflow_dispatch" }, { actor: "outside" },
+  { event: "push" }, { event: "workflow_dispatch" }, { actor: "outside" },
   { triggeringActor: "outside" }, { author: "outside" }, { head: "c".repeat(40) }, { head: "invalid" },
   { metadataOutcome: "failure" }, { metadataOutcome: "skipped" },
   { updateType: "version-update:semver-major" }, { updateType: "" },
@@ -218,14 +218,14 @@ test("workflow policy: pinned actions, minimal grants, no PR checkout or interpo
   const caller = readFileSync(join(root, ".github/workflows/dependabot-auto-merge.yml"), "utf8");
   assert.match(caller, /uses: \.\/\.github\/workflows\/pm-github-dependabot-merge.yml/);
   assert.match(caller, /synchronize/);
-  assert.match(caller, /if: github\.event_name == 'pull_request_target' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'/);
+  assert.match(caller, /if: github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'/);
   assert.doesNotMatch(caller, /github\.(?:actor|triggering_actor)/);
   assert.doesNotMatch(caller, /auto_merge_enabled/, "custom-token arm events must not revoke their own request");
 });
 
 test("custom-token arm event preserves the request; a foreign synchronize event revokes it", () => {
-  const caller = parse(readFileSync(join(root, ".github/workflows/dependabot-auto-merge.yml"), "utf8")) as { on: { pull_request_target: { types: string[] } } };
-  const subscribed = caller.on.pull_request_target.types;
+  const caller = parse(readFileSync(join(root, ".github/workflows/dependabot-auto-merge.yml"), "utf8")) as { on: { pull_request: { types: string[] } } };
+  const subscribed = caller.on.pull_request.types;
   const f = fixture(); f.state.auto_merge = null;
   assert.equal(f.execute().armed, true);
   // PAT/App-generated events belong to the credential owner, not Dependabot.
@@ -573,14 +573,14 @@ test("caller and README template keep audits daily and never more often than hou
 
 test("scheduled audit revokes a foreign push when its synchronize run never executes", () => {
   const caller = parse(readFileSync(join(root, ".github/workflows/dependabot-auto-merge.yml"), "utf8")) as {
-    on: { schedule: { cron: string }[]; workflow_dispatch: unknown; pull_request_target: { types: string[] } };
+    on: { schedule: { cron: string }[]; workflow_dispatch: unknown; pull_request: { types: string[] } };
     jobs: Record<string, { if: string; with?: { "audit-only": boolean } }>;
   };
   assertHourlyAuditCeiling(caller.on.schedule);
   assert.ok(Object.hasOwn(caller.on, "workflow_dispatch"));
   assert.equal(caller.jobs["audit-armed-requests"]!.if, "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'");
   assert.equal(caller.jobs["audit-armed-requests"]!.with!["audit-only"], true);
-  assert.ok(caller.on.pull_request_target.types.includes("synchronize"));
+  assert.ok(caller.on.pull_request.types.includes("synchronize"));
   const a = auditFixture(); a.f.commit.author.login = "github-actions[bot]";
   // No synchronize policy run: a workflow-generated push leaves the old request armed.
   assert.notEqual(a.f.state.auto_merge, null);
@@ -694,8 +694,8 @@ test("trusted caller and audit launcher cannot run PR workflow code or accidenta
   const caller = parse(readFileSync(join(root, ".github/workflows/dependabot-auto-merge.yml"), "utf8")) as {
     on: Record<string, unknown>; jobs: Record<string, { uses: string }>;
   };
-  assert.ok(Object.hasOwn(caller.on, "pull_request_target"));
-  assert.ok(!Object.hasOwn(caller.on, "pull_request"));
+  assert.ok(Object.hasOwn(caller.on, "pull_request"));
+  assert.ok(!Object.hasOwn(caller.on, "pull_request_target"), "GitHub refuses it on public repositories");
   for (const job of Object.values(caller.jobs)) assert.equal(job.uses, "./.github/workflows/pm-github-dependabot-merge.yml");
   const reusable = parse(readFileSync(join(root, ".github/workflows/pm-github-dependabot-merge.yml"), "utf8")) as {
     jobs: Record<string, { env: Record<string, string>; steps: { name: string; if?: string; run?: string; env?: Record<string, string> }[] }>;
@@ -705,7 +705,7 @@ test("trusted caller and audit launcher cannot run PR workflow code or accidenta
   for (const step of job.steps.filter(step => step.name.includes("Revoke previous") || step.name === "Fetch Dependabot metadata")) {
     assert.match(step.if!, /!inputs.audit-only/);
   }
-  assert.match(job.steps.find(step => step.name === "Fetch Dependabot metadata")!.if!, /github.event_name == 'pull_request_target'/);
+  assert.match(job.steps.find(step => step.name === "Fetch Dependabot metadata")!.if!, /\(github\.event_name == 'pull_request' \|\| github\.event_name == 'pull_request_target'\)/);
   const load = job.steps.find(step => step.name === "Load trusted merge policy")!;
   assert.equal(load.env!.WORKFLOW_SHA, "${{ job.workflow_sha }}");
   assert.doesNotMatch(load.run!, /git\/ref\/heads|EVENT_HEAD.*contents|CALLER_REF/);
