@@ -1145,6 +1145,17 @@ else to the caller ends the request. Remote callers pin the reusable workflow to
 reviewed release SHA, and the policy is fetched from that exact `job.workflow_sha`.
 A repository whose Actions policy allows `pull_request_target` can still use it.
 
+Three things to know about `pull_request`:
+
+- Arming needs a pin of the release after 2026.12.29. Older releases revoke on this
+  event but never arm.
+- GitHub starts no `pull_request` run while a branch has a conflict. A request that
+  was armed before stays armed until the daily audit; it cannot merge while the
+  conflict lasts.
+- Whoever can push to a branch of the repository can also change the caller there,
+  and the run then has the token of `merge_token`. Such a person can write to the
+  repository anyway. Pull requests from forks get no secrets and no write access.
+
 Migration: replace the **entire** copied `dependabot-auto-merge.yml` with the
 caller above. Retain `synchronize` and the PR-author-only caller guard. Other
 PR automation keeps its own merge requests; a foreign push to a Dependabot PR
