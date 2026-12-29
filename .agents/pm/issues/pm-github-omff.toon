@@ -6,20 +6,23 @@ status: open
 priority: 1
 tags: []
 created_at: "2026-11-23T20:42:52.875Z"
-updated_at: "2026-12-29T22:37:32.333Z"
+updated_at: "2026-12-29T23:15:15.161Z"
 author: pi-glm
-comments[4]{created_at,author,text}:
+comments[6]{created_at,author,text}:
   "2026-11-23T20:43:02.871Z",pi-glm,"Reproduction evidence (2026-11-23): a scratch copy of the caller's tracker with the pinned extension reproduced the exact scheduled failure: 22 mirror creates complete, then the transaction aborts at the in-flight create step and compensation refuses with 'cannot safely compensate incomplete step 45-create-ops-github-db3225403a4b-314'. The workspace history records the masked underlying error one second earlier: a policy_refused event for the closed issue mirror with policies completeness-issue (missing repro_steps, expected_result) and fleet-closed-resolution (missing resolution), operation import. The refusal is deterministic: every scheduled run fails the same way and no branch is published."
   "2026-12-29T22:20:43.394Z",codex-agent,Reproducing refusal and warning policies with the pinned host and loopback GitHub replay before changing the import plan.
   "2026-12-29T22:33:05.798Z",codex-agent,"On pm 2026.12.29 with loopback replay, an unscoped close-evidence refusal still aborted atomic import, but the current importer surfaced the native policy refusal. The warn rule allowed closure. The shared import plan now asks the SDK to preview terminal mutations, records a source-close and curation receipt when closure is refused, and uses the same nonterminal projection in the atomic and ordinary writers. Native evidence allows the next import to close the original mirror."
   "2026-12-29T22:37:24.797Z",codex-agent,"Behavioral revert: all 12 closure regressions failed with the importer fixes reverted. The linked pm test passed all 12 after restoration. Coverage includes atomic and ordinary mirrors, mixed admitted and deferred closures, repeats, reopening, stale evidence, warning policies, gated Git and no-Git trackers, and JSON and TOON previews. Twelve adjacent recovery, label-policy, and repeat-import tests also passed. Typecheck, build, test build, lint, docstring and duplication gates passed."
+  "2026-12-29T22:52:53.471Z",codex-agent,"PR review identified closure edge cases involving skippable creates, existing terminal mirrors, interrupted writes, and stale evidence after a reopen. Checking these with focused regressions."
+  "2026-12-29T23:14:37.288Z",codex-agent,"All five closure review cases failed on the first PR head and passed with the follow-up. Skippable creates leave eligible mirrors in the plan, edits to the same closure retain the native policy refusal, interrupted imports retain their curation receipt, and source reopening clears stale closure evidence. All 15 closure cases passed across the linked runs and a focused rerun after the combined command reached its time limit. The declared minimum SDK packed consumer, ownership inventory, typecheck, builds, lint, docstring and duplication gates passed."
 files[4]{path,scope}:
   import-fidelity.ts,project
   index.ts,project
   refresh.ts,project
   test/import-workflow-policy.test.ts,project
-tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[2]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   timeout 210s node --test --test-concurrency=2 --test-name-pattern='close-evidence defers|plain import admits|gated atomic apply commits|preview and apply agree|source reopen retires|retires evidence on a different|staged closure deferrals|live atomic closure deferrals|unscoped closure deferral' test/import-workflow-policy.test.ts,project,codex-agent,"2026-12-29T22:33:03.861Z",local_mutation,fix/import-with-close-policy
+  timeout 100s node --test --test-concurrency=2 --test-name-pattern='skippable plain create|refusal on an edit|recovery reports the saved' test/import-workflow-policy.test.ts,project,codex-agent,"2026-12-29T22:59:08.107Z",local_mutation,fix/import-with-close-policy
 docs[1]{path,scope}:
   README.md,project
 body: ""

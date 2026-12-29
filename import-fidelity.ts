@@ -827,10 +827,11 @@ export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolea
   const previousDate = ownValue(current, "github_closed_at");
   const previousClosure = parseSourceTimestamp(previousDate);
   const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
-  const reopening = fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses);
+  const reopening = fidelity.github_state === "open" &&
+    (ownValue(current, "github_state") === "closed" || githubStatusIsTerminal(current?.status, statuses));
   // A different source closure can follow a reopen that happened between polls.
   const retireResolution = fidelity.github_state === "open"
-    ? ownValue(current, "github_state") === "closed" || reopening
+    ? reopening
     : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
   const fields = importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined);
   if (deferredStatus !== undefined) {

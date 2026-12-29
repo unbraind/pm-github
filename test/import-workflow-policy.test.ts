@@ -86,6 +86,132 @@ test("a completed journal cannot hide reset updates without git", async t => {
   });
 });
 
+test("a completed citation journal restores a citation after tracker reset", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [issue(1, "open")]), async () => {
+    const run = () => runImport(repo, pmRoot, parseImportOptions({ atomic: true }), { resolveToken: () => undefined, fetchIssueTimeline: async () => [] });
+    await run();
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    const local = (await create({ title: "Local work cites GitHub", type: "Chore", tags: `gh:${repo}#1` }, { pmRoot })).item;
+    const files = [join(pmRoot, "issues", `${mirror!.id}.toon`), getHistoryPath(pmRoot, mirror!.id)];
+    const baseline = files.map(file => readFileSync(file));
+    const first = await run();
+    assert.equal(Reflect.get(first, "local_issue_references")[0].local_item, local.id);
+    files.forEach((file, index) => writeFileSync(file, baseline[index]!));
+    const retried = await run();
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    assert.notEqual(Reflect.get(retried, "transactionId"), Reflect.get(first, "transactionId"));
+    assert.ok((await get(mirror!.id, { full: true }, { pmRoot })).item.dependencies?.some(edge => edge.id === local.id));
+  });
+});
+
+test("a reset retires a retained plan whose SDK journal had committed", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const options = parseImportOptions({ atomic: true });
+  let source = issue(1, "open");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await runImport(repo, pmRoot, options, deps);
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    const files = [join(pmRoot, "issues", `${mirror!.id}.toon`), getHistoryPath(pmRoot, mirror!.id)];
+    const baseline = files.map(file => readFileSync(file));
+    source = { ...source, title: "Updated from GitHub", updated_at: "2026-03-01T10:00:00Z" };
+    await assert.rejects(runImport(repo, pmRoot, options, { ...deps,
+      commitAtomic: (root, repository, entries) => importGithubAtomic(root, repository, entries, { onTransition: ({ transition }) => {
+        if (transition === "committed") throw new WorkspaceTransactionInterruptedError("Stop at the committed journal");
+      } }),
+    }), /committed journal/);
+    const [record] = await listRetainedGithubImportPlans(pmRoot);
+    assert.equal((await readWorkspaceTransaction(pmRoot, record!.transactionId))?.status, "committed");
+    files.forEach((file, index) => writeFileSync(file, baseline[index]!));
+    const preview = await runImport(repo, pmRoot, { ...options, dryRun: true }, deps);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+    assert.equal((await listRetainedGithubImportPlans(pmRoot)).length, 1);
+    const retried = await runImport(repo, pmRoot, options, deps);
+    assert.equal(Reflect.get(retried, "updated"), 1);
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    assert.equal((await get(mirror!.id, {}, { pmRoot })).item.title, source.title);
+    assert.deepEqual(await listRetainedGithubImportPlans(pmRoot), []);
+  });
+});
+
+test("a skippable plain create leaves other closures eligible for deferral", async t => {
+  const { pmRoot } = await tracker(t);
+  let sources = [issue(2, "open")];
+  await withMockGithub((_request, response) => jsonResponse(response, 200, sources), async () => {
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await runImport(repo, pmRoot, parseImportOptions({}), deps);
+    sources = [issue(1, "closed"), issue(2, "closed")];
+    const result = await runImport(repo, pmRoot, parseImportOptions({ all: true, type: "UnsupportedFixtureType" }), deps);
+    assert.equal(Reflect.get(result, "skipped"), 1);
+    assert.equal(Reflect.get(result, "updated"), 1);
+    assert.equal(Reflect.get(result, "needs_curation")[0].issue, 2);
+  });
+});
+
+test("an import refusal on an edit preserves the same GitHub closure", async t => {
+  const { pmRoot } = await tracker(t);
+  const policyFile = join(pmRoot, "schema/policies.json");
+  const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+  registry.policies[0].subject.operations = ["import"];
+  registry.policies[0].rule = { kind: "field_writers", fields: ["github_updated_at"], authors: ["fixture"] };
+  rmSync(policyFile);
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ all: true, atomic: true, ...options }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    await run();
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    writeFileSync(policyFile, JSON.stringify(registry));
+    source = { ...source, body: "Edited report", updated_at: "2026-03-01T10:00:00Z" };
+    const before = durableSnapshot(pmRoot);
+    await assert.rejects(run({ gate: true, dryRun: true }), { code: "workflow_policy_refused" });
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+    const { item } = await get(mirror!.id, {}, { pmRoot });
+    assert.equal(item.status, "closed");
+    assert.equal(item.closed_at, source.closed_at);
+  });
+});
+
+test("an atomic recovery reports the saved closure curation receipt", async t => {
+  const { directory, pmRoot } = await tracker(t);
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async server => {
+    const options = parseImportOptions({ all: true, atomic: true });
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await assert.rejects(runImport(repo, pmRoot, options, { ...deps,
+      commitAtomic: (root, repository, entries) => importGithubAtomic(root, repository, entries, { onTransition: ({ transition }) => {
+        if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Stop after the first step");
+      } }),
+    }), /was interrupted/);
+    const requests = server.requests.length;
+    const recovered = await runImport(repo, pmRoot, options, deps);
+    assert.equal(server.requests.length, requests);
+    assert.equal(Reflect.get(recovered, "replayedOriginalPlan"), true);
+    const [receipt] = Reflect.get(recovered, "needs_curation");
+    assert.equal(receipt.issue, 1);
+    assert.deepEqual(receipt.fields, ["resolution"]);
+    assert.equal(receipt.policies[0].policy_id, "closed-evidence");
+
+    const policyFile = join(pmRoot, "schema/policies.json");
+    const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+    registry.policies[0].rule = { kind: "authors", authors: ["fixture"] };
+    writeFileSync(policyFile, JSON.stringify(registry));
+    source = issue(2, "closed");
+    const deferred = await runImport(repo, pmRoot, options, deps);
+    assert.deepEqual(Reflect.get(deferred, "needs_curation")[0].fields, []);
+
+    const history = join(pmRoot, "history/_workspace.jsonl");
+    renameSync(history, join(directory, "workspace-history.jsonl"));
+    mkdirSync(history);
+    source = issue(3, "closed");
+    const before = durableSnapshot(pmRoot);
+    await assert.rejects(runImport(repo, pmRoot, options, deps), { code: "workflow_policy_audit_failed" });
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  });
+});
+
 for (const atomic of [true, false]) test(`close-evidence defers only refused GitHub closures (${atomic ? "atomic" : "plain"})`, async t => {
   const { directory, pmRoot } = await tracker(t);
   let sources = [issue(1, "open"), issue(2, "open")];
@@ -141,12 +267,14 @@ for (const atomic of [true, false]) test(`close-evidence defers only refused Git
     assert.deepEqual(Reflect.get(repeat, "needs_curation"), curation);
     assert.deepEqual(durableSnapshot(pmRoot), beforeRepeat);
     await update(firstId, { resolution: "Fixed after triage", actualResult: "Verified after triage" }, native);
+    await update((await find(3)).id, { actualResult: "Evidence for the abandoned GitHub closure" }, native);
     sources[2] = { ...issue(3, "open"), updated_at: "2026-03-01T10:00:00Z" };
     assert.equal(Reflect.get(await run(), "needs_curation"), undefined);
     assert.equal((await find(1)).id, firstId);
     assert.equal((await find(1)).status, "closed");
     assert.equal((await find(1)).resolution, "Fixed after triage");
     assert.equal((await find(3)).github_state, "open");
+    assert.equal((await find(3)).actual_result, undefined);
     assert.equal((await rows()).length, 3);
     await policy("warn");
     sources[2] = { ...issue(3, "closed"), updated_at: "2026-04-01T10:00:00Z", closed_at: "2026-04-01T10:00:00Z" };
