@@ -44,7 +44,7 @@
     "coverage": "npm run build && npm run coverage:check",
     "coverage:check": "npm run build:test && node scripts/coverage-gate.ts",
     "privacy": "node scripts/privacy-gate.ts",
-    "lint": "eslint .",
+    "lint": "eslint --config scripts/eslint.config.ts .",
     "duplication": "node scripts/duplication-gate.ts",
     "test:bun": "bun_status=0; for test_file in test/*.test.ts; do bun test --timeout 600000 \"$test_file\" || bun_status=1; done; exit \"$bun_status\"",
     "test:minimum-sdk": "npm run build && node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts"

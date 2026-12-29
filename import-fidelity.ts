@@ -880,9 +880,11 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
       // The fields of the event that the SDK appends. It stores the time of the write after this callback returns,
       // and reads this list at once (since 2026.12.26). Without a change there is nothing to store, and no new time.
       const after = canonicalDocument(document);
-      const changedFields = createHistoryEntry({ nowIso: after.metadata.updated_at, author: "pm-github", op: "import", before, after })
-        .patch.map(patch => patch.path);
-      return { changedFields: changedFields.length > 0 ? ["/metadata/updated_at", ...changedFields] : [] };
+      /** Name the fields that differ, in the order of the event, with this time of the write. */
+      const fieldsAt = (updated_at: string) => createHistoryEntry({ nowIso: updated_at, author: "pm-github", op: "import", before,
+        after: { ...after, metadata: { ...after.metadata, updated_at } } }).patch.map(patch => patch.path);
+      const isChanged = fieldsAt(before.metadata.updated_at).length > 0;
+      return { changedFields: isChanged ? fieldsAt(new Date(0).toISOString()) : [] };
     },
   }));
 }
