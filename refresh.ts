@@ -126,7 +126,8 @@ async function fetchRefreshBatch(repo: string, targets: readonly RefreshTarget[]
 
 /** Compare only refresh-owned fields; use the same source lifecycle projection as import finalization. */
 export function refreshChanges(entry: PreparedGithubImport, statuses?: GithubStatusRegistry): RefreshChange[] {
-  const desired = { ...githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent),
+  const desired = { ...githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent,
+    undefined, entry.deferClosure ? entry.status : undefined),
     ...(entry.linkOnly ? {} : { ...(!entry.preserveContent ? { title: entry.title } : {}), status: entry.status }), tags: importTagValues(entry) };
   return Object.entries(desired).flatMap(([field, value]) => {
     const old = ownValue(entry.match, field) ?? null;

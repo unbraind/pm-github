@@ -703,6 +703,15 @@ If tracker documents and their history are reset while a completed SDK journal
 remains, atomic import reconciles the source in a fresh transaction. It keeps
 the old journal and uses the same GitHub mirror IDs.
 
+### Importing into trackers with workflow policies
+
+When workflow policy refuses a GitHub closure, the import keeps the mirror
+nonterminal and records GitHub's closed state and source closure date. The
+`needs_curation` receipt names the issue, mirror, rules, and missing fields.
+Other issues continue through the same import. Fill in the required evidence
+and re-run the import to close the same mirror. Warning rules allow closure.
+`--dry-run` reports the same deferral and proposed native status.
+
 ### Importing into strict trackers
 
 When the tracker defaults to strict creation, `pm github import` uses progressive

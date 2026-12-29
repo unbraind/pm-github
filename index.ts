@@ -1474,7 +1474,8 @@ export function githubImportSdkMutations(plan: Pick<GithubImportPlanRecord, "mut
 
 /** Plan exact source metadata from the same projection used by native plain writes. */
 function buildGithubFinalizeMutation(entry: PreparedGithubImport, id: string, statuses: GithubStatusRegistry, updateOnly: boolean): GithubFinalizeMutation {
-  const fields = githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent, updateOnly ? undefined : entry.assignee);
+  const fields = githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent,
+    updateOnly ? undefined : entry.assignee, entry.deferClosure ? entry.status : undefined);
   const row: GithubFinalizeMutation = { op: "finalize", id, set: {}, unset: [] };
   for (const [field, value] of Object.entries(fields)) {
     if (updateOnly && normalizeImportValue(field, ownValue(entry.match, field), undefined, statuses) === normalizeImportValue(field, value, undefined, statuses)) continue;
@@ -1491,6 +1492,8 @@ export interface PreparedGithubImport {
   title: string;
   itemType: string;
   status: string;
+  /** Keep native closure pending while recording closed GitHub provenance. */
+  deferClosure?: true;
   description: string;
   body: string;
   /** Required relationships replay with the SDK mutation rows. */
@@ -2043,7 +2046,8 @@ async function commitGithubImportTransactionUnchecked(config: {
       const id = itemIds.get(entry.issueNumber)!;
       if (entry.fidelity) {
         const owner = beforeCommit ? githubImportTarget(config.repo, entry, id, false, pmRoot) : githubImportOwnershipTarget(config.repo, entry, id);
-        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly, opts.updateOnly ? undefined : entry.assignee, entry.preserveContent, owner);
+        await persistImportFidelity(pmRoot, id, entry.fidelity, Boolean(entry.linkOnly), opts.updateOnly,
+          opts.updateOnly ? undefined : entry.assignee, entry.preserveContent, owner, undefined, entry.deferClosure ? entry.status : undefined);
       }
     }
   };
@@ -4955,9 +4959,79 @@ export function hasWorkflowPolicy(pmRoot: string): boolean {
 /** A recoverable per-issue failure in the ordinary importer's best-effort batch. */
 class PlainImportStepError extends CommandError {}
 
+/** Build the ordinary importer's native content row. */
+function plainGithubContentRow(id: string, entry: PreparedGithubImport, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>):
+  Extract<BulkItemMutation, { op: "create" | "update" }> | undefined {
+  const { match, issueNumber, assignee, milestone } = entry;
+  if (entry.linkOnly || entry.preserveContent) {
+    return importTagArguments(entry).length ? { op: "update", id, options: importTagOptions(entry) } : undefined;
+  }
+  if (match?.id) return { op: "update", id, options: plainGithubMirrorUpdate(entry) };
+  return { op: "create", id, options: {
+    title: entry.title, description: entry.description, body: entry.body, ...importTagOptions(entry),
+    ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}),
+    type: entry.itemType, author: "pm-github", status: githubStatusIsTerminal(entry.status, workspace.statuses) ? "open" : entry.status,
+    ...githubImportCreateOptions(workspace.settings.governance.create_mode_default, entry, `Imported from GitHub #${issueNumber}`),
+  } };
+}
+
+/** Ask the SDK which native closure rows policy refuses before any live write. */
+async function planGithubClosureDeferrals(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, repo: string,
+  entries: PreparedGithubImport[], ids: ReadonlyMap<number, string>, opts: ImportOptions) {
+  const { pmRoot, settings, statuses } = workspace;
+  const deferrals: Array<{ item: string; issue: number; fields: string[]; policies: NonNullable<PmCliExpectedError["context"]["policy_violations"]>; policy_violation_count: number }> = [];
+  if (!sdkOwnsFinalization || !hasWorkflowPolicy(pmRoot)) return deferrals;
+  const types = new Map(Object.entries(workspace.types.alias_to_type));
+  const candidates = new Map<string, PreparedGithubImport>();
+  const rows: GithubImportMutation[] = [];
+  for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
+    if (entry.linkOnly || entry.fidelity?.github_state !== "closed" || !githubStatusIsTerminal(entry.status, statuses) ||
+      importEntryUnchanged(entry, types, statuses, opts.atomic) || closedMirrorLabelFields(entry, types, statuses, opts.atomic ? "atomic" : "plain")) continue;
+    const id = ids.get(entry.issueNumber)!;
+    candidates.set(id, entry);
+    if (opts.atomic) {
+      rows.push(...buildGithubAtomicRows(repo, [entry], workspace, settings.id_prefix, sdkNormalizeItemId).mutations);
+    } else {
+      const content = plainGithubContentRow(id, entry, workspace);
+      if (content) rows.push(content);
+      rows.push(buildGithubFinalizeMutation(entry, id, statuses, false));
+    }
+  }
+  const registrations = getActiveExtensionRegistrations();
+  while (candidates.size) {
+    const mutations = rows.filter(row => candidates.has(row.id));
+    try {
+      // The usual preflight and commit still run the project's mutation guards.
+      await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, () => {
+        setActiveExtensionRegistrations(registrations);
+        return sdkPreviewItemMutations({ pmRoot, transactionId: `github-closure-preview-${crypto.randomUUID()}`,
+          author: "pm-github", mutations, ...githubImportControls });
+      });
+      break;
+    } catch (error) {
+      const refusal = primaryImportRefusal(error);
+      if (!isPmCliExpectedError(refusal)) break;
+      const { transaction_operation: operation, policy_violations: violations = [], policy_violation_count: count = violations.length } = refusal.context;
+      if (refusal.code === "workflow_policy_audit_failed") throwImportError(refusal, { preview: true });
+      if (refusal.code !== "workflow_policy_refused" || !operation) break;
+      const entry = candidates.get(operation.id);
+      if (!entry) break;
+      candidates.delete(operation.id);
+      const row = mutations[operation.index];
+      if (row?.op !== "finalize" || typeof row.set?.status !== "string" || !githubStatusIsTerminal(row.set.status, statuses)) continue;
+      const policies = violations.map(({ policy_id, rule, missing_fields }) => ({ policy_id, rule, missing_fields }));
+      const status = entry.match?.status;
+      entries[entries.indexOf(entry)] = { ...entry, status: status && !githubStatusIsTerminal(status, statuses) ? status : "open", deferClosure: true };
+      deferrals.push({ item: operation.id, issue: entry.issueNumber,
+        fields: [...new Set(policies.flatMap(policy => policy.missing_fields))], policies, policy_violation_count: count });
+    }
+  }
+  return deferrals;
+}
+
 /** Apply one ordinary mirror's content and source lifecycle, retaining the existing native item type. */
 async function applyPlainImportEntry(pmRoot: string, repo: string, entry: PreparedGithubImport, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, preview = false, moves?: GithubImportMoveProof) {
-  const { match, issueNumber, assignee, milestone, fidelity } = entry;
+  const { match, issueNumber, assignee, fidelity } = entry;
   const id = match?.id ?? deriveAtomicItemId(repo, issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId);
   const owner = githubImportTarget(repo, entry, id, !match?.id, preview ? workspace.pmRoot : pmRoot);
   const target = moves ? guardGithubImportFileMove(pmRoot, owner, moves) : owner;
@@ -4981,15 +5055,10 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
       return id;
     }
     const linked = entry.linkOnly || entry.preserveContent;
-    const content = { title: entry.title, description: entry.description, body: entry.body, ...importTagOptions(entry),
-      ...(assignee ? { assignee } : {}), ...(milestone ? { sprint: milestone } : {}) };
-    const action = match?.id ? "update" : "create";
     const preflightDiagnostic = preview ? "GitHub import: 1 planned write(s) failed during preflight." : undefined;
-    if (!linked || importTagArguments(entry).length) {
-      const options = linked ? importTagOptions(entry) : match?.id
-        ? plainGithubMirrorUpdate(entry)
-        : { ...content, type: entry.itemType, author: "pm-github", status: githubStatusIsTerminal(entry.status, workspace.statuses) ? "open" : entry.status,
-          ...githubImportCreateOptions(workspace.settings.governance.create_mode_default, entry, `Imported from GitHub #${issueNumber}`) };
+    const content = plainGithubContentRow(id, entry, workspace);
+    if (content) {
+      const { op: action, options } = content;
       const hash = await withReservedIdRepair([target], () => readGithubImportOwner(pmRoot, target));
       try {
         await withReservedIdRepair([target], () => mutateGithubOwnedItem(pmRoot, target, action, options, hash));
@@ -5004,7 +5073,8 @@ async function applyPlainImportEntry(pmRoot: string, repo: string, entry: Prepar
       }
     }
     try {
-      await persistImportFidelity(pmRoot, id, fidelity!, Boolean(entry.linkOnly), false, assignee, entry.preserveContent, target);
+      await persistImportFidelity(pmRoot, id, fidelity!, Boolean(entry.linkOnly), false, assignee, entry.preserveContent,
+        target, undefined, entry.deferClosure ? entry.status : undefined);
     } catch (error) {
       const cancelFailure = githubStatusKind(entry.status, workspace.statuses) === "canceled" ? `Could not cancel GitHub issue #${issueNumber}.` : undefined;
       // A failed finalizer leaves an incomplete mirror and stops the entire import.
@@ -5131,7 +5201,7 @@ export async function runImport(
 
   console.error(`Found ${filtered.length} issue(s).`);
 
-  const requireStagedPolicy = opts.gate || (opts.linkDeps && opts.expectSource !== undefined);
+  const requireStagedPolicy = opts.gate || (opts.linkDeps && opts.expectSource !== undefined) || (opts.dryRun && hasWorkflowPolicy(recoveryRoot));
   const selected = (pmRoot: string) => runSelectedImport({
     repo, pmRoot, sourceRoot: recoveryRoot, opts, dependencies, filtered, token, fetchFields, sourceReceipt, requireStagedPolicy,
   });
@@ -5211,7 +5281,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   }
   const duplicatePreflight = opts.gate ? githubImportDuplicatePreflight(workspace, ownership, repo, opts.adoptCited === true) : undefined;
   const fidelityContext = { statuses: workspace.statuses, items: existingItems, ownership, exportBindings, preflightCreate: duplicatePreflight?.create,
-    snapshotWorkspace: opts.atomic && (opts.gate || !opts.dryRun) ? workspace : undefined, releases: readImportReleases(sourceRoot),
+    snapshotWorkspace: opts.atomic && (requireStagedPolicy || !opts.dryRun) ? workspace : undefined, releases: readImportReleases(sourceRoot),
     timeline: dependencies.fetchIssueTimeline ?? (dependencies.fetchIssues ? async () => [] : fetchImportTimeline) };
 
   let imported = 0;
@@ -5238,6 +5308,7 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   let sourceFields: ReturnType<typeof sourceReceipt>;
   const citationCandidates: (CitationCandidate & { issue: number })[] = [];
   let citationReceipt: { citation_candidates?: typeof citationCandidates } = {};
+  let closureCuration: Awaited<ReturnType<typeof planGithubClosureDeferrals>>;
   {
     const planned: PreparedGithubImport[] = [];
     const skippedNumbers: number[] = [];
@@ -5294,8 +5365,6 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
     if (opts.gate || planned.some(entry => entry.identity?.via === "citation")) {
       gateIdempotency = verifyImportIdempotency(existingItems, planned, repo, fidelityContext.ownership);
     }
-    gatePlan = planned;
-    gatePlanByNumber = new Map(planned.map((entry) => [entry.issueNumber, entry]));
     skipped = skippedNumbers.length;
     if (opts.atomic && planned.length) {
       const preflight = scanGithubImportPreflight(sourceRoot, planned, [], { entries: planned.map(recoveryEntry), itemIds: [...itemIds], ...(opts.linkDeps ? { dependencyIssues: filtered } : {}) });
@@ -5310,7 +5379,15 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
         await assertGithubImportGitGate(workspace, replacements, plannedItems);
       }
     }
-
+    closureCuration = await planGithubClosureDeferrals(workspace, repo, planned, itemIds, opts);
+    gatePlan = planned;
+    gatePlanByNumber = new Map(planned.map((entry) => [entry.issueNumber, entry]));
+    for (const { issue, item, fields, policies, policy_violation_count } of closureCuration) {
+      const detail = policies.map(policy => `${policy.policy_id} (${policy.rule})`).join(", ");
+      const missing = fields.length ? ` Missing: ${fields.join(", ")}.` : "";
+      const omitted = policy_violation_count - policies.length;
+      console.error(`${opts.dryRun ? "[dry-run] Would defer" : "Deferring"} GitHub closure for ${repo}#${issue} (${item}): workflow_policy_refused: ${detail}.${missing}${omitted > 0 ? ` ${omitted} more policy violation(s) omitted.` : ""}`);
+    }
   }
 
   const strictCreate = workspace.settings.governance.create_mode_default === "strict";
@@ -5320,13 +5397,19 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
   if (strictCreate) {
     console.error(`pm github import preflight: strict creation policy — ${deferredMirrors.length} issue(s) will be admitted with deferrals.`);
   }
-  const curationReceipt = opts.gate && deferredMirrors.length > 0 ? {
-    needs_curation: deferredMirrors.map(entry => ({
+  const needsCuration = new Map(closureCuration.map(row => [row.issue, row]));
+  const curation = opts.gate ? deferredMirrors.map(entry => {
+    const closure = needsCuration.get(entry.issueNumber);
+    needsCuration.delete(entry.issueNumber);
+    return {
+      ...closure,
       item: deriveAtomicItemId(repo, entry.issueNumber, workspace.settings.id_prefix, sdkNormalizeItemId),
       issue: entry.issueNumber,
-      fields: githubImportDeferredFields(entry),
-    })),
-  } : {};
+      fields: [...new Set([...githubImportDeferredFields(entry), ...(closure?.fields ?? [])])],
+    };
+  }) : [];
+  curation.push(...needsCuration.values());
+  const curationReceipt = curation.length ? { needs_curation: curation } : {};
 
   // Preview output omits unscanned PR-title quotes and private provider close text.
   const fidelityPlan = () => gatePlan!.map(entry => {
@@ -5344,10 +5427,11 @@ async function runSelectedImport({ repo, pmRoot, sourceRoot, opts, dependencies,
       ...source, github_close_reason: reason,
       created_at: entry.linkOnly || entry.preserveContent ? entry.match!.created_at : source.github_created_at,
       updated_at_policy: "sdk-mutation-clock; source in github_updated_at",
-      closed_at: entry.linkOnly ? entry.match!.closed_at : importFidelityFields(source, false, entry.preserveContent ? entry.match : undefined).closed_at,
-      close_reason: entry.linkOnly ? "preserved-provider-owner" : entry.preserveContent ? "preserved-local-owner" : reason,
-      release: entry.linkOnly ? "preserved-provider-owner" : entry.preserveContent ? "preserved-local-owner" : source.github_release,
-      identity: entry.identity,
+      closed_at: entry.deferClosure ? undefined : entry.linkOnly ? entry.match!.closed_at : importFidelityFields(source, false, entry.preserveContent ? entry.match : undefined).closed_at,
+      close_reason: entry.deferClosure ? undefined : entry.linkOnly ? "preserved-provider-owner" : entry.preserveContent ? "preserved-local-owner" : reason,
+      release: entry.deferClosure ? entry.match?.release : entry.linkOnly ? "preserved-provider-owner" : entry.preserveContent ? "preserved-local-owner" : source.github_release,
+      identity: entry.deferClosure && entry.identity?.conflict
+        ? { ...entry.identity, conflict: { ...entry.identity.conflict, rule: "defer-by-workflow-policy" } } : entry.identity,
       ...(entry.citation_candidates ? { citation_candidates: entry.citation_candidates } : {}) };
   });
   const mirrors = gatePlan!.filter(canLinkImportReferences).map(entry => ({
