@@ -44,7 +44,7 @@
     "coverage": "npm run build && npm run coverage:check",
     "coverage:check": "npm run build:test && node scripts/coverage-gate.ts",
     "privacy": "node scripts/privacy-gate.ts",
-    "lint": "eslint .",
+    "lint": "eslint --config scripts/eslint.config.ts .",
     "duplication": "node scripts/duplication-gate.ts",
     "test:bun": "bun_status=0; for test_file in test/*.test.ts; do bun test --timeout 600000 \"$test_file\" || bun_status=1; done; exit \"$bun_status\"",
     "test:minimum-sdk": "npm run build && node --test --test-concurrency=1 test/minimum-sdk-consumer.test.ts"
@@ -57,12 +57,13 @@
     "@babel/plugin-syntax-typescript": "8.1.5",
     "@toon-format/toon": "4.4.0",
     "@types/node": "26.6.12",
-    "@unbrained/pm-cli": "2026.12.25",
+    "@unbrained/pm-cli": "2026.12.29",
     "c8": "12.0.0",
     "eslint": "10.17.0",
+    "jiti": "2.7.0",
     "jscpd": "5.4.4",
-    "pm-changelog": "2026.12.25",
-    "pm-ops": "2026.12.25",
+    "pm-changelog": "2026.12.28",
+    "pm-ops": "2026.12.29",
     "typescript": "7.1.2"
   },
   "keywords": [

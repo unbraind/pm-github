@@ -431,13 +431,13 @@ test("isolated schema reads handle missing settings, shared external inputs and 
   const external = join(directory, "external.json");
   writeFileSync(external, "{}");
   const files = { fields: external, types: external, absent: null, blank: "  " };
-  writeFileSync(file, JSON.stringify({ schema: { files } }));
+  writeFileSync(file, JSON.stringify({ id_prefix: "pm-", schema: { files } }));
   const copied = (await read()).schema.files;
   assert.equal(copied.fields, copied.types);
   assert.notEqual(copied.fields, external);
   assert.equal(copied.absent, null);
   assert.equal(copied.blank, "  ");
-  writeFileSync(file, JSON.stringify({ schema: { files: { fields: join(external, "child") } } }));
+  writeFileSync(file, JSON.stringify({ id_prefix: "pm-", schema: { files: { fields: join(external, "child") } } }));
   await assert.rejects(read(), { code: "ENOTDIR" });
   rmSync(file);
   mkdirSync(file);

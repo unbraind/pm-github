@@ -25,7 +25,10 @@ async function tracker(values: Record<string, unknown>, run: (root: string, id: 
     await withEnv({ PM_PATH: root, PM_AUTHOR: "fixture", PM_TELEMETRY_SOURCE_CONTEXT: "automation", GITHUB_TOKEN: "fixture-token", GH_TOKEN: undefined }, async () => {
       const item = (await create({ title: "Curated Chore", type: "Chore", body: "Local context", status: "in_progress", tags: "keep" }, { pmRoot: root })).item;
       await mutateItem({ pmRoot: root, id: item.id, settings: await readSettings(root), author: "fixture", op: "update", mutate: document => {
-        Object.assign(document.metadata, values); return { changedFields: Object.keys(values) };
+        const { body = document.body, ...fields } = values;
+        Object.assign(document.metadata, fields);
+        document.body = String(body);
+        return { changedFields: Object.keys(values) };
       } });
       await run(root, item.id);
     });

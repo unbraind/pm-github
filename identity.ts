@@ -10,7 +10,7 @@ import {
 } from "@unbrained/pm-cli/sdk";
 import { readRefreshItems } from "./refresh.ts";
 import { buildGithubOwnershipIndex, ownershipStateOf } from "./import-ownership.ts";
-import { serializeImportTags, githubLinkReferences, legacyGithubDescriptionIdentity, providerIdentityEntries } from "./import-fidelity.ts";
+import { serializeImportTags, githubLinkReferences, legacyGithubDescriptionIdentity, providerIdentityEntries, transactionStepOf } from "./import-fidelity.ts";
 
 /** Full certified metadata plus the explicitly requested body projection. */
 type IdentityItem = ItemMetadata & { body: string };
@@ -174,8 +174,8 @@ export async function applyGithubIdentityRepair(pmRoot: string, request: { ident
   const target = items.find(item => item.id === request.detach);
   if (target) {
     const history = await readHistorySnapshot(getHistoryPath(pmRoot, request.detach), request.detach);
-    const marker = history.entries.filter(entry => String(entry.message).startsWith(`bulk-item-transaction ${transactionId} `)).at(-1);
-    const encoded = marker && marker.message!.endsWith(" apply") ? /GitHub identity repair ([A-Za-z0-9_-]+)/.exec(JSON.stringify(marker.patch))?.[1] : undefined;
+    const marker = history.entries.filter(entry => transactionStepOf(entry, transactionId) !== undefined).at(-1);
+    const encoded = marker && transactionStepOf(marker, transactionId)!.endsWith(" apply") ? /GitHub identity repair ([A-Za-z0-9_-]+)/.exec(JSON.stringify(marker.patch))?.[1] : undefined;
     if (encoded) {
       const saved = auditedPlan(encoded);
       const key = identity(request.identity);

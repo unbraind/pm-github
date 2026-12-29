@@ -20,8 +20,10 @@ export async function createImportMirror(options: NonNullable<Parameters<typeof 
 export async function seedExistingItem(pmRoot: string, id: string, replacement: ItemDocument, message: string): Promise<void> {
   await mutateItem({ pmRoot, id, settings: await readSettings(pmRoot), author: "fixture", op: "import", message,
     mutate: document => {
-      const changedFields = [...new Set([...Object.keys(document.metadata), ...Object.keys(replacement.metadata), "body"])];
-      document.metadata = structuredClone(replacement.metadata);
+      // An item that a read returned carries its body next to the fields. pm keeps that name for the text of the file.
+      const { body: _body, ...metadata } = structuredClone(replacement.metadata) as ItemDocument["metadata"] & { body?: unknown };
+      const changedFields = [...new Set([...Object.keys(document.metadata), ...Object.keys(metadata), "body"])];
+      document.metadata = metadata as ItemDocument["metadata"];
       document.body = replacement.body;
       return { changedFields };
     },

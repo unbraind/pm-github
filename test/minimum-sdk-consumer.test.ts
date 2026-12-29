@@ -95,7 +95,8 @@ test("packed package type-checks and imports against its exact declared minimum 
     // Checking authored .ts files catches missing type-only imports even with dependency declaration checks skipped.
     const sources = readdirSync(repo).filter(name => name.endsWith(".ts"));
     for (const name of sources) cpSync(join(repo, name), join(source, name));
-    cpSync(join(repo, "scripts"), join(source, "scripts"), { recursive: true });
+    // The lint configuration needs ESLint, which no consumer has.
+    cpSync(join(repo, "scripts"), join(source, "scripts"), { recursive: true, filter: (from) => !from.endsWith("eslint.config.ts") });
     // Include the proof's shared corpus dependency in the complete source witness.
     mkdirSync(join(source, "test"));
     cpSync(join(repo, "test/gate-public-forms-corpus.ts"), join(source, "test/gate-public-forms-corpus.ts"));

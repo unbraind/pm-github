@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ESLint } from "eslint";
-import config from "../eslint.config.js";
+import config from "../scripts/eslint.config.ts";
 
 test("canonical ESLint configuration rejects any, inline imports, and non-erasable syntax", async () => {
   assert.ok(config.length > 0);

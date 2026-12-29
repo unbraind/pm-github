@@ -215,7 +215,7 @@ test("atomic ownership rethrow preserves a native peer-relink refusal before an 
 
 for (const corrupt of ["missing-id"] as const) test(`certified native corpus refuses ${corrupt} before constructing a writable owner index`, async () => tracker(async root => {
   const owner = await native(root, { github_url: issueUrl }), peer = await native(root);
-  const { id: _id, ...withoutId } = peer;
+  const { id: _id, body: _body, ...withoutId } = peer as typeof peer & { body?: string };
   writeFileSync(getItemPath(root, String(peer.type), peer.id!), serializeItemDocument({ metadata: withoutId as Parameters<typeof serializeItemDocument>[0]["metadata"], body: "Local context" }));
   const before = [owner, peer].map(item => bytes(root, item)); let started = false;
   await assert.rejects(() => withGithubImportOwners(root, [{ id: owner.id!, repo, number: 7 }], async () => { started = true; }), error => /incomplete|duplicate|invalid|id/i.test(String(error)));

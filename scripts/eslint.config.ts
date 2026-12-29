@@ -1,7 +1,7 @@
 /** Apply the shared strict syntax policy to authored source and tests. */
 import { defineConfig } from "eslint/config";
 import { fleetEslintConfig } from "pm-ops/eslint";
-import noNestedNodeTests from "./test/support/no-nested-node-tests.ts";
+import noNestedNodeTests from "../test/support/no-nested-node-tests.ts";
 
 export default defineConfig([
   ...fleetEslintConfig(),

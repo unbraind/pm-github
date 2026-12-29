@@ -42,6 +42,7 @@ export type { IssueFormInput, IssueFormSelection, IssueFormContract, IssueFormRe
 import {
   AmbiguousCitationError, type LegacyGithubIdentityConflict, indexByImportIdentity, importerCreatedItem, buildImportFidelity, fetchImportTimeline, githubLifecycleFields, importFidelityFields, legacyGithubDescriptionIdentity, matchImportedIssue, normalizeImportValue, persistImportFidelity, readImportReleases, selectImportContextIndex, serializeImportTags, validateImportLifetime,
   canFirstLinkDelivery, deliveryReferenceKeys, deliveryReferenceAdoption, type AmbiguousCitationPlan, type CitationCandidate, type ImportFidelity, type ClosedMirrorLabelFields,
+  transactionStepOf,
 } from "./import-fidelity.ts";
 import { isGithubMutationGuardRefusal, rememberGithubMutationGuardRefusal, refreshChanges, runRefresh, withGithubMutationGuards, withIsolatedGithubTracker } from "./refresh.ts";
 import { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "./identity.ts";
@@ -4637,17 +4638,10 @@ async function readGithubImportMoveCompensation(
   const { document } = await sdkReadLocatedItem(located, { schema: settings.schema });
   const history = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, located.id), located.id);
   if (history.entries.at(-1)?.after_hash !== sdkHashDocument(document)) return;
-  const transactionMarker = `bulk-item-transaction ${transactionId} `;
-  const undoSuffix = " compensate";
   const lastForward = [...history.entries].reverse().find(entry => {
-    const message = String(entry.message);
-    return !isDeepStrictEqual(
-      [entry.op, message.slice(0, transactionMarker.length), message.slice(-undoSuffix.length)],
-      ["restore", transactionMarker, undoSuffix],
-    );
+    return entry.op !== "restore" || transactionStepOf(entry, transactionId)?.endsWith(" compensate") !== true;
   });
-  const [marker] = String(lastForward?.message).split(" | ", 1);
-  if (marker !== `${transactionMarker}${stepId} apply`) return;
+  if (transactionStepOf(lastForward, transactionId) !== `bulk-item-transaction ${transactionId} ${stepId} apply`) return;
   return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
     historyBytes: Buffer.byteLength(history.raw!) } };
 }

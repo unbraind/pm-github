@@ -37,6 +37,16 @@ export function selectImportContextIndex(entries: readonly { message?: string; c
   return selected;
 }
 
+/**
+ * The step of an item transaction that wrote a history entry, such as `bulk-item-transaction <id> <step> apply`.
+ * The SDK keeps it in the context of the entry, and in the message where the row gives none.
+ * @internal Shared by the recovery of imports and of identity repairs.
+ */
+export function transactionStepOf(entry: { message?: string; context?: { item_transaction_step?: unknown } } | undefined, transactionId: string): string | undefined {
+  return [entry?.message?.split(" | ", 1)[0], entry?.context?.item_transaction_step]
+    .find((step): step is string => typeof step === "string" && step.startsWith(`bulk-item-transaction ${transactionId} `));
+}
+
 /** One locally available release tag, its actual Git date and the item references its published changelog lists. */
 export interface ImportRelease {
   tag: string;
@@ -867,17 +877,14 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
       if (document.metadata.closed_at && Date.parse(document.metadata.closed_at) < Date.parse(document.metadata.created_at)) {
         throw new CommandError(`GitHub issue #${fidelity.github_number} needs a source closure date before its lifecycle can be imported safely.`);
       }
-      return {
-        /** Project exact hook fields after the SDK enriches its live document. */
-        get changedFields(): string[] {
-          // The SDK sets its native clock and format after this callback returns.
-          // Read lazily so hook fields match the event that is actually appended;
-          // an empty SDK patch also supplies skipNoop without a local comparison.
-          const after = canonicalDocument(document);
-          return createHistoryEntry({ nowIso: after.metadata.updated_at, author: "pm-github", op: "import", before, after })
-            .patch.map(patch => patch.path);
-        },
-      };
+      // The fields of the event that the SDK appends. It stores the time of the write after this callback returns,
+      // and reads this list at once (since 2026.12.26). Without a change there is nothing to store, and no new time.
+      const after = canonicalDocument(document);
+      /** Name the fields that differ, in the order of the event, with this time of the write. */
+      const fieldsAt = (updated_at: string) => createHistoryEntry({ nowIso: updated_at, author: "pm-github", op: "import", before,
+        after: { ...after, metadata: { ...after.metadata, updated_at } } }).patch.map(patch => patch.path);
+      const isChanged = fieldsAt(before.metadata.updated_at).length > 0;
+      return { changedFields: isChanged ? fieldsAt(new Date(0).toISOString()) : [] };
     },
   }));
 }

@@ -213,7 +213,7 @@ function initGateRepo(): { root: string; git: (args: readonly string[]) => { std
   const git = (args: readonly string[]) =>
     spawnSync("git", ["-C", root, ...args], { encoding: "utf-8" });
   fs.mkdirSync(path.join(root, ".agents", "pm", "issues"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".agents", "pm", "settings.json"), '{"version":1}\n');
+  fs.writeFileSync(path.join(root, ".agents", "pm", "settings.json"), '{"version":1,"id_prefix":"pm-"}\n');
   fs.writeFileSync(
     path.join(root, ".agents", "pm", "issues", "pm-test-aabb.toon"),
     'id: pm-test-aabb\ntitle: "Baseline item"\nbody: "clean body"\n',

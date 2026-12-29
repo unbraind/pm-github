@@ -19,7 +19,7 @@ const inlineCleanup = /# BEGIN inline PR cleanup[\s\S]*?# END inline PR cleanup\
 
 test("PR scope structure: every executable runner-temp scope use binds the trusted digest and verifier", () => {
   const producer = "Resolve sync commit scope";
-  const probe = join(repoRoot, ".github/scripts/changelog-capability.mjs");
+  const probe = join(repoRoot, ".github/scripts/changelog-capability.ts");
   const probeDigest = createHash("sha256").update(readFileSync(probe)).digest("hex");
   const verify = 'verified_scope="$(read_verified_scope "${PM_GITHUB_SCOPE_SHA256:-}" "${RUNNER_TEMP}/pm-github-sync-scope.sh")" || exit 1';
   const verifier = scopeFixtureVerifier();

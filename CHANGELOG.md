@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Work with pm 2026.12.29 ([pm-github-pm-2026-12-29](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pm-2026-12-29.toon))
+
+### Dependencies
+
+- Bump @unbrained/pm-cli
+
 ## 2026.12.29 - 2026-12-29
 
 ### Fixed

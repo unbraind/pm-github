@@ -503,8 +503,11 @@ test("project sync does not pull Status after the push recheck refuses a tag rep
 test("project pull preserves canceled lifecycle metadata and reports a failed terminal close", async t => {
   const root = tracker(t);
   create(root, "Cancel", [projectItemTag(REF, "cancel")]);
-  const closedId = create(root, "Terminal", [projectItemTag(REF, "terminal")]);
-  pm(root, ["update", closedId, "--status", "canceled", "--close-reason", "Fixture cancellation"]);
+  create(root, "Terminal", [projectItemTag(REF, "terminal")]);
+  // Closing needs evidence here, which an item pulled from a board does not have.
+  const file = path.join(root, "settings.json"), settings = JSON.parse(fs.readFileSync(file, "utf8")) as { governance: Record<string, unknown> };
+  settings.governance = { ...settings.governance, preset: "custom", close_validation_default: "strict" };
+  fs.writeFileSync(file, JSON.stringify(settings));
   await withMockGithub(board([draft("cancel", "Canceled", "cancel"), draft("terminal")]), async () => {
     const { stderr, result } = await captureStderr(() => sync(root, { pull: true, apply: true }));
     const { writeFailures, ...summary } = result.result as { writeFailures: Array<{ outcome: string }> };
