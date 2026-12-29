@@ -4,11 +4,12 @@
 
 ### Fixed
 
+- Dependabot pull requests of pm-github are never merged automatically ([pm-github-merge-on-pull-request](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-merge-on-pull-request.toon))
 - Work with pm 2026.12.29 ([pm-github-pm-2026-12-29](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pm-2026-12-29.toon))
 
-### Dependencies
+### Closed
 
-- Bump @unbrained/pm-cli
+- Closed: Document and validate paired upgrades of the bounded sync/closeout workflow pins ([pm-github-github-ee4d59c27b67-269](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-269.toon))
 
 ## 2026.12.29 - 2026-12-29
 

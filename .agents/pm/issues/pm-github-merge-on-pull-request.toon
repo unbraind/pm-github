@@ -1,0 +1,28 @@
+id: pm-github-merge-on-pull-request
+title: Dependabot pull requests of pm-github are never merged automatically
+description: "GitHub refuses pull_request_target on public repositories by default since December 2026. The workflow that arms the merge uses it, so every run ends in a startup failure (GitHub issue 431)."
+type: Issue
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-29T19:41:29.176Z"
+updated_at: "2026-12-29T19:41:42.927Z"
+closed_at: "2026-12-29T19:41:41.620Z"
+completed_at: "2026-12-29T19:41:41.620Z"
+author: claude-orchestrator
+estimated_minutes: 40
+acceptance_criteria: The workflow runs for a Dependabot pull request and arms it when every commit is a verified one of Dependabot
+repro_steps: gh run list -R unbraind/pm-github --workflow dependabot-auto-merge.yml
+resolution: "The caller uses pull_request and the shared workflow accepts both events, as the owner decided on 2026-12-29."
+expected_result: The run starts
+actual_result: All tests that name the workflow pass
+files[5]{path,scope}:
+  .github/workflows/dependabot-auto-merge.yml,project
+  .github/workflows/pm-github-dependabot-merge.yml,project
+  README.md,project
+  scripts/dependabot-merge.ts,project
+  test/dependabot-merge.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run build && node --test test/dependabot-merge.test.ts,project,claude-orchestrator,"2026-12-29T19:41:39.801Z",local_mutation,ci/no-pull-request-target
+close_reason: "Dependabot pull requests of pm-github are never merged automatically: repaired"
+body: ""

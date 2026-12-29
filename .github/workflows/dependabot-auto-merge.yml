@@ -1,8 +1,9 @@
 name: dependabot-auto-merge
 
 on:
-  # Trusted default-branch workflow; never execute PR-local workflow code.
-  pull_request_target:
+  # GitHub refuses pull_request_target on public repositories by default since December 2026. On pull_request the file comes
+  # from the pull request, so the policy checks that every commit is a verified one of Dependabot before it arms anything.
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
 
   # Independent of GITHUB_TOKEN-generated synchronize runs awaiting approval.
@@ -15,7 +16,7 @@ permissions: {}
 
 jobs:
   verified-auto-merge:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write
       pull-requests: write
