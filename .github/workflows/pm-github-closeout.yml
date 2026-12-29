@@ -541,7 +541,7 @@ jobs:
           # Load the shared probe from the reusable workflow commit.
           [[ "${WORKFLOW_SHA}" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::Cannot identify the changelog probe commit."; exit 1; }
           changelog_probe="$(curl --fail --silent --show-error --location --retry 2 --max-time 60 \
-            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.mjs")"
+            "https://raw.githubusercontent.com/unbraind/pm-github/${WORKFLOW_SHA}/.github/scripts/changelog-capability.ts")"
           probe_digest="$(printf '%s\n' "${changelog_probe}" | command -p sha256sum)"
           [[ "${probe_digest%% *}" == "d3be84670ebbb65ab6c7521ab58b75b9373e78d651129dc4fd92d19dea82ff4b" ]] ||
             { echo "::error::The changelog probe did not match its pinned digest."; exit 1; }

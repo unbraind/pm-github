@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const probe = fileURLToPath(new URL("../../.github/scripts/changelog-capability.mjs", import.meta.url));
+const probe = fileURLToPath(new URL("../../.github/scripts/changelog-capability.ts", import.meta.url));
 const publisher = fileURLToPath(new URL("../../.github/scripts/pr-publication.sh", import.meta.url));
 const sha = "a".repeat(40);
 
@@ -14,7 +14,7 @@ export function workflowChangelogProbe(tools: string, searchPath = process.env.P
   writeFileSync(join(tools, "curl"), `#!/usr/bin/env bash
 set -euo pipefail
 case "\${@: -1}" in
-  "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/changelog-capability.mjs")
+  "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/changelog-capability.ts")
     cat -- "$WORKFLOW_CHANGELOG_PROBE"
     ;;
   "https://raw.githubusercontent.com/unbraind/pm-github/$WORKFLOW_SHA/.github/scripts/pr-publication.sh")

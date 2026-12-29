@@ -9,7 +9,7 @@ import test from "node:test";
 import { decode } from "@toon-format/toon";
 import { normalizeItemId, certifyCompleteListResult, create, get, getHistoryPath, listAllComplete, mutateItem, parseTags, toImportTags, decodePmTableRows, readHistoryEntries, verifyHistoryEntries, type PmTableCellEncoding, type PmEncodedTableRows, readSettings, schemaAddStatus, schemaAddType } from "@unbrained/pm-cli/sdk";
 import { deriveAtomicItemId, decodeCompletePmItems, parseImportOptions, runImport, githubLabelsToTags, planGithubLabelMigration, type GhIssue } from "../index.ts";
-import { normalizeImportValue, readImportTypeNames, serializeImportTags } from "../import-fidelity.ts";
+import { normalizeImportValue, readImportTypeNames, serializeImportTags, transactionStepOf } from "../import-fidelity.ts";
 import { projectItemTag } from "../projects.ts";
 import { boundedCli } from "./helpers/bounded-cli.ts";
 import { withPackedFixture } from "./helpers/packed-fixture.ts";
@@ -313,9 +313,8 @@ test("packed npm and native Bun consumers preserve mixed-import bytes in JSON an
         const context = await pm(["--path", pmRoot, "context", "--section", "activity"]);
         if (atomic) {
           assert.ok(receipt.transactionId);
-          const marker = `bulk-item-transaction ${receipt.transactionId} `;
           const events = await readHistoryEntries(getHistoryPath(pmRoot, mirror), mirror);
-          const updateEvent = events.find(event => event.op === "update" && event.message?.startsWith(marker));
+          const updateEvent = events.find(event => event.op === "update" && transactionStepOf(event, receipt.transactionId!) !== undefined);
           assert.ok(updateEvent?.message);
           assert.ok(context.includes(updateEvent.message), context);
           assert.match(JSON.stringify(updateEvent.patch), new RegExp(local));
