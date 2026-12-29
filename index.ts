@@ -2168,7 +2168,12 @@ function hashClosureHistoryHead(head?: ClosureHistoryEntry): string {
 
 /** Index the immutable step attribution and author once per SDK attempt. */
 async function readGithubImportJournalOwnership(pmRoot: string, transactionId: string) {
-  const journal = await readSdkJournal(pmRoot, transactionId);
+  return githubImportJournalOwnership(await readSdkJournal(pmRoot, transactionId));
+}
+
+/** Match immutable history to the journal's exact actor and steps. */
+function githubImportJournalOwnership(journal: WorkspaceTransactionJournal) {
+  const { transactionId } = journal;
   const steps = new Map<string, string>(journal.stepIds.flatMap(step => journalStepItemIds([step]).map(id =>
     [`bulk-item-transaction ${transactionId} ${step}`, id] as const)));
   /** SDK 2026.11.22 writes compensation attribution in the message. */
@@ -2179,6 +2184,32 @@ async function readGithubImportJournalOwnership(pmRoot: string, transactionId: s
 }
 
 type GithubImportJournalOwnership = Awaited<ReturnType<typeof readGithubImportJournalOwnership>>;
+
+/** Keep completed journals and use a new key when their writes have been reset. */
+async function githubImportTransactionAfterReset(transactionId: string, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
+  entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[], itemIds: ReadonlyMap<number, string>): Promise<string> {
+  const { pmRoot, settings, types, statuses } = workspace;
+  for (;;) {
+    const journal = await sdkReadWorkspaceTransaction(pmRoot, transactionId);
+    if (journal?.status !== "committed" || !isDeepStrictEqual(ownValue(journal.recoveryData as Record<string, unknown> | undefined, "mutations"),
+      JSON.parse(JSON.stringify(mutations)))) return transactionId;
+    const owns = githubImportJournalOwnership(journal);
+    const typeNames = new Map(Object.entries(types.alias_to_type));
+    let reset = false;
+    for (const entry of entries) {
+      if (isImportSideWriteOnly(entry)) continue;
+      const id = itemIds.get(entry.issueNumber)!;
+      const located = await sdkLocateItem(pmRoot, id, settings.id_prefix, settings.item_format, types.type_to_folder);
+      if (located && (!entry.match || importEntryUnchanged(entry, typeNames, statuses))) continue;
+      const { entries: history } = await sdkReadHistorySnapshot(sdkGetHistoryPath(pmRoot, id), id);
+      if (history.some(event => owns(id, event, "apply"))) continue;
+      reset = true;
+      break;
+    }
+    if (!reset) return transactionId;
+    transactionId = deriveAtomicTransactionId("", [], [], [transactionId, "tracker-reset"]);
+  }
+}
 
 /** Find the original live document and classify writes by their journal attribution. */
 async function readGithubImportHistory(pmRoot: string, id: string, journalOwns: GithubImportJournalOwnership) {
@@ -2491,7 +2522,7 @@ async function runGithubAtomicImport(pmRoot: string, repo: string, entries: read
       referenceLinks: [...pending.referenceLinks ?? [], ...result.referenceLinks ?? []],
     };
   };
-  return pending ? withGithubOwnershipLock(pmRoot, applyFresh) : applyFresh();
+  return withGithubOwnershipLock(pmRoot, applyFresh);
 }
 
 /** Run the same ordered SDK transaction on a disposable tracker using the source privacy allowlist. @internal */
@@ -2549,7 +2580,8 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
     contextVersions.push(`closure:${id}:${head}`);
     return [id, head] as const;
   }));
-  const transactionId = deriveAtomicTransactionId(repo, snapshots, mutations, contextVersions);
+  const transactionId = await githubImportTransactionAfterReset(
+    deriveAtomicTransactionId(repo, snapshots, mutations, contextVersions), workspace, snapshots, mutations, itemIds);
   // Save all producer modes, before any SDK mutation, with their original targets.
   if (opts.updateOnly || sdkOwnsFinalization) for (const entry of snapshots) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
   const payload = { transactionId, repo: repo.toLowerCase(), entries: snapshots.map(recoveryEntry), mutations, updateOnly: Boolean(opts.updateOnly),

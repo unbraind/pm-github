@@ -60,6 +60,32 @@ function durableSnapshot(root: string) {
   return snapshot(root).filter(([file]) => !derivedCachePath(file!));
 }
 
+test("a completed journal cannot hide reset updates without git", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  let source = issue(1, "open");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = () => runImport(repo, pmRoot, parseImportOptions({ atomic: true, all: true }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    await run();
+    const [item] = (await listAllComplete({}, { pmRoot })).items;
+    const baseline = snapshot(pmRoot).filter(([file]) => file === `issues/${item!.id}.toon` || file === `history/${item!.id}.jsonl`);
+    assert.equal(baseline.length, 2);
+    source = { ...source, title: "Changed after import", updated_at: "2026-03-01T10:00:00Z" };
+    const first = await run();
+    assert.equal(Reflect.get(first, "updated"), 1);
+    for (const [file, contents] of baseline) writeFileSync(join(pmRoot, file!), contents!);
+    const retried = await run();
+    assert.equal(Reflect.get(retried, "updated"), 1);
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    const oldId = Reflect.get(first, "transactionId");
+    assert.notEqual(Reflect.get(retried, "transactionId"), oldId);
+    assert.equal((await readWorkspaceTransaction(pmRoot, oldId))?.status, "committed");
+    assert.equal((await get(item!.id, {}, { pmRoot })).item.title, source.title);
+    assert.equal(Reflect.get(await run(), "unchanged"), true);
+  });
+});
+
 /** The first relative path component identifies derived caches on either path syntax. */
 function derivedCachePath(file: string): boolean {
   const [folder] = file.split(/[\\/]/, 1);
