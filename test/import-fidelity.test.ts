@@ -9,7 +9,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { get, create, update, WorkspaceTransactionInterruptedError, deleteItem, readHistorySnapshot, getHistoryPath, listAllComplete, certifyCompleteListResult, commitImportedItem, getItemPath, readSettings, type ItemMetadata } from "@unbrained/pm-cli/sdk";
 import { importGithubAtomic, parseImportOptions, runImport, type GhIssue, type PreparedGithubImport, type AtomicImportOptions } from "../index.ts";
-import { buildImportFidelity, fetchImportTimeline, importCloseReason, matchImportedIssue, readImportReleases, readImportReleaseChangelog, parseReleaseChangelogBatch, persistImportFidelity, selectImportContextIndex, validateImportLifetime } from "../import-fidelity.ts";
+import { buildImportFidelity, fetchImportTimeline, importCloseReason, matchImportedIssue, readImportReleases, readImportReleaseChangelog, parseReleaseChangelogBatch, persistImportFidelity, selectImportContextIndex, validateImportLifetime, transactionStepOf } from "../import-fidelity.ts";
 import { captureStderr, jsonResponse, withEnv, withMockGithub } from "./helpers/mock-github-server.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -974,3 +974,10 @@ for (const atomic of [false, true]) {
     }));
   }
 }
+
+test("the step of a transaction is found in the message or in the context", () => {
+  const step = "bulk-item-transaction tx-1 2-update apply";
+  assert.equal(transactionStepOf({ message: `${step} | Own words` }, "tx-1"), step);
+  assert.equal(transactionStepOf({ message: "Own words", context: { item_transaction_step: step } }, "tx-1"), step);
+  for (const entry of [undefined, {}, { message: step.replace("tx-1", "tx-10") }, { context: { item_transaction_step: 1 } }]) assert.equal(transactionStepOf(entry, "tx-1"), undefined);
+});

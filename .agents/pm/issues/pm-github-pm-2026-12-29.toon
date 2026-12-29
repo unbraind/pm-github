@@ -1,0 +1,30 @@
+id: pm-github-pm-2026-12-29
+title: Work with pm 2026.12.29
+description: "Since 2026.12.26 pm reads the changed fields of a write at once and keeps the step of a transaction in the context of a history entry when the row has a message of its own. The import told its hooks no new update time, and the recovery of an identity repair and of a moved import file looked for the step in the message only. pm also refuses a metadata field named body, which only tests wrote. The new pm-ops refuses authored JavaScript."
+type: Issue
+status: closed
+priority: 1
+tags: []
+created_at: "2026-12-29T10:51:42.082Z"
+updated_at: "2026-12-29T10:51:51.878Z"
+closed_at: "2026-12-29T10:51:51.068Z"
+completed_at: "2026-12-29T10:51:51.068Z"
+author: claude-orchestrator
+estimated_minutes: 180
+acceptance_criteria: All tests pass with pm 2026.12.29; hooks get the exact fields of the stored event; recovery finds the step in the message or in the context
+repro_steps: npm test with pm 2026.12.29
+resolution: "transactionStepOf reads both places for the recovery of imports and identity repairs. The import returns its fields with the update time. The fixtures write the body where it belongs, name an id prefix, and force a refused closure through strict evidence. The ESLint configuration and the changelog probe are TypeScript files; the content of the probe and its pinned digest stay the same."
+expected_result: No failure
+actual_result: "The eleven failures of the Dependabot pull request pass, with the other files of the changed modules. CI runs everything."
+files[7]{path,scope}:
+  .github/scripts/changelog-capability.ts,project
+  eslint.config.ts,project
+  identity.ts,project
+  import-fidelity.ts,project
+  index.ts,project
+  test/helpers/import-mirror.ts,project
+  test/import-fidelity.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run build && node --test test/import-fidelity.test.ts,project,claude-orchestrator,"2026-12-29T10:51:50.193Z",local_mutation,fix/pm-2026-12-29
+close_reason: "Work with pm 2026.12.29: repaired"
+body: ""

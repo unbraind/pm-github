@@ -42,8 +42,8 @@ export function selectImportContextIndex(entries: readonly { message?: string; c
  * The SDK keeps it in the context of the entry, and in the message where the row gives none.
  * @internal Shared by the recovery of imports and of identity repairs.
  */
-export function transactionStepOf(entry: { message?: string; context?: { item_transaction_step?: unknown } }, transactionId: string): string | undefined {
-  return [entry.message?.split(" | ", 1)[0], entry.context?.item_transaction_step]
+export function transactionStepOf(entry: { message?: string; context?: { item_transaction_step?: unknown } } | undefined, transactionId: string): string | undefined {
+  return [entry?.message?.split(" | ", 1)[0], entry?.context?.item_transaction_step]
     .find((step): step is string => typeof step === "string" && step.startsWith(`bulk-item-transaction ${transactionId} `));
 }
 

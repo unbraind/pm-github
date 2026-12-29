@@ -4641,7 +4641,7 @@ async function readGithubImportMoveCompensation(
   const lastForward = [...history.entries].reverse().find(entry => {
     return entry.op !== "restore" || transactionStepOf(entry, transactionId)?.endsWith(" compensate") !== true;
   });
-  if (lastForward === undefined || transactionStepOf(lastForward, transactionId) !== `bulk-item-transaction ${transactionId} ${stepId} apply`) return;
+  if (transactionStepOf(lastForward, transactionId) !== `bulk-item-transaction ${transactionId} ${stepId} apply`) return;
   return { id, targetUpdatedAt, revision: { item: { ...document.metadata, body: document.body },
     historyBytes: Buffer.byteLength(history.raw!) } };
 }
