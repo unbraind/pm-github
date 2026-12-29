@@ -25,7 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         node-version: [22, 26]
-        runner: [npm, bun]
+        # Each lane takes about an hour. The native Bun suite used to follow the npm gate,
+        # and both together reached the time limit of the job.
+        runner: [npm, bun, native]
     env:
       PM_TEST_DEPTH: full
       PM_TEST_TIME_SCALE: 3
@@ -50,7 +52,8 @@ jobs:
           # runners routinely get 503/rate-limited on (broke this repo's CI
           # 3 runs in a row). An exact version downloads directly instead.
           # The native suite uses node:test context mocks supported by this pin.
-          bun-version: "1.4.5"
+          # Bun 1.4.5 takes ten times as long as 1.5.0 for one line of the time limit tests.
+          bun-version: "1.5.0"
 
       - name: Install dependencies
         run: npm ci
@@ -73,14 +76,18 @@ jobs:
         with:
           command: bun run release:check
 
+      - name: Build for the native Bun suite
+        if: matrix.runner == 'native'
+        run: npm run build && npm run build:test
+
       - name: Verify Bun can install the package graph
-        if: matrix.runner == 'npm'
+        if: matrix.runner == 'native'
         run: bun install --no-save
 
       # This guards native runtime behavior; bun run release:check uses Node
       # for its node-based scripts and therefore cannot replace this suite.
       - name: Exhaustive native Bun extension behavior
-        if: matrix.runner == 'npm'
+        if: matrix.runner == 'native'
         run: |
           # Preserve npm run's CLI environment and the original suite/failure
           # aggregation, while scaling Bun's fixed per-test harness deadline.
