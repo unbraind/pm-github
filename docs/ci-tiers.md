@@ -27,18 +27,20 @@ source into documentation still selects code validation.
 | Pack dry-run | — | yes | yes | all four gates |
 | Changelog consistency | — | yes | yes | all four gates |
 | Release publish attestation verification | — | yes | yes | all four gates |
-| Bun package-graph install | — | yes | — | both npm legs |
+| Bun package-graph install | — | yes | — | both native legs |
 | bunx installed CLI launcher smoke | — | yes | — | PR smoke contract |
 | Native Bun package metadata / fixture lifecycle smoke | — | quick | — | via full native suite |
-| Entire native Bun extension suite (`test:bun`) | — | — | — | both npm legs, full |
+| Entire native Bun extension suite (`test:bun`) | — | — | — | both native legs, full |
 | CodeQL (separate workflow, not required) | matching paths | matching paths | path-filtered | main matching paths / weekly |
 
-Deep runs on main pushes, daily at **02:11 UTC**, and dispatch. That minute avoids
+Deep runs on main pushes, daily at **14:11 UTC**, and dispatch. That time avoids
 daily release at 03:23, hourly release recovery at :41, Dependabot at 04:23, and
 CodeQL at 03:43 Monday. The four original Node 22/26 × npm/Bun release gates remain,
 with distinct `deep (22, npm)`, `deep (22, bun)`, `deep (26, npm)`, and
-`deep (26, bun)` names. Each job has a 120-minute cap, full depth, and
-`PM_TEST_TIME_SCALE=3`. Its native Bun loop keeps the original file set and
+`deep (26, bun)` names. The native Bun suite has two legs of its own,
+`deep (22, native)` and `deep (26, native)`: after the npm gate it brought the job
+to 92 to 120 minutes. Each job has a 120-minute cap, full depth, and
+`PM_TEST_TIME_SCALE=3`. The native Bun loop keeps the original file set and
 aggregate failure behavior, scaling the per-test harness cap from 10 to 30
 minutes and preserving npm's local CLI PATH. Deep concurrency cancels older runs of the same ref.
 The local runner expression uses the self-hosted `pm-local` pool unless the

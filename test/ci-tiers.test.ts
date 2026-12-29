@@ -282,9 +282,9 @@ test("Quick CI isolates both original npm halves on either side of the report-on
   assert.match(steps[finish].run ?? "", /Production audit, pack, changelog and publish attestation:.*\$GITHUB_STEP_SUMMARY/u);
 });
 
-test("Deep CI isolates both original release commands after Node setup on all four matrix legs", () => {
+test("Deep CI isolates both original release commands after Node setup, and the native Bun suite in legs of its own", () => {
   const { steps, strategy } = deep.jobs.deep;
-  assert.deepEqual(strategy.matrix, { "node-version": [22, 26], runner: ["npm", "bun"] });
+  assert.deepEqual(strategy.matrix, { "node-version": [22, 26], runner: ["npm", "bun", "native"] });
   assert.deepEqual(deep.on, { push: { branches: ["main"] }, schedule: [{ cron: "11 14 * * *" }], workflow_dispatch: null });
   assert.equal(steps.find(step => step.uses?.startsWith("actions/setup-node@"))?.with?.["node-version"], "${{ matrix.node-version }}");
   const gates = releaseGates(deep.jobs);
@@ -293,6 +293,10 @@ test("Deep CI isolates both original release commands after Node setup on all fo
   for (const [index, manager] of ["npm", "bun"].entries()) {
     assertIsolatedGate(steps, gates[index], `matrix.runner == '${manager}'`, `${manager} run release:check`);
   }
+  const native = steps.filter(step => step.if === "matrix.runner == 'native'").map(step => step.run ?? "");
+  assert.deepEqual(native.slice(0, 2), ["npm run build && npm run build:test", "bun install --no-save"]);
+  assert.match(native[2] ?? "", /for test_file in test\/\*\.test\.ts; do\n +bun test /u);
+  assert.equal(native.length, 3);
 });
 
 test("release gates retain four exact 100 percent thresholds across the complete source inventory", () => {
