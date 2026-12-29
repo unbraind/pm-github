@@ -1,0 +1,24 @@
+id: pm-github-deep-native-lane
+title: CI Deep reaches its time limit and an old Bun breaks a time test
+description: "The npm jobs of CI Deep ran the npm release gate (50 to 68 minutes) and then the whole native Bun suite (51 to 63 minutes). Together they took 92 to 120 minutes of 120, and on 28 December one job was cut off. The other one failed in the time test of gate-public-forms: the pinned Bun 1.4.5 needs 203 ms for a line with 10,000 web addresses, 1.5.0 needs 18 ms, and the limit is 200 ms."
+type: Issue
+status: closed
+priority: 1
+tags: []
+created_at: "2026-12-29T03:02:48.889Z"
+updated_at: "2026-12-29T04:04:49.912Z"
+closed_at: "2026-12-29T04:04:47.868Z"
+completed_at: "2026-12-29T04:04:47.868Z"
+author: claude-orchestrator
+estimated_minutes: 60
+acceptance_criteria: The native Bun suite runs in jobs of its own; every job stays well below the limit; the suite runs with the current Bun; no test and no limit is dropped
+repro_steps: Run 52411343320 of CI Deep; bun 1.4.5 test test/gate-public-forms.test.ts
+resolution: "The native Bun suite has its own two jobs, and the workflow uses Bun 1.5.0. No test and no limit was dropped."
+expected_result: CI Deep is green and has time to spare
+actual_result: "Run 52437299671 on the branch: all six jobs pass. The npm jobs take 56 and 63 minutes instead of 92 to 120, the native jobs 50 and 52."
+files[3]{path,scope}:
+  .github/workflows/ci-deep.yml,project
+  docs/ci-tiers.md,project
+  test/ci-tiers.test.ts,project
+close_reason: CI Deep has time to spare and runs the native suite with the current Bun
+body: ""
