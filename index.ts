@@ -9574,7 +9574,7 @@ const defineExtension = <TModule extends ExtensionModule>(module: TModule): TMod
 
 export default defineExtension({
   name: "pm-github",
-  version: "2026.12.28",
+  version: "2026.12.29",
 
   activate(api: ExtensionApi) {
     // -----------------------------------------------------------------------
