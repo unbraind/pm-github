@@ -60,6 +60,266 @@ function durableSnapshot(root: string) {
   return snapshot(root).filter(([file]) => !derivedCachePath(file!));
 }
 
+test("a completed journal cannot hide reset updates without git", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  let source = issue(1, "open");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = () => runImport(repo, pmRoot, parseImportOptions({ atomic: true, all: true }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    await run();
+    const [item] = (await listAllComplete({}, { pmRoot })).items;
+    const baseline = snapshot(pmRoot).filter(([file]) => file === `issues/${item!.id}.toon` || file === `history/${item!.id}.jsonl`);
+    assert.equal(baseline.length, 2);
+    source = { ...source, title: "Changed after import", updated_at: "2026-03-01T10:00:00Z" };
+    const first = await run();
+    assert.equal(Reflect.get(first, "updated"), 1);
+    for (const [file, contents] of baseline) writeFileSync(join(pmRoot, file!), contents!);
+    const retried = await run();
+    assert.equal(Reflect.get(retried, "updated"), 1);
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    const oldId = Reflect.get(first, "transactionId");
+    assert.notEqual(Reflect.get(retried, "transactionId"), oldId);
+    assert.equal((await readWorkspaceTransaction(pmRoot, oldId))?.status, "committed");
+    assert.equal((await get(item!.id, {}, { pmRoot })).item.title, source.title);
+    assert.equal(Reflect.get(await run(), "unchanged"), true);
+  });
+});
+
+test("a completed citation journal restores a citation after tracker reset", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [issue(1, "open")]), async () => {
+    const run = () => runImport(repo, pmRoot, parseImportOptions({ atomic: true }), { resolveToken: () => undefined, fetchIssueTimeline: async () => [] });
+    await run();
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    const local = (await create({ title: "Local work cites GitHub", type: "Chore", tags: `gh:${repo}#1` }, { pmRoot })).item;
+    const files = [join(pmRoot, "issues", `${mirror!.id}.toon`), getHistoryPath(pmRoot, mirror!.id)];
+    const baseline = files.map(file => readFileSync(file));
+    const first = await run();
+    assert.equal(Reflect.get(first, "local_issue_references")[0].local_item, local.id);
+    files.forEach((file, index) => writeFileSync(file, baseline[index]!));
+    const retried = await run();
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    assert.notEqual(Reflect.get(retried, "transactionId"), Reflect.get(first, "transactionId"));
+    assert.ok((await get(mirror!.id, { full: true }, { pmRoot })).item.dependencies?.some(edge => edge.id === local.id));
+  });
+});
+
+test("a reset retires a retained plan whose SDK journal had committed", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const options = parseImportOptions({ atomic: true });
+  let source = issue(1, "open");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await runImport(repo, pmRoot, options, deps);
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    const files = [join(pmRoot, "issues", `${mirror!.id}.toon`), getHistoryPath(pmRoot, mirror!.id)];
+    const baseline = files.map(file => readFileSync(file));
+    source = { ...source, title: "Updated from GitHub", updated_at: "2026-03-01T10:00:00Z" };
+    await assert.rejects(runImport(repo, pmRoot, options, { ...deps,
+      commitAtomic: (root, repository, entries) => importGithubAtomic(root, repository, entries, { onTransition: ({ transition }) => {
+        if (transition === "committed") throw new WorkspaceTransactionInterruptedError("Stop at the committed journal");
+      } }),
+    }), /committed journal/);
+    const [record] = await listRetainedGithubImportPlans(pmRoot);
+    assert.equal((await readWorkspaceTransaction(pmRoot, record!.transactionId))?.status, "committed");
+    files.forEach((file, index) => writeFileSync(file, baseline[index]!));
+    const preview = await runImport(repo, pmRoot, { ...options, dryRun: true }, deps);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 1);
+    assert.equal((await listRetainedGithubImportPlans(pmRoot)).length, 1);
+    const retried = await runImport(repo, pmRoot, options, deps);
+    assert.equal(Reflect.get(retried, "updated"), 1);
+    assert.equal(Reflect.get(retried, "recovered"), false);
+    assert.equal((await get(mirror!.id, {}, { pmRoot })).item.title, source.title);
+    assert.deepEqual(await listRetainedGithubImportPlans(pmRoot), []);
+  });
+});
+
+test("a skippable plain create leaves other closures eligible for deferral", async t => {
+  const { pmRoot } = await tracker(t);
+  let sources = [issue(2, "open")];
+  await withMockGithub((_request, response) => jsonResponse(response, 200, sources), async () => {
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await runImport(repo, pmRoot, parseImportOptions({}), deps);
+    sources = [issue(1, "closed"), issue(2, "closed")];
+    const result = await runImport(repo, pmRoot, parseImportOptions({ all: true, type: "UnsupportedFixtureType" }), deps);
+    assert.equal(Reflect.get(result, "skipped"), 1);
+    assert.equal(Reflect.get(result, "updated"), 1);
+    assert.equal(Reflect.get(result, "needs_curation")[0].issue, 2);
+  });
+});
+
+test("an import refusal on an edit preserves the same GitHub closure", async t => {
+  const { pmRoot } = await tracker(t);
+  const policyFile = join(pmRoot, "schema/policies.json");
+  const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+  registry.policies = Array.from({ length: 4 }, (_, index) => ({
+    id: `source-edit-${index + 1}`, subject: { operations: ["import"], statuses: ["closed"] },
+    effect: "refuse", rule: { kind: "field_writers", fields: ["github_updated_at"], authors: ["fixture"] },
+  }));
+  rmSync(policyFile);
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ all: true, atomic: true, ...options }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    await run();
+    const [mirror] = (await listAllComplete({}, { pmRoot })).items;
+    source = { ...source, body: "Edited report", updated_at: "2026-03-01T10:00:00Z" };
+    for (const count of [1, 4]) {
+      writeFileSync(policyFile, JSON.stringify({ ...registry, policies: registry.policies.slice(0, count) }));
+      const before = durableSnapshot(pmRoot);
+      await assert.rejects(run({ gate: true, dryRun: true }), {
+        code: "workflow_policy_refused", message: count === 4 ? /1 more .*omitted/ : /source-edit-1.*field_writers/,
+      });
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+    }
+    const { item } = await get(mirror!.id, {}, { pmRoot });
+    assert.equal(item.status, "closed");
+    assert.equal(item.closed_at, source.closed_at);
+  });
+});
+
+test("an atomic recovery reports the saved closure curation receipt", async t => {
+  const { directory, pmRoot } = await tracker(t);
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async server => {
+    const options = parseImportOptions({ all: true, atomic: true });
+    const deps = { resolveToken: () => undefined, fetchIssueTimeline: async () => [] };
+    await assert.rejects(runImport(repo, pmRoot, options, { ...deps,
+      commitAtomic: (root, repository, entries) => importGithubAtomic(root, repository, entries, { onTransition: ({ transition }) => {
+        if (transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Stop after the first step");
+      } }),
+    }), /was interrupted/);
+    const requests = server.requests.length;
+    const recovered = await runImport(repo, pmRoot, options, deps);
+    assert.equal(server.requests.length, requests);
+    assert.equal(Reflect.get(recovered, "replayedOriginalPlan"), true);
+    const [receipt] = Reflect.get(recovered, "needs_curation");
+    assert.equal(receipt.issue, 1);
+    assert.deepEqual(receipt.fields, ["resolution"]);
+    assert.equal(receipt.policies[0].policy_id, "closed-evidence");
+
+    const policyFile = join(pmRoot, "schema/policies.json");
+    const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+    registry.policies[0].rule = { kind: "authors", authors: ["fixture"] };
+    writeFileSync(policyFile, JSON.stringify(registry));
+    source = issue(2, "closed");
+    const deferred = await runImport(repo, pmRoot, options, deps);
+    assert.deepEqual(Reflect.get(deferred, "needs_curation")[0].fields, []);
+
+    const history = join(pmRoot, "history/_workspace.jsonl");
+    renameSync(history, join(directory, "workspace-history.jsonl"));
+    mkdirSync(history);
+    source = issue(3, "closed");
+    const before = durableSnapshot(pmRoot);
+    await assert.rejects(runImport(repo, pmRoot, options, deps), { code: "workflow_policy_audit_failed" });
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  });
+});
+
+test("closure planning distinguishes SDK snapshot errors from policy refusals", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const policyFile = join(pmRoot, "schema/policies.json");
+  const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic: true, all: true, ...options }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    const linked = join(pmRoot, "history", "unrelated-snapshot-link");
+    symlinkSync("_workspace.jsonl", linked);
+    const accepted = await run();
+    assert.equal(Reflect.get(accepted, "imported"), 1);
+    assert.equal(Reflect.get(accepted, "needs_curation"), undefined);
+    rmSync(linked);
+
+    source = issue(2, "closed");
+    rmSync(policyFile);
+    mkdirSync(policyFile);
+    await assert.rejects(run({ dryRun: true }), /EISDIR|directory/);
+    rmSync(policyFile, { recursive: true });
+    delete registry.policies[0].subject.operations;
+    writeFileSync(policyFile, JSON.stringify(registry));
+    const before = durableSnapshot(pmRoot);
+    const preview = await run({ dryRun: true });
+    assert.equal(Reflect.get(preview, "needs_curation")[0].issue, 2);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  });
+});
+
+for (const atomic of [true, false]) test(`close-evidence defers only refused GitHub closures (${atomic ? "atomic" : "plain"})`, async t => {
+  const { directory, pmRoot } = await tracker(t);
+  let sources = [issue(1, "open"), issue(2, "open")];
+  await withMockGithub((_request, response) => jsonResponse(response, 200, sources), async () => {
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ all: true, atomic, ...options }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    const native = { pmRoot, noExtensions: true };
+    const policy = async (effect: "refuse" | "warn") => runNativePm(directory, [
+      "--pm-path", pmRoot, "schema", "policy-put", "close-evidence", "--definition", JSON.stringify({
+        effect, subject: { statuses: ["closed"] }, rule: { kind: "require_fields", fields: ["resolution", "actual_result"] },
+      }),
+    ]);
+    rmSync(join(pmRoot, "schema/policies.json"));
+    await policy("refuse");
+    await runNativePm(directory, ["--pm-path", pmRoot, "schema", "policy-mode", "refuse"]);
+    await run();
+    const rows = async () => (await listAllComplete({}, native)).items;
+    const find = async (number: number) => {
+      const owner = (await rows()).find(item => item.tags?.includes(`gh:${repo}#${number}`));
+      assert.ok(owner);
+      return (await get(owner.id, { full: true }, native)).item;
+    };
+    const firstId = (await find(1)).id;
+    await update((await find(2)).id, { resolution: "Fixed", actualResult: "Verified" }, native);
+    sources = [issue(1, "closed"), issue(2, "closed"), issue(3, "closed")];
+    const before = durableSnapshot(pmRoot);
+    const preview = await run({ dryRun: true, gate: true });
+    assert.equal(Reflect.get(preview, "wouldImport"), 1);
+    assert.equal(Reflect.get(preview, "wouldUpdate"), 2);
+    assert.deepEqual(Reflect.get(preview, "plan").map((row: { status: string }) => row.status), ["open", "closed", "open"]);
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+    const applied = await run();
+    const curation = Reflect.get(preview, "needs_curation");
+    assert.deepEqual(curation.map((row: { issue: number; fields: string[]; policies: { policy_id: string }[] }) =>
+      [row.issue, row.fields, row.policies.map(policy => policy.policy_id)]), [
+      [1, ["resolution", "actual_result"], ["close-evidence"]], [3, ["resolution", "actual_result"], ["close-evidence"]],
+    ]);
+    assert.deepEqual(Reflect.get(applied, "needs_curation"), curation);
+    assert.equal((await find(2)).status, "closed");
+    for (const number of [1, 3]) {
+      const item = await find(number);
+      assert.equal(item.status, "open");
+      assert.equal(item.github_state, "closed");
+      assert.equal(item.github_closed_at, issue(number, "closed").closed_at);
+      assert.equal(item.closed_at, undefined);
+      assert.equal(item.completed_at, undefined);
+      assert.equal(item.resolution, undefined);
+    }
+    const beforeRepeat = durableSnapshot(pmRoot);
+    const repeat = await run();
+    assert.equal(Reflect.get(repeat, "updated"), 0);
+    assert.deepEqual(Reflect.get(repeat, "needs_curation"), curation);
+    assert.deepEqual(durableSnapshot(pmRoot), beforeRepeat);
+    await update(firstId, { resolution: "Fixed after triage", actualResult: "Verified after triage" }, native);
+    await update((await find(3)).id, { actualResult: "Evidence for the abandoned GitHub closure" }, native);
+    sources[2] = { ...issue(3, "open"), updated_at: "2026-03-01T10:00:00Z" };
+    assert.equal(Reflect.get(await run(), "needs_curation"), undefined);
+    assert.equal((await find(1)).id, firstId);
+    assert.equal((await find(1)).status, "closed");
+    assert.equal((await find(1)).resolution, "Fixed after triage");
+    assert.equal((await find(3)).github_state, "open");
+    assert.equal((await find(3)).actual_result, undefined);
+    assert.equal((await rows()).length, 3);
+    await policy("warn");
+    sources[2] = { ...issue(3, "closed"), updated_at: "2026-04-01T10:00:00Z", closed_at: "2026-04-01T10:00:00Z" };
+    assert.equal(Reflect.get(await run(), "needs_curation"), undefined);
+    assert.equal((await find(3)).status, "closed");
+    assert.equal((await find(3)).resolution, undefined);
+  });
+});
+
 /** The first relative path component identifies derived caches on either path syntax. */
 function derivedCachePath(file: string): boolean {
   const [folder] = file.split(/[\\/]/, 1);
@@ -396,23 +656,31 @@ for (const atomic of [true, false]) {
   });
 }
 
-test("plain import preflights the entire selection before creating a partial mirror", async t => {
+test("plain import admits both an open issue and a deferred closure", async t => {
   const { pmRoot } = await tracker(t);
-  const before = durableSnapshot(pmRoot);
-  await assert.rejects(runImport(repo, pmRoot, parseImportOptions({}), {
+  const result = await runImport(repo, pmRoot, parseImportOptions({}), {
     resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open"), issue(2, "closed")],
-  }), { code: "workflow_policy_refused" });
-  assert.deepEqual((await listAllComplete({}, { pmRoot, noExtensions: true })).items, []);
-  assert.deepEqual(durableSnapshot(pmRoot), before);
+  });
+  assert.equal(Reflect.get(result, "imported"), 2);
+  assert.deepEqual(Reflect.get(result, "needs_curation").map((row: { issue: number }) => row.issue), [2]);
+  assert.deepEqual((await listAllComplete({}, { pmRoot, noExtensions: true })).items.map(row => row.status), ["open", "open"]);
 });
 
-test("gated atomic apply refuses a policy-invalid finalization before opening a source transaction", async t => {
-  const { pmRoot } = await tracker(t, undefined, true);
-  const before = durableSnapshot(pmRoot);
-  await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true }), {
-    resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open"), issue(2, "closed")],
-  }), { code: "workflow_policy_refused" });
-  assert.deepEqual(durableSnapshot(pmRoot), before);
+test("gated atomic apply commits the deferred closure in its source transaction", async t => {
+  const { pmRoot } = await tracker(t, undefined, true, "strict");
+  const result = await runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true }), {
+    resolveToken: () => undefined, fetchIssues: async () => [
+      { ...issue(1, "open"), title: "Configure the dashboard", body: "Review the dashboard defaults." },
+      { ...issue(2, "closed"), title: "Repair webhook delivery", body: "Acknowledge the original delivery." },
+    ],
+  });
+  assert.equal(Reflect.get(result, "imported"), 2);
+  assert.equal(Reflect.get(result, "gate").verdict, "pass");
+  assert.equal((await readWorkspaceTransaction(pmRoot, Reflect.get(result, "transactionId")))?.status, "committed");
+  const curation = Reflect.get(result, "needs_curation");
+  assert.deepEqual(curation.map((row: { issue: number }) => row.issue), [1, 2]);
+  assert.ok(curation[1].fields.includes("resolution"));
+  assert.ok(curation[1].fields.includes("assignee"));
 });
 
 test("isolated schema reads handle missing settings, shared external inputs and unreadable paths", async t => {
@@ -485,7 +753,7 @@ test("ordinary preflight preserves a recoverable per-issue skip and still applie
   assert.deepEqual(rows.map(row => row.title), ["Accepted update"]);
 });
 
-test("gated preview and independent SDK apply agree for generated source states and policy selectors", async t => {
+test("gated preview and apply agree for generated source states and policy selectors", async t => {
   let seed = 291;
   const stateCounts: number[] = [];
   const sample = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
@@ -494,20 +762,20 @@ test("gated preview and independent SDK apply agree for generated source states 
     const sources = Array.from({ length: 3 }, (_, i) => issue(i + 1, (sample() >>> 31) ? "closed" : "open"));
     stateCounts.push(new Set(sources.map(source => source.state)).size);
     const deps = { resolveToken: () => undefined, fetchIssues: async () => sources };
-    const allows = async (options: Record<string, boolean>) => {
-      try { await runImport(repo, pmRoot, parseImportOptions(options), deps); return true; }
-      catch (error) {
-        assert.equal((error as { code?: string }).code, "workflow_policy_refused");
-        return false;
-      }
-    };
+    const run = (options: Record<string, boolean>) => runImport(repo, pmRoot, parseImportOptions(options), deps);
     const before = snapshot(pmRoot);
-    const atomic = await allows({ atomic: true, gate: true, dryRun: true });
-    const plain = await allows({ gate: true, dryRun: true });
+    const atomic = await run({ atomic: true, gate: true, dryRun: true });
+    const plain = await run({ gate: true, dryRun: true });
     assert.deepEqual(snapshot(pmRoot), before);
-    assert.equal(plain, atomic);
-    assert.equal(await allows({ atomic: true }), atomic);
-    assert.equal(atomic, !sources.some(source => source.state === "closed") || operations?.[0] === "close");
+    const curation = Reflect.get(atomic, "needs_curation");
+    assert.deepEqual(Reflect.get(plain, "needs_curation"), curation);
+    const applied = await run({ atomic: true });
+    assert.deepEqual(Reflect.get(applied, "needs_curation"), curation);
+    const predicted = Reflect.get(atomic, "plan").map((row: { issue: number; status: string }) => [row.issue, row.status]);
+    const expected = sources.map(source => [source.number, operations?.[0] === "close" ? source.state : "open"]);
+    assert.deepEqual(predicted, expected);
+    const items = (await listAllComplete({}, { pmRoot })).items;
+    assert.deepEqual(sources.map(source => [source.number, items.find(item => item.tags?.includes(`gh:${repo}#${source.number}`))?.status]), expected);
   }
   assert.ok(stateCounts.includes(1) && stateCounts.includes(2), "exercise both single-state and mixed-state batches");
 });
@@ -624,7 +892,8 @@ test("review: source reopen retires closure evidence before another closure in b
     assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, undefined);
     source = { ...issue(1, "closed"), updated_at: "2026-04-01T10:00:00Z", closed_at: "2026-04-01T10:00:00Z" };
     const before = snapshot(pmRoot);
-    await assert.rejects(run({ gate: true, dryRun: true }), { code: "workflow_policy_refused" });
+    const preview = await run({ gate: true, dryRun: true });
+    assert.equal(Reflect.get(preview, "needs_curation")[0].issue, 1);
     assert.deepEqual(snapshot(pmRoot), before);
   }
 });
@@ -986,10 +1255,15 @@ for (const atomic of [false, true]) {
 
     const before = snapshot(pmRoot);
     source = { ...source, closed_at: "2026-04-01T10:00:00Z", updated_at: "2026-04-01T10:00:00Z" };
-    await assert.rejects(run({ gate: true, dryRun: true }), { code: "workflow_policy_refused" });
+    const preview = await run({ gate: true, dryRun: true });
+    assert.equal(Reflect.get(preview, "plan")[0].status, "open");
     assert.deepEqual(snapshot(pmRoot), before);
-    await assert.rejects(run({ gate: true }), { code: "workflow_policy_refused" });
-    assert.equal((await get(row!.id, {}, { pmRoot })).item.resolution, "Evidence for the first closure");
+    const applied = await run({ gate: true });
+    assert.deepEqual(Reflect.get(applied, "needs_curation"), Reflect.get(preview, "needs_curation"));
+    const deferred = (await get(row!.id, {}, { pmRoot })).item;
+    assert.equal(deferred.status, "open");
+    assert.equal(deferred.resolution, undefined);
+    assert.equal(deferred.closed_at, undefined);
     rmSync(join(pmRoot, "schema/policies.json"));
     await run();
     const { item } = await get(row!.id, {}, { pmRoot });
@@ -1086,7 +1360,7 @@ test("review: citation refusals describe only durable source effects in both mod
   }
 });
 
-test("review: staged refusals preserve the true policy count and indicate omissions", async t => {
+test("review: staged closure deferrals preserve the policy count and indicate omissions", async t => {
   const { pmRoot } = await tracker(t, ["close"]);
   const fields = ["resolution", "expected_result", "repro_steps", "actual_result"];
   writeFileSync(join(pmRoot, "schema/policies.json"), JSON.stringify({ version: 1, enforcement: "refuse", policies: fields.map(field => ({
@@ -1094,30 +1368,22 @@ test("review: staged refusals preserve the true policy count and indicate omissi
     effect: "refuse", rule: { kind: "require_fields", fields: [field] },
   })) }));
   const deps = { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] };
-  const refuse = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic: true, ...options }), deps);
-  await assert.rejects(refuse({ gate: true, dryRun: true }), (error: PmCliError) => {
-    assert.equal(error.code, "workflow_policy_refused");
-    assert.equal(error.context.side_effects, undefined);
-    assert.equal(error.context.policy_violation_count, fields.length);
-    assert.equal(error.context.policy_violations?.length, 3);
-    assert.match(error.message, /1 more .*omitted/);
-    return true;
+  const { stderr } = await captureStderr(async () => {
+    const plan = await runImport(repo, pmRoot, parseImportOptions({ atomic: true, gate: true, dryRun: true }), deps);
+    const receipt = Reflect.get(plan, "needs_curation")[0];
+    assert.equal(receipt.side_effects, undefined);
+    assert.equal(receipt.policy_violation_count, fields.length);
+    assert.equal(receipt.policies.length, 3);
   });
+  assert.match(stderr.join("\n"), /1 more .*omitted/);
 });
 
-test("review: live atomic refusal reports its immutable audit hash", async t => {
+test("review: live atomic closure deferrals keep probe audits out of source history", async t => {
   const { pmRoot } = await tracker(t);
   const deps = { resolveToken: () => undefined, fetchIssues: async () => [issue(1, "closed")] };
-  await assert.rejects(runImport(repo, pmRoot, parseImportOptions({ atomic: true }), deps), (error: PmCliError) => {
-    assert.equal(error.code, "workflow_policy_refused");
-    const audit = error.context.side_effects?.find(effect => effect.op === "policy_refused");
-    assert.ok(audit?.record_hash);
-    assert.equal(audit.path, "history/_workspace.jsonl");
-    assertPolicyRefusalAudit(join(pmRoot, audit.path), audit.record_hash, "import", "closed-evidence");
-    assert.match(error.message, /audit.*history\/_workspace/i);
-    assert.equal(error.context.policy_violation_count, 1);
-    return true;
-  });
+  const result = await runImport(repo, pmRoot, parseImportOptions({ atomic: true }), deps);
+  assert.equal(Reflect.get(result, "needs_curation")[0].policy_violation_count, 1);
+  assert.doesNotMatch(readFileSync(join(pmRoot, "history/_workspace.jsonl"), "utf8"), /"op":"policy_refused"/);
 });
 
 test("review: policy rendering keeps live compensation and tolerates older SDK detail shapes", () => {
@@ -1295,7 +1561,7 @@ test("dependency-only repeats validate the guarded native edge update", async t 
 });
 
 for (const format of ["json", "toon"]) {
-  test(`unscoped policy refusal is reported in ${format} before the source tracker changes`, async t => {
+  test(`unscoped closure deferral is reported in ${format} before the source tracker changes`, async t => {
     const { directory, pmRoot } = await tracker(t, undefined, true);
     const installed = join(pmRoot, "extensions/pm-github");
     mkdirSync(installed, { recursive: true });
@@ -1321,15 +1587,14 @@ for (const format of ["json", "toon"]) {
       const before = snapshot(pmRoot);
       for (const atomic of [true, false]) {
         const result = await invoke(atomic);
-        assert.ok(result.code !== null && result.code > 0, result.stdout + result.stderr);
-        if (format === "json") {
-          const refusal = JSON.parse(result.stderr.slice(result.stderr.indexOf("{")));
-          assert.equal(refusal.code, "workflow_policy_refused");
-          assert.equal(refusal.refusal.policy_violation_count, 4);
-          assert.equal(refusal.refusal.policies.length, 3);
-          assert.equal(refusal.side_effects, undefined);
-        }
-        assert.match(result.stderr, /workflow_policy_refused/);
+        assert.equal(result.code, 0, result.stdout + result.stderr);
+        const plan = (format === "json" ? JSON.parse(result.stdout) : decode(result.stdout)) as {
+          wouldImport: number; needs_curation: Array<{ issue: number; policy_violation_count: number }>;
+        };
+        assert.equal(plan.wouldImport, 2);
+        assert.equal(plan.needs_curation[0]?.issue, 2);
+        assert.equal(plan.needs_curation[0]?.policy_violation_count, 4);
+        assert.match(result.stderr, /Would defer GitHub closure for fixture\/project#2.*workflow_policy_refused/);
         assert.match(result.stderr, /closed-evidence.*require_fields.*resolution/);
         assert.match(result.stderr, /1 more .*omitted/);
         assert.deepEqual(snapshot(pmRoot), before);

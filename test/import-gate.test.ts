@@ -150,14 +150,18 @@ test("gated comment imports scan persisted values without importing REST user me
   }
 });
 
-test("a real completed SDK journal with reset item files cannot authorize a push", async () => {
+test("a real completed SDK journal with reset tracker files imports them again", async () => {
   const { root, base, bare, git } = initSyncRepo();
   try {
     await withMockGithub(githubHandler([issue(1, "Synthetic issue", "Public body")]), async () => {
-      await runGatedImport(root, { atomic: true, gate: true });
+      const first = await runGatedImport(root, { atomic: true, gate: true });
       assert.equal(git(["add", ".agents/pm"]).status, 0);
       assert.equal(git(["reset", "--hard", "HEAD"]).status, 0);
-      await assert.rejects(runGatedImport(root, { atomic: true, gate: true }), /committed journal.*nothing may be pushed/);
+      const retried = await runGatedImport(root, { atomic: true, gate: true });
+      assert.equal(retried.imported, 1);
+      assert.equal(retried.recovered, false);
+      assert.notEqual(retried.transactionId, first.transactionId);
+      assert.equal((await runGatedImport(root, { atomic: true, gate: true })).unchanged, true);
       assert.deepEqual(remoteRefs(bare), ["refs/heads/main"]);
     });
   } finally { fs.rmSync(base, { recursive: true, force: true }); }

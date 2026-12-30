@@ -823,24 +823,30 @@ const nativeReopenFields = {
 
 /** Project the same source lifecycle in plain writes and transaction finalization. */
 export function githubLifecycleFields(fidelity: ImportFidelity, linkOnly: boolean, statuses?: GithubStatusRegistry,
-  current?: PmItem, preserveContent = false, sourceAssignee?: string | null) {
+  current?: PmItem, preserveContent = false, sourceAssignee?: string | null, deferredStatus?: string) {
   const previousDate = ownValue(current, "github_closed_at");
   const previousClosure = parseSourceTimestamp(previousDate);
   const sourceClosure = parseSourceTimestamp(fidelity.github_closed_at);
-  const reopening = fidelity.github_state === "open" && githubStatusIsTerminal(current?.status, statuses);
+  const reopening = fidelity.github_state === "open" &&
+    (ownValue(current, "github_state") === "closed" || githubStatusIsTerminal(current?.status, statuses));
   // A different source closure can follow a reopen that happened between polls.
   const retireResolution = fidelity.github_state === "open"
-    ? ownValue(current, "github_state") === "closed" || reopening
+    ? reopening
     : Number.isFinite(previousClosure) && Number.isFinite(sourceClosure) && previousClosure !== sourceClosure;
+  const fields = importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined);
+  if (deferredStatus !== undefined) {
+    delete fields.release;
+    Object.assign(fields, { closed_at: undefined, completed_at: undefined, close_reason: undefined });
+  }
   return {
-    ...importFidelityFields(fidelity, linkOnly, preserveContent ? current : undefined),
+    ...fields,
     ...(fidelity.github_state === "closed" && !fidelity.github_closed_at && Number.isFinite(previousClosure)
       ? { github_closed_at: previousDate } : {}),
     ...(!linkOnly && !preserveContent && sourceAssignee !== undefined ? { assignee: sourceAssignee ?? undefined } : {}),
     ...(!linkOnly && retireResolution ? (
       reopening && !preserveContent ? nativeReopenFields : { resolution: undefined }
     ) : {}),
-    ...(!linkOnly ? { status: normalizeStatusInput(mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
+    ...(!linkOnly ? { status: normalizeStatusInput(deferredStatus ?? mapState(fidelity.github_state, fidelity.github_state_reason), statuses) } : {}),
   };
 }
 
@@ -854,7 +860,7 @@ export type ClosedMirrorLabelFields = { tags: string[]; github_updated_at?: stri
  * Cross-provider owners retain their creation/completion dates, content and release.
  * Plain full imports retain the supplied GitHub assignee across lifecycle changes, including explicit unassignment; curated and link-only imports do not.
  */
-export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget, labelRefresh?: { fields: ClosedMirrorLabelFields; verify: () => Promise<void> }): Promise<void> {
+export async function persistImportFidelity(pmPath: string, id: string, fidelity: ImportFidelity, linkOnly: boolean, normalizeFields = false, sourceAssignee?: string | null, preserveContent = false, ownership?: GithubOwnedTarget, labelRefresh?: { fields: ClosedMirrorLabelFields; verify: () => Promise<void> }, deferredStatus?: string): Promise<void> {
   const workspace = await readGithubWorkspace(pmPath);
   const pmRoot = workspace.pmRoot;
   const { settings } = workspace;
@@ -867,7 +873,7 @@ export async function persistImportFidelity(pmPath: string, id: string, fidelity
       assertGithubImportOwner({ ...document.metadata, body: document.body }, target, peers);
       await labelRefresh?.verify();
       const before = canonicalDocument(document);
-      const fields = labelRefresh?.fields ?? githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee);
+      const fields = labelRefresh?.fields ?? githubLifecycleFields(fidelity, linkOnly, workspace.statuses, document.metadata, preserveContent, sourceAssignee, deferredStatus);
       for (const [field, value] of Object.entries(fields)) {
         const current = ownValue(document.metadata, field);
         if (Object.is(current, value) || (normalizeFields && JSON.stringify(normalizeImportValue(field, current, undefined, workspace.statuses)) === JSON.stringify(normalizeImportValue(field, value, undefined, workspace.statuses)))) continue;

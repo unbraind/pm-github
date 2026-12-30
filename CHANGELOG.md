@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Guard stale completed SDK import journals after local tracker files are reset ([pm-github-4a03](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-4a03.toon))
+- Importing a closed GitHub issue into a close-policy tracker fails the atomic transaction with an unsafe compensation error ([pm-github-omff](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-omff.toon))
 - Dependabot pull requests of pm-github are never merged automatically ([pm-github-merge-on-pull-request](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-merge-on-pull-request.toon))
 - Work with pm 2026.12.29 ([pm-github-pm-2026-12-29](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-pm-2026-12-29.toon))
 
