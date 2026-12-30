@@ -2,12 +2,17 @@ id: pm-github-omff
 title: Importing a closed GitHub issue into a close-policy tracker fails the atomic transaction with an unsafe compensation error
 description: "Reproduced with the pinned extension against a real tracker copy: importing a repository whose closed issues mirror into a tracker whose workflow policies refuse closes without structured fields (for example completeness policies requiring repro_steps, expected_result or resolution) makes the importer's close mutation fail with workflow_policy_refused inside the atomic bulk transaction. The transaction then dies mid-step and compensation refuses ('cannot safely compensate incomplete step'), masking the underlying policy refusal: the scheduled sync for such a tracker has failed daily with only the compensation error, and no mirror is ever published. The create path already admits mirrors with deferred fields and a needs-curation receipt; the close path has no analogous handling. Design direction: defer the terminal close for policy-refused mirrors (keep the mirror open with the recorded GitHub state and a curation receipt naming the missing fields), and surface the real policy refusal in the failure diagnostic instead of the compensation error. Follow-up of the scheduled-failure triage (2026-11-23); tracked alongside the closeout refusal fix."
 type: Issue
-status: open
+status: closed
 priority: 1
 tags: []
 created_at: "2026-11-23T20:42:52.875Z"
-updated_at: "2026-12-30T00:06:55.172Z"
+updated_at: "2026-12-30T01:02:48.195Z"
+closed_at: "2026-12-30T01:02:46.555Z"
+completed_at: "2026-12-30T01:02:46.555Z"
 author: pi-glm
+resolution: "The import asks pm whether a closure is allowed and defers only the refused ones, with rule, fields and issue in the answer (99e1fd0, bd02ddd, 0dbf911)"
+expected_result: The acceptance criteria hold
+actual_result: "Own run against a fake GitHub: preview and import name both refused issues, nothing is invented, the item closes in a later run once its fields are there, and a reopened issue opens it again"
 comments[7]{created_at,author,text}:
   "2026-11-23T20:43:02.871Z",pi-glm,"Reproduction evidence (2026-11-23): a scratch copy of the caller's tracker with the pinned extension reproduced the exact scheduled failure: 22 mirror creates complete, then the transaction aborts at the in-flight create step and compensation refuses with 'cannot safely compensate incomplete step 45-create-ops-github-db3225403a4b-314'. The workspace history records the masked underlying error one second earlier: a policy_refused event for the closed issue mirror with policies completeness-issue (missing repro_steps, expected_result) and fleet-closed-resolution (missing resolution), operation import. The refusal is deterministic: every scheduled run fails the same way and no branch is published."
   "2026-12-29T22:20:43.394Z",codex-agent,Reproducing refusal and warning policies with the pinned host and loopback GitHub replay before changing the import plan.
@@ -27,4 +32,5 @@ tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   timeout 145s node --test --test-concurrency=1 --test-name-pattern='closure planning distinguishes SDK|gated atomic apply commits the deferred|staged closure deferrals preserve' test/import-workflow-policy.test.ts,project,codex-agent,"2026-12-30T00:02:52.859Z",local_mutation,fix/import-with-close-policy
 docs[1]{path,scope}:
   README.md,project
+close_reason: Checked by the orchestrator with its own tests
 body: ""
