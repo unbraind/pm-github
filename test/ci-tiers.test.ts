@@ -299,6 +299,15 @@ test("Deep CI isolates both original release commands after Node setup, and the 
   assert.equal(native.length, 3);
 });
 
+test("the npm legs of Deep CI run at full depth and the Bun legs at quick depth", () => {
+  const { matrix } = deep.jobs.deep.strategy;
+  const [, name, quick] = /^ {6}PM_TEST_DEPTH: \$\{\{ matrix\.([\w-]+) == '(\w+)' && 'quick' \|\| 'full' \}\}$/m.exec(deepSource) ?? [];
+  // GitHub reads an unknown matrix name as empty, and every leg would keep the full depth.
+  assert.ok(Object.hasOwn(matrix, String(name)), `the matrix has no list named ${name}`);
+  assert.equal(name, "runner");
+  assert.deepEqual(matrix.runner.filter(runner => runner === quick), ["bun"]);
+});
+
 test("release gates retain four exact 100 percent thresholds across the complete source inventory", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
     coverageGate: Record<string, unknown>;
