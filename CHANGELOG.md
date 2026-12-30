@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Run the Bun gate of CI Deep at quick depth ([pm-github-quick-bun-gate](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-quick-bun-gate.toon))
+
+### Closed
+
+- Closed: Dependabot auto-merge has failed at startup on every PR since 2026-12-03: GitHub now restricts pull_request_target by default ([pm-github-github-ee4d59c27b67-431](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-431.toon))
+- Closed: Daily gated issue sync is failing ([pm-github-github-ee4d59c27b67-455](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-github-ee4d59c27b67-455.toon))
+
 ## 2026.12.30 - 2026-12-30
 
 ### Fixed
