@@ -153,8 +153,10 @@ test("an import refusal on an edit preserves the same GitHub closure", async t =
   const { pmRoot } = await tracker(t);
   const policyFile = join(pmRoot, "schema/policies.json");
   const registry = JSON.parse(readFileSync(policyFile, "utf8"));
-  registry.policies[0].subject.operations = ["import"];
-  registry.policies[0].rule = { kind: "field_writers", fields: ["github_updated_at"], authors: ["fixture"] };
+  registry.policies = Array.from({ length: 4 }, (_, index) => ({
+    id: `source-edit-${index + 1}`, subject: { operations: ["import"], statuses: ["closed"] },
+    effect: "refuse", rule: { kind: "field_writers", fields: ["github_updated_at"], authors: ["fixture"] },
+  }));
   rmSync(policyFile);
   let source = issue(1, "closed");
   await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
@@ -163,11 +165,15 @@ test("an import refusal on an edit preserves the same GitHub closure", async t =
     });
     await run();
     const [mirror] = (await listAllComplete({}, { pmRoot })).items;
-    writeFileSync(policyFile, JSON.stringify(registry));
     source = { ...source, body: "Edited report", updated_at: "2026-03-01T10:00:00Z" };
-    const before = durableSnapshot(pmRoot);
-    await assert.rejects(run({ gate: true, dryRun: true }), { code: "workflow_policy_refused" });
-    assert.deepEqual(durableSnapshot(pmRoot), before);
+    for (const count of [1, 4]) {
+      writeFileSync(policyFile, JSON.stringify({ ...registry, policies: registry.policies.slice(0, count) }));
+      const before = durableSnapshot(pmRoot);
+      await assert.rejects(run({ gate: true, dryRun: true }), {
+        code: "workflow_policy_refused", message: count === 4 ? /1 more .*omitted/ : /source-edit-1.*field_writers/,
+      });
+      assert.deepEqual(durableSnapshot(pmRoot), before);
+    }
     const { item } = await get(mirror!.id, {}, { pmRoot });
     assert.equal(item.status, "closed");
     assert.equal(item.closed_at, source.closed_at);
@@ -208,6 +214,36 @@ test("an atomic recovery reports the saved closure curation receipt", async t =>
     source = issue(3, "closed");
     const before = durableSnapshot(pmRoot);
     await assert.rejects(runImport(repo, pmRoot, options, deps), { code: "workflow_policy_audit_failed" });
+    assert.deepEqual(durableSnapshot(pmRoot), before);
+  });
+});
+
+test("closure planning distinguishes SDK snapshot errors from policy refusals", async t => {
+  const { pmRoot } = await tracker(t, ["close"]);
+  const policyFile = join(pmRoot, "schema/policies.json");
+  const registry = JSON.parse(readFileSync(policyFile, "utf8"));
+  let source = issue(1, "closed");
+  await withMockGithub((_request, response) => jsonResponse(response, 200, [source]), async () => {
+    const run = (options = {}) => runImport(repo, pmRoot, parseImportOptions({ atomic: true, all: true, ...options }), {
+      resolveToken: () => undefined, fetchIssueTimeline: async () => [],
+    });
+    const linked = join(pmRoot, "history", "unrelated-snapshot-link");
+    symlinkSync("_workspace.jsonl", linked);
+    const accepted = await run();
+    assert.equal(Reflect.get(accepted, "imported"), 1);
+    assert.equal(Reflect.get(accepted, "needs_curation"), undefined);
+    rmSync(linked);
+
+    source = issue(2, "closed");
+    rmSync(policyFile);
+    mkdirSync(policyFile);
+    await assert.rejects(run({ dryRun: true }), /EISDIR|directory/);
+    rmSync(policyFile, { recursive: true });
+    delete registry.policies[0].subject.operations;
+    writeFileSync(policyFile, JSON.stringify(registry));
+    const before = durableSnapshot(pmRoot);
+    const preview = await run({ dryRun: true });
+    assert.equal(Reflect.get(preview, "needs_curation")[0].issue, 2);
     assert.deepEqual(durableSnapshot(pmRoot), before);
   });
 });
@@ -631,14 +667,20 @@ test("plain import admits both an open issue and a deferred closure", async t =>
 });
 
 test("gated atomic apply commits the deferred closure in its source transaction", async t => {
-  const { pmRoot } = await tracker(t, undefined, true);
+  const { pmRoot } = await tracker(t, undefined, true, "strict");
   const result = await runImport(repo, pmRoot, parseImportOptions({ gate: true, atomic: true }), {
-    resolveToken: () => undefined, fetchIssues: async () => [issue(1, "open"), issue(2, "closed")],
+    resolveToken: () => undefined, fetchIssues: async () => [
+      { ...issue(1, "open"), title: "Configure the dashboard", body: "Review the dashboard defaults." },
+      { ...issue(2, "closed"), title: "Repair webhook delivery", body: "Acknowledge the original delivery." },
+    ],
   });
   assert.equal(Reflect.get(result, "imported"), 2);
   assert.equal(Reflect.get(result, "gate").verdict, "pass");
   assert.equal((await readWorkspaceTransaction(pmRoot, Reflect.get(result, "transactionId")))?.status, "committed");
-  assert.equal(Reflect.get(result, "needs_curation")[0].issue, 2);
+  const curation = Reflect.get(result, "needs_curation");
+  assert.deepEqual(curation.map((row: { issue: number }) => row.issue), [1, 2]);
+  assert.ok(curation[1].fields.includes("resolution"));
+  assert.ok(curation[1].fields.includes("assignee"));
 });
 
 test("isolated schema reads handle missing settings, shared external inputs and unreadable paths", async t => {
