@@ -1,0 +1,26 @@
+id: pm-github-o5hm
+title: Make the pm-github README runnable offline
+description: "Walk the published installation and local demo from a clean project. Put repository, account and file-dependent examples in reference blocks with explicit prerequisites. Keep remote writes out of shell blocks."
+type: Task
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-31T17:54:21.070Z"
+updated_at: "2026-12-31T18:05:06.162Z"
+closed_at: "2026-12-31T18:05:06.101Z"
+completed_at: "2026-12-31T18:05:06.101Z"
+author: codex-sol
+resolution: "One local item for a delivery tag, an export preview and the identity view; everything that needs a repository is text. The setup drops all tokens and settings of the reader's shell."
+expected_result: A new user sees what an export would create before giving a token.
+actual_result: "Measured with strace on the packed build: the four commands open no network connection. 0 failures, last block 6."
+comments[2]{created_at,author,text}:
+  "2026-12-31T17:54:30.395Z",codex-sol,"The 31 December baseline reports six failures. The old guide can contact GitHub, so verification will use only the revised guide and a locally packed build. The demo will use one local item for offline export and identity previews."
+  "2026-12-31T18:01:02.128Z",codex-sol,"The reworked README passed all six shell blocks using the packed extension and the latest published pm. The export scoped one proposed creation to demo-parser and the identity graph showed its one reference. Closeout and forms now state their GitHub prerequisites, and label planning describes the input file and optional offline catalog. All 23 focused README tests passed with no expectation changes. The extra unused-name type check reported the same six diagnostics on main and this branch."
+files[1]{path,scope}:
+  README.md,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run build && node --test --test-concurrency=2 --test-name-pattern='README|wrapper guidance preserves|caller templates and migration guidance|caller documentat|actual author guard|the documented pending recovery|the documented binding link|definitive export refusal follows|an empty export and an all-already-bound replay|gated preview discloses the effective|packed npm and Bun consumers refresh a stale mirror|strict-create documentation|sync pin guides explain|request failure after recovery preserves|version discovery documents|live adoption entry points' test/bot-pr-workflow.test.ts test/changelog-placement.test.ts test/closeout-attribution.test.ts test/daily-sync-alert.test.ts test/dependabot-merge.test.ts test/export-creation.test.ts test/import-gate.test.ts test/import-workflow-policy.test.ts test/linked-import-regression.test.ts test/refresh.test.ts test/review-round1.test.ts test/round-twelve.test.ts test/self-versioned-workflows.test.ts test/workflow-diagnostic-class.test.ts test/workflow-host-compatibility.test.ts,project,codex-sol,"2026-12-31T17:59:07.743Z",local_mutation,docs/readme-walk
+docs[1]{path,scope}:
+  README.md,project
+close_reason: Every shell block of the README runs in a fresh demo project without GitHub; the walk went from 6 failures to none.
+body: ""

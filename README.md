@@ -1,10 +1,29 @@
 # pm-github
 
-A true **round-trip** GitHub Issues integration for [pm-cli](https://github.com/unbraind/pm-cli): import, export, status-sync, search, and validate.
+pm-github lets teams using [pm-cli](https://github.com/unbraind/pm-cli) import, export, and sync GitHub Issues and Projects v2.
 
-Import issues from any GitHub repo as pm items, export pm items back to GitHub (safely, dry-run by default), push status changes upstream, reach GitHub from `pm search`, and track GitHub provenance on each item. Works unauthenticated (60 req/hr); set `GITHUB_TOKEN`/`GH_TOKEN` or run `gh auth login` for 5000 req/hr and private repos.
+## Installation
 
----
+With `pm` installed, open a new terminal (Bash or Zsh, or Git Bash or WSL on Windows) in a folder outside any pm project and Git repository, and use it for every shell block below.
+
+```bash
+unset PM_PATH PM_AUTHOR GITHUB_TOKEN GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN PM_GITHUB_REPO PM_GITHUB_API_BASE PM_GITHUB_SYNC PM_GITHUB_WEBHOOK_SECRET PM_JSON_MAX_BUFFER PM_CLI_PACKAGE_ROOT
+mkdir pm-github-demo && cd pm-github-demo &&
+  pm init demo --author agent-a --defaults --agent-guidance skip &&
+  pm package install npm:pm-github --project
+```
+
+To repeat the guide, delete `pm-github-demo`, open a new terminal, and start again with the setup. Use `npm:` for the registry build. The GitHub source omits the built extension.
+
+This block creates the local item used in the demo.
+
+```bash
+pm create task "Fix the parser" --id parser --tags 'gh:example/widgets#7'
+```
+
+Copy the `id` from `pm create` output. This item has ID `demo-parser`, which the later blocks use.
+
+The `text` blocks are reference examples for your own repository, files, and item IDs. For real GitHub access, pm-github checks `GITHUB_TOKEN` or `GH_TOKEN`, then `gh auth token`. Public REST reads can run without a token at 60 requests per hour. Private repositories need authentication.
 
 ## Issue import identity
 
@@ -20,18 +39,7 @@ Dry runs read a real tracker and validate the same ownership destinations as app
 
 Contradictory explicit identities remain readable for diagnosis, but ownership checks refuse their import or closure before writes, naming both targets and the correction. Case, trailing slashes, and equivalent issue/PR URL spellings normalize to one identity. Every supported explicit URL alias shares the parser's issue/PR kind, so refresh excludes PRs regardless of alias spelling. GitHub URLs use shared URL/path-segment parsing, including repositories named `issues` or `pull`, `www.`, trailing slashes, queries and fragments. Interrupted atomic imports require a saved passing privacy preflight and a fresh passing scan before replay; failed or missing verdicts refuse before writes. They replay their durably saved original entries, ordered mutations, targets, comments, and dependency inputs before fetching current GitHub data; a missing or invalid original plan refuses recovery. A subsequent normal sync can apply newer source data. Ownership preflight refusals remove a staged plan only when no SDK journal exists; journal-backed plans stay available for recovery. After the SDK commits, recovery checks current GitHub ownership before removing its saved plan. If a native restore leaves only the original citation, recovery reports `github_import_owner_conflict` and keeps the plan and journal for inspection. Every plan deletion flushes its directory through the shared durable-state platform policy.
 
-Status sync and export updates use explicit upstream ownership too. Shared reference tags never select an existing remote target. The deprecated `--allow-reference-tags` flag is accepted for compatibility and has no effect; competing explicit owners refuse before remote writes, including owners outside `--ids`. Exporting a reference-only item proposes a new issue. Import, replay, refresh, closeout, dependency links, outbound sync/export and issue associations all use the same ownership-claims check; conflicting or competing claims refuse before a write. Dependency ambiguity reports `ambiguous_github_dependency_owner` and writes no edge. See the [complete call-site inventory](docs/identity-ownership-inventory.md).
-
-## Installation
-
-```bash
-pm package install npm:pm-github --global
-```
-
-> The `npm:` prefix is required. A bare `pm package install pm-github` resolves only a local
-> directory or a bundled alias, never the registry, and a
-> `github.com/unbraind/pm-github` source cannot work either — pm copies a GitHub
-> source as-is without building it, and this repository does not commit `dist/`.
+Status sync and export updates use explicit upstream ownership too. Shared reference tags never select an existing remote target. The deprecated `--allow-reference-tags` flag is accepted for compatibility and has no effect; competing explicit owners refuse before remote writes, including owners outside `--ids`. Exporting a reference-only item proposes a new issue. Import, replay, refresh, closeout, dependency links, outbound sync/export and issue associations all use the same ownership-claims check; conflicting or competing claims refuse before a write. Dependency ambiguity reports `ambiguous_github_dependency_owner` and writes no edge. See the [complete call-site inventory](https://github.com/unbraind/pm-github/blob/main/docs/identity-ownership-inventory.md).
 
 ## Close items delivered by merged pull requests
 
@@ -42,14 +50,13 @@ token resolution. Use repeatable `--pr` numbers **or** `--since` with an ISO dat
 or timestamp including a timezone. `--since` selects merge times inclusively,
 drains the closed-PR listing, and verifies each selected PR individually.
 
-```sh
-# Agent: inspect the plan first. No tracker writes happen by default.
-pm github closeout --repo owner/repo --pr 42 --pr 43 --skip pm-deferred --json
-# Apply the reviewed selection; repeatable --skip always excludes those ids.
-pm github closeout --repo owner/repo --pr 42 --pr 43 --skip pm-deferred --apply
-# Incremental sweep, including merges exactly at the cutoff.
-PM_GITHUB_REPO=owner/repo pm github closeout --since 2026-10-01T00:00:00Z --json
+```text
+pm github closeout --repo owner/repo --pr 42 --pr 43 --skip ITEM_ID --json
+pm github closeout --repo owner/repo --since ISO_CUTOFF --json
 ```
+
+Closeout previews by default. Add `--apply` to close the selected pm items.
+Repeat `--skip` to exclude more items.
 
 Only `https://github.com/owner/repo/blob/main/.agents/pm/<folder>/<id>.toon`
 links in PR bodies are recognized. Percent-encoded names and nested SDK tracker
@@ -71,11 +78,12 @@ A fully inspected mention-only or link-only PR is context: it remains listed as
 cannot hold another delivery. Unreadable PR or commit evidence remains unresolved
 because it may hide a claim; a known candidate's incomplete evidence still holds.
 
-Closeout never breaks a delivery tie by PR number or merge order. Prefer one explicit
-item tag linking the delivery PR, for example:
+Closeout never breaks a delivery tie by PR number or merge order. For real work,
+add one `delivery-pr:` tag with the URL of the delivering PR. This demo only
+adds a sample tag to the local item.
 
-```sh
-pm update pm-x --add-tags delivery-pr:https://github.com/example/project/pull/19
+```bash
+pm update demo-parser --add-tags delivery-pr:https://github.com/example/widgets/pull/19
 ```
 
 The tagged PR must be in the selected PR set and pass the merge and head-check gates.
@@ -101,7 +109,7 @@ closed only when:
 
 - its delivery is selected by an explicit item tag or a unique claim after the last criteria edit; a canonical link may be preceded on the same
   line by a GitHub-style closing keyword: `Closes`, `Fixes`, `Resolves` or
-  `Delivers` (and their tense forms), for example `- Closes [pm-x](…/pm-x.toon)`;
+  `Delivers` (and their tense forms), for example `- Closes [pm-x](https://github.com/owner/repo/blob/main/.agents/pm/tasks/pm-x.toon)`;
 - it is not an `Epic`; epics close when their children are done;
 - it has no non-terminal child items.
 
@@ -218,7 +226,7 @@ Use `pm github refresh <owner/repo> --dry-run` to review full changes and
 `--atomic` to apply a fresh polling read. Polling remains the recovery route
 for missed deliveries or unavailable webhooks. Back up the ignored durable
 `github-webhooks` directory inside your tracker. See the
-[CLI and typed SDK example](docs/webhook-inbox.md) for deployment, crash recovery,
+[CLI and typed SDK example](https://github.com/unbraind/pm-github/blob/main/docs/webhook-inbox.md) for deployment, crash recovery,
 retention and supported-event details.
 
 ## Issue-form completion contracts
@@ -228,24 +236,29 @@ GitHub Contents API. It compiles requirements before export; it never writes to
 GitHub or changes an item. Select a revision explicitly (prefer a commit SHA for
 reproducibility). Requirements follow [GitHub's form schema](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-githubs-form-schema).
 
-```sh
-pm github form --repo unbraind/pm-cli \
-  --form .github/ISSUE_TEMPLATE/feature-request.yml --form-ref main \
-  --form-bindings docs/issue-form-bindings.json --compile --json
+Choose a form path and ref from a repository you can read. The two JSON files
+shown below are examples of the format: replace their keys with the field IDs of
+your form, because an unknown ID is refused. Substitute the `id` from `pm create`
+for `ITEM_ID`.
 
-pm github form --repo unbraind/pm-cli \
-  --form .github/ISSUE_TEMPLATE/feature-request.yml --form-ref main \
-  --item pm-123 --form-bindings docs/issue-form-bindings.json \
-  --form-answers docs/issue-form-answers.json --json
+```text
+pm github form --repo owner/repo \
+  --form FORM_PATH --form-ref FORM_REF \
+  --form-bindings issue-form-bindings.json --compile --json
 
-pm github export --repo unbraind/pm-cli --ids pm-123 \
-  --form .github/ISSUE_TEMPLATE/feature-request.yml --form-ref main \
-  --form-bindings docs/issue-form-bindings.json \
-  --form-answers docs/issue-form-answers.json --dry-run --json
+pm github form --repo owner/repo \
+  --form FORM_PATH --form-ref FORM_REF \
+  --item ITEM_ID --form-bindings issue-form-bindings.json \
+  --form-answers issue-form-answers.json --json
+
+pm github export --repo owner/repo --ids ITEM_ID \
+  --form FORM_PATH --form-ref FORM_REF \
+  --form-bindings issue-form-bindings.json \
+  --form-answers issue-form-answers.json --dry-run --json
 ```
 
-The [bindings example](docs/issue-form-bindings.json) maps form IDs to current
-native item fields; the [answers example](docs/issue-form-answers.json) supplies
+The [bindings example](https://github.com/unbraind/pm-github/blob/main/docs/issue-form-bindings.json) maps form IDs to current
+native item fields; the [answers example](https://github.com/unbraind/pm-github/blob/main/docs/issue-form-answers.json) supplies
 the dropdown selection. Explicit answers override bindings. Native text fields
 (including custom fields) and string arrays are read through the SDK, without
 coercion. Numbers, objects and nested arrays refuse as answers. Status bindings
@@ -308,15 +321,19 @@ a source identifier. Imports and sync do not use this opt-in export adapter.
 ## Label migration impact plans
 
 Preview an exact GitHub label rename or explicit consolidation across stored
-provider tag occurrences, declared import filters and local export mappings:
+provider tag occurrences, declared import filters and local export mappings.
+Save the [JSON example](https://github.com/unbraind/pm-github/blob/main/docs/label-migration.json)
+as `label-migration.json` and fill in your repository's label IDs and policies.
+Supply a complete `--catalog` JSON file for an offline plan. Use the preview
+digest for `--approve`, and repeat `--catalog` there if the preview had it:
+without it, the approval reads the live labels.
 
-```sh
+```text
 pm github labels plan --input label-migration.json --limit 10 --json
 pm github labels plan --input label-migration.json --approve <approval>
 ```
 
-Start with the [JSON example](docs/label-migration.json) and
-[SDK/CLI contract](docs/label-migrations.md). Provider node IDs stay distinct even
+See the [SDK/CLI contract](https://github.com/unbraind/pm-github/blob/main/docs/label-migrations.md). Provider node IDs stay distinct even
 when their names normalize to the same native tag. Complete counts accompany a
 bounded page of exact affected item/policy identities and explicit choices.
 Checking an application plan revalidates current label IDs and SDK revisions;
@@ -338,7 +355,7 @@ Turn explicitly selected GitHub **issue-comment** passages into reviewable nativ
 Decisions with author attribution, source revision and exact quoted spans. Start
 with [the selection example](docs/discussion-capture-example.json), then review:
 
-```sh
+```text
 pm github discussion capture --input selection.json --json
 pm github discussion capture --input selection.json --approve REVIEWED_DIGEST --json
 ```
@@ -382,7 +399,7 @@ and generated import description. Atomic imports use native transaction
 finalization on PM CLI 2026.11.22 and newer. Workflow policies can still require
 closure evidence for native edits and can explicitly scope rules to `import`.
 A source body or item type change still requires a native update.
-See [SDK adoption evidence](docs/sdk-adoption-1025.md).
+See [SDK adoption evidence](https://github.com/unbraind/pm-github/blob/main/docs/sdk-adoption-1025.md).
 
 ## Revalidate GitHub blockers
 
@@ -396,7 +413,7 @@ peer dependency minimum and the top-level manifest floor. Development uses
 an independent exact, integrity-locked SDK pin. CI separately installs the exact
 minimum from npm, type-checks all production and operational SDK imports, then
 loads and exercises the packed artifact in a non-git tracker. See the
-[published SDK evidence](docs/sdk-minimum.md).
+[published SDK evidence](https://github.com/unbraind/pm-github/blob/main/docs/sdk-minimum.md).
 
 `pm github blockers` reads a certified complete tracker and checks every blocked
 item, plus non-terminal items with an external GitHub `blocked_by` dependency.
@@ -407,15 +424,13 @@ The extra short form `repo#N` resolves only against a matching repo hint.
 References are deduplicated across items and queried in GraphQL batches of 25,
 using the existing token resolution and rate-limit handling.
 
-```sh
-pm github blockers --repo unbraind/pm-cli
-pm github blockers --repo unbraind/pm-cli --json
-pm --pm-path fleet/pm-rl/.agents/pm github blockers --repo unbraind/pm-cli --json
-pm github blockers --ids pm-123,pm-456 --repo unbraind/pm-cli
-# Preview/write annotations only on a scratch tracker:
-pm --pm-path scratch/.agents/pm github blockers --repo unbraind/pm-cli --comment --dry-run
-pm --pm-path scratch/.agents/pm github blockers --repo unbraind/pm-cli --comment
+```text
+pm github blockers --repo owner/repo --ids ITEM_ID --json
+pm --pm-path SCRATCH_TRACKER github blockers --repo owner/repo --comment --dry-run
 ```
+
+Omit `--ids` to scan all eligible items. Remove `--dry-run` to write the
+previewed annotations to the selected tracker.
 
 Reports use the host renderer (TOON by default; global `--json`) and include item
 id/status, each reference's state, close reason and closed/merged timestamp.
@@ -466,7 +481,7 @@ treated as an empty or partial workspace.
 
 The production subprocess uses the same canonical argument contract as:
 
-```bash
+```text
 pm --pm-path <tracker> \
   --output-include full \
   --output-limit unbounded \
@@ -496,7 +511,7 @@ selected. Ordinary references in text do not select a target. Selection rejects
 conflicting identities or multiple owners, and the writer rechecks ownership
 before applying the selected change.
 
-```sh
+```text
 pm github refresh owner/repo --dry-run --json
 pm github refresh owner/repo --atomic
 pm github refresh owner/repo --since 7d --limit 50 --dry-run
@@ -555,20 +570,10 @@ tracker locally; review and commit changes using your normal workflow.
 
 ### `pm github import <owner/repo>` (or `pm gh-issues import`)
 
-```bash
-pm github import unbraind/pm-cli
-pm github import owner/repo --issue 189
-pm github import owner/repo --issue '189,#190,owner/repo#191'
-pm github import owner/repo --limit 10
-pm github import owner/repo --state all
-pm github import owner/repo --labels bug,enhancement
-pm github import owner/repo --since 2026-01-01T00:00:00Z   # incremental sync
-pm github import owner/repo --assignee octocat
-pm github import owner/repo --milestone "v1.0"
-pm github import owner/repo --include-prs
+```text
+pm github import owner/repo --issue '189,#190,owner/repo#191' --dry-run
+pm github import owner/repo --state all --labels bug,enhancement --limit 10 --dry-run
 pm github import owner/repo --atomic
-pm github import owner/repo --link-deps    # map issue-body dependencies to pm edges
-pm github import owner/repo --dry-run
 ```
 
 **Flags**
@@ -729,7 +734,7 @@ creation, both an explicit null and an omitted assignee leave the item
 unassigned and record assignee as a deferred field. If a strict tracker refuses
 a supplied assignee, the atomic import fails and compensation rolls back linked
 updates from the same batch. This
-limitation is tracked in [pm-github-s6xa](.agents/pm/issues/pm-github-s6xa.toon).
+limitation is tracked in [pm-github-s6xa](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-s6xa.toon).
 Updates to existing items still follow the tracker's normal mutation policy.
 Other create errors also trigger compensation in an atomic import.
 
@@ -747,20 +752,13 @@ Curated linked items always retain their body: fetched comments use native annot
 
 When `--with-comments` is combined with `--comments-mode annotations`, the two are reconciled to `both` (the legacy flag asks for body embedding, the mode asks for native comments → both), so neither is silently dropped.
 
-```bash
-pm github import owner/repo --comments-mode annotations   # native comments only
-pm github import owner/repo --comments-mode both            # body section + native comments
-pm github import owner/repo --with-comments                 # legacy body embedding (default shape)
-pm github import owner/repo --with-comments --comments-mode annotations  # same as --comments-mode both
-```
-
 ### Dependency linking (`--link-deps`)
 
 GitHub issue authors declare cross-issue dependencies in prose — `Blocked by #12`, `Depends on owner/repo#5`, `Blocks #9`. A flat import throws that structure away, leaving pm items with no blocker graph. `--link-deps` runs an opt-in second pass that parses those references from each issue's **body** and materializes them as pm dependency edges between the corresponding pm items, resolved through the same explicit identities the import writes.
 
 The effect is context you can act on: `pm next` and `pm deps` surface the real ready/blocked ordering instead of an undifferentiated list.
 
-```bash
+```text
 pm github import owner/repo --link-deps
 pm github import owner/repo --atomic --link-deps
 pm github import owner/repo --link-deps --dry-run   # reports candidate reference count only
@@ -791,14 +789,15 @@ The import result gains `linkedDependencies` (edges added during this run), `unr
 
 **Safe by default.** Export previews the create/update plan and writes *nothing* unless you explicitly opt in with `--apply` **and** name a `--repo`. With a `--repo`, items with explicit upstream identity in that repo (for example `github_url`) are **updated** (upsert) instead of duplicated.
 
+Preview export of the demo item. The plan reports one issue to create.
+
 ```bash
-pm github export --repo owner/repo            # DRY-RUN: print the create/update plan, write nothing
-pm github export --repo owner/repo --format md
-pm github export --repo owner/repo --ids pm-12,pm-34
-pm --json github export --repo owner/repo     # return the plan as JSON
-pm github export --repo owner/repo --apply    # actually create/update issues (requires a token)
-pm github export --repo owner/repo --ids pm-12,pm-34 --apply
+pm --json github export --repo example/widgets --ids demo-parser --dry-run
 ```
+
+For your own project, use your repository and item IDs. Omit `--ids` to preview
+all items or use `--format md` for Markdown. Review the preview, then replace
+`--dry-run` with `--apply` to write to GitHub with a token.
 
 | Flag | Type | Description |
 |---|---|---|
@@ -837,15 +836,14 @@ With a confirmed issue number, importing the repository links the GitHub issue t
 
 ### `pm github sync`
 
-Push pm status changes back to GitHub: close/reopen the explicitly linked issue to match the pm item's status. A canceled item closes its issue as not planned. Requires a token and explicit `--repo`. Shared reference tags do not select a target; the deprecated `--allow-reference-tags` flag does not grant ownership.
+Push pm status changes back to GitHub: close/reopen the explicitly linked issue to match the pm item's status. A canceled item closes its issue as not planned. Applying requires a token. Supply the repository with `--repo` or as the first argument. Shared reference tags do not select a target; the deprecated `--allow-reference-tags` flag does not grant ownership.
 
-```bash
-pm github sync --repo owner/repo --dry-run    # preview the close/reopen plan
-pm github sync --repo owner/repo --ids pm-12,pm-34 --dry-run
-pm github sync --repo owner/repo              # push the changes
+```text
+pm github sync --repo owner/repo --ids ITEM_ID --dry-run
 ```
 
-`--ids` scopes sync to specific pm item IDs (comma-separated). Unknown IDs fail fast so agent runs do not silently skip typoed targets.
+Remove `--dry-run` to push the changes. `--ids` accepts comma-separated item IDs
+and fails for unknown IDs. Omit it to preview all linked items.
 
 ## GitHub Projects v2 (bidirectional board sync)
 
@@ -855,20 +853,13 @@ Needs a token with `project`/`read:project` scope (`GITHUB_TOKEN`/`GH_TOKEN` or 
 
 ### `pm github project list <owner>`
 
-Discover the Projects v2 owned by a user or org (read-only).
-
-```bash
-pm github project list unbraind
-pm github project list unbraind --json
-```
+Use `pm github project list OWNER` to discover a user or org's Projects v2.
+Add `--json` for JSON output.
 
 ### `pm github project fields <owner/number>`
 
-Introspect a board's fields and — crucially — its **Status** single-select options, so you can design a `--status-map` (read-only).
-
-```bash
-pm github project fields unbraind/5
-```
+Use `pm github project fields OWNER/NUMBER` to read a board's fields and Status
+options before setting `--status-map`.
 
 ### `pm github project import <owner/number>`
 
@@ -900,11 +891,11 @@ In both cases, preview a fresh plan before applying again.
 An existing description that declares the item's verified issue or pull request
 is preserved. The Projects tag records the board-card link.
 
-```bash
-pm github project import unbraind/5 --dry-run
-pm github project import unbraind/5
-pm github project import unbraind/5 --status-map in_progress=Doing,closed=Shipped
+```text
+pm github project import OWNER/NUMBER --dry-run --status-map in_progress=Doing,closed=Shipped
 ```
+
+Remove `--dry-run` to import into your tracker.
 
 ### `pm github project sync <owner/number>`
 
@@ -962,14 +953,14 @@ GitHub error type and no data clears the draft reservation. A path-qualified
 error can reflect a mutation that ran, so the reservation stays in place.
 Projects mutations are not retried in place.
 
-```bash
-pm github project sync unbraind/5                                  # preview both directions
-pm github project sync unbraind/5 --push --apply                  # pm → board
-pm github project sync unbraind/5 --pull --apply                  # board → pm
-pm github project sync unbraind/5 --push --pull --apply --prefer pm
-pm github project sync unbraind/5 --push --apply --ids pm-1,pm-2  # scope by id
-pm github project sync unbraind/5 --push --apply --no-add-missing # only reconcile linked items
+```text
+pm github project sync OWNER/NUMBER
+pm github project sync OWNER/NUMBER --push --pull --apply --prefer pm
 ```
+
+The first command previews both directions. With `--apply`, use `--push` for
+pm to board or `--pull` for board to pm. Use `--ids` to select items or
+`--no-add-missing` to restrict the push to linked items.
 
 > The GitHub Projects v2 item node id is case-sensitive but pm normalizes tag values to lowercase, so the node id is hex-encoded inside the provenance tag to round-trip losslessly. This is what makes re-sync idempotent instead of silently double-adding.
 
@@ -979,26 +970,17 @@ pm github project sync unbraind/5 --push --apply --no-add-missing # only reconci
 
 Registers a `github` search provider so `pm search ... --semantic` can reach GitHub. It asks GitHub which issues in the target repo match your query, then returns hits for the **pm items you've already imported** from those issues (matched by consistent explicit provenance or a verified importer ID; reference tags alone do not establish ownership).
 
-```bash
-pm config project set ...                      # set search.provider = "github" in .agents/pm/settings.json
-export PM_GITHUB_REPO=owner/repo               # or pass the repo another way
-pm search "uppercase dashes" --semantic        # hits = imported items whose upstream issue matches
-```
-
-Enable it by setting `search.provider` to `"github"` in `.agents/pm/settings.json` and pointing it at a repo via the `PM_GITHUB_REPO` env var.
+Set `search.provider` to `"github"` in `.agents/pm/settings.json`. Run
+`PM_GITHUB_REPO=owner/repo pm search "uppercase dashes" --semantic` with the
+repository you imported from.
 
 ## Privacy gate
 
 ### `pm github gate`
 
-GitHub issue text is untrusted: anyone who can open an issue can put a credential, a personal email, or a host path in it. An automated import writes that text into the pm tracker, and a sync pipeline then pushes the tracker to a public branch — publishing the leak with it. `pm github gate` is the fail-closed step between the write and any push:
-
-```bash
-pm github gate                       # scan the proposed tracker change in the working tree
-pm github gate --json               # machine-readable report (also via the global --json)
-pm github gate --diff sync.patch     # scan an explicit unified diff file instead
-pm github gate --allowlist .pm-github-gate-allowlist.json
-```
+Run `pm github gate` in a Git worktree to scan tracker changes for credentials,
+personal data, and host paths before pushing. Use `--json` for a machine-readable
+report or `--diff sync.patch` to scan a unified diff you saved locally.
 
 It scans **only the proposed change** — the added lines and their filenames in the staged/working/untracked diff under the resolved pm tracker path (never a hardcoded `.agents/pm`; the SDK-resolved path wins), or an explicit `--diff` file — so pre-existing reviewed content is not re-litigated on every run, and removed content (which cannot publish anything new) is never scanned. A finding in a filename uses `field: "file_path"` and redacts a sensitive item id. It fails closed (non-zero, machine-readable report with `item_id` + `field` + `rule` + the sha256 `hash` of the matched content, **never the matched content itself**) on:
 
@@ -1069,7 +1051,7 @@ original options before starting a new snapshot-bound import.
 
 ## Verified Dependabot auto-merge
 
-Use [the reusable merge workflow](.github/workflows/pm-github-dependabot-merge.yml)
+Use [the reusable merge workflow](https://github.com/unbraind/pm-github/blob/main/.github/workflows/pm-github-dependabot-merge.yml)
 instead of copying merge logic into each repository. It clears existing
 auto-merge before tooling or metadata, then requests squash auto-merge only for
 pull request events whose PR author, event actor and re-run actor are all
@@ -1248,7 +1230,7 @@ tracker writes. Installation still verifies the installed version independently.
 An untagged development commit uses its own manifest version and therefore
 requires that exact version to be published. Development runs can select an
 explicit published hold that supports the workflow's required features. See
-[the caller inventory](docs/workflow-version-callers.md)
+[the caller inventory](https://github.com/unbraind/pm-github/blob/main/docs/workflow-version-callers.md)
 for the follow-up migration sweep; this change does not edit callers.
 
 GitHub documents [reusable-workflow updates](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/auto-update-actions)
@@ -1285,7 +1267,7 @@ updates:
 
 The group pattern is the repository name, covering both reusable workflow paths.
 Use exactly `pm-toolchain`: the fleet's existing
-[dependabot-auto-merge.yml](.github/workflows/dependabot-auto-merge.yml) enables
+[dependabot-auto-merge.yml](https://github.com/unbraind/pm-github/blob/main/.github/workflows/dependabot-auto-merge.yml) enables
 `gh pr merge --auto --squash` for Dependabot PRs in that group, including calendar
 version major changes. The workflow checks the Dependabot author, then the
 metadata group or minor/patch update type. Commit prefix and
@@ -1381,14 +1363,14 @@ field is absent unless a maintainer sets it deliberately.
 
 ## Automated closeout workflow
 
-For scheduled failures, start with the [November 6 watch matrix and caller actions](docs/scheduled-workflow-watch-1106.md). The [historical run evidence and refusal guide](docs/scheduled-workflow-refusals.md) retains earlier incident context.
+For scheduled failures, start with the [November 6 watch matrix and caller actions](https://github.com/unbraind/pm-github/blob/main/docs/scheduled-workflow-watch-1106.md). The [historical run evidence and refusal guide](https://github.com/unbraind/pm-github/blob/main/docs/scheduled-workflow-refusals.md) retains earlier incident context.
 Both maintenance workflows select one actionable reason from private command
 receipts and privacy-scan it before emitting an error annotation. Closeout
 accepts GitHub's numeric pagination aliases only after verifying repository
 identity; denied reads identify the endpoint and status, and close validation
 identifies the item and required fields without exposing raw exception prose.
 
-[`.github/workflows/pm-github-closeout.yml`](.github/workflows/pm-github-closeout.yml)
+[`.github/workflows/pm-github-closeout.yml`](https://github.com/unbraind/pm-github/blob/main/.github/workflows/pm-github-closeout.yml)
 is a reusable `workflow_call` that opens or updates **one** PR titled
 `chore(pm): close items delivered by merged pull requests` from `pm-github/closeout`
 when the plan closed at least one item. A plan that closes nothing but holds at
@@ -1398,7 +1380,7 @@ and its summary states that no items were closed. Both forms report the
 per-action counts (close, skip, refuse, needs_review) derived from the plan JSON
 the run wrote. When there are no closes, held candidates or policy-refused
 closes, the run closes any stale closeout PR it owns.
-Copy [the caller template](docs/closeout-workflow-caller.yml) into the caller's
+Copy [the caller template](https://github.com/unbraind/pm-github/blob/main/docs/closeout-workflow-caller.yml) into the caller's
 workflows directory and replace `RELEASE_COMMIT_SHA` with a reviewed release
 commit and `vRELEASE_VERSION` with its matching release tag containing
 `github closeout`. The template schedules a daily run and allows manual dispatch.
@@ -1562,7 +1544,7 @@ maintainer approves parked native runs; protected native auto-merge or a later
 scheduled retry owns landing. Callers need the workflow pin bump already
 covered by the #238 sweep, with any caller-set `pm-github-version` input removed in the
 same commit; no other input or permission change is required. See the
-[migration notes](docs/no-ci-polling-migration.md). The closeout armed flag records only an observed
+[migration notes](https://github.com/unbraind/pm-github/blob/main/docs/no-ci-polling-migration.md). The closeout armed flag records only an observed
 successful arm, so a failed arm stays revocable by the always() cleanup. A base advance after publication, or an unavailable
 auto-merge, waits for the next scheduled rebuild, which force-rebuilds the bot
 branch from the current default branch and re-arms. The existing daily schedules
@@ -1574,7 +1556,7 @@ That limit covers dispatch API failures or hangs. The separate registration
 receipt step has a two-minute hard limit and its own 60-second discovery budget;
 neither step waits for checks to finish.
 
-See [the caller audit and one-time setup](docs/bot-pr-automation.md) for the App
+See [the caller audit and one-time setup](https://github.com/unbraind/pm-github/blob/main/docs/bot-pr-automation.md) for the App
 credential mapping, CodeQL trigger changes and explicit CI overrides. GitHub
 documents [the token approval behavior](https://docs.github.com/en/actions/concepts/security/github_token)
 and [why manual job checks do not satisfy PR branch rules](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks).
@@ -1603,7 +1585,7 @@ for reliable caller CI invocation with `GITHUB_TOKEN`
 
 The reusable workflow's first step resolves the caller's default branch using the repository API with the job token, falling back to `github.event.repository.default_branch` only when present. Scheduled payloads need no `repository` object. If neither source provides a valid branch, the job fails closed with a clear error before checkout. It requires `github.ref` to equal `refs/heads/<resolved-default-branch>`. A mismatch fails before checkout or any sync operation with a one-line error naming both refs. Scheduled calls and manual `workflow_dispatch` calls on the default branch are accepted; manual dispatches selecting another branch are refused. Checkout, sync-branch preparation, PR lookup/base and tracker links all use that resolved branch, including defaults such as `trunk` or `release/stable`. Callers need no guard of their own. Repin the reusable workflow to a release commit containing this guard to receive it.
 
-Fleet repos sync their issues into pm through ONE audited implementation: the reusable `workflow_call` workflow at [`.github/workflows/pm-github-sync.yml`](.github/workflows/pm-github-sync.yml). Its safety order is validate → dry-run plan → **gated import** → verify the repeat import is a no-op → caller post-import script → **full changed-path scope check and privacy gate** → caller changelog check for tracker changes → strict health → repeat scope check and scan immediately before commit/push/review PR → caller CI dispatch. Actions are pinned by commit SHA. The sync job requests `contents: write`, `pull-requests: write`, `issues: read`, and `actions: write` for dispatch. The separate failure-issue job inherits the caller grant and needs `issues: write` to create or update one tracking issue and close it after recovery. An owned alert is authored by GitHub Actions (`github-actions[bot]`) and carries the hidden body marker `<!-- pm-github-sync-status -->`. The job also recognizes legacy bot alerts by exact title and adds the marker on the next failure. It leaves same-title issues from other authors untouched and reports them in the job summary. The visible body contains the failing step, current-attempt run URL and rule names. Older read-only callers keep syncing but cannot write alerts; updating a workflow pin cannot elevate their permissions. See [daily sync recovery](docs/daily-sync-recovery.md) for source triage, no-op guarantees and rollout requirements.
+Fleet repos sync their issues into pm through ONE audited implementation: the reusable `workflow_call` workflow at [`.github/workflows/pm-github-sync.yml`](https://github.com/unbraind/pm-github/blob/main/.github/workflows/pm-github-sync.yml). Its safety order is validate → dry-run plan → **gated import** → verify the repeat import is a no-op → caller post-import script → **full changed-path scope check and privacy gate** → caller changelog check for tracker changes → strict health → repeat scope check and scan immediately before commit/push/review PR → caller CI dispatch. Actions are pinned by commit SHA. The sync job requests `contents: write`, `pull-requests: write`, `issues: read`, and `actions: write` for dispatch. The separate failure-issue job inherits the caller grant and needs `issues: write` to create or update one tracking issue and close it after recovery. An owned alert is authored by GitHub Actions (`github-actions[bot]`) and carries the hidden body marker `<!-- pm-github-sync-status -->`. The job also recognizes legacy bot alerts by exact title and adds the marker on the next failure. It leaves same-title issues from other authors untouched and reports them in the job summary. The visible body contains the failing step, current-attempt run URL and rule names. Older read-only callers keep syncing but cannot write alerts; updating a workflow pin cannot elevate their permissions. See [daily sync recovery](https://github.com/unbraind/pm-github/blob/main/docs/daily-sync-recovery.md) for source triage, no-op guarantees and rollout requirements.
 
 After validation succeeds, a run with no tracker changes skips the caller changelog check and discards any regenerated `CHANGELOG.md` drift. The sync closes any owned open review PR and exits without pushing or dispatching CI. Legacy changelog changes are published only alongside tracker changes.
 
@@ -1697,7 +1679,7 @@ when checking the resulting commit. A legacy caller can use a script such as
 Generators that enumerate the index should stage a legacy changelog before
 reading the candidate tree.
 
-A fleet repo owns the schedule and calls it with a pinned release SHA (see [`docs/sync-workflow-caller.yml`](docs/sync-workflow-caller.yml)):
+A fleet repo owns the schedule and calls it with a pinned release SHA (see [`docs/sync-workflow-caller.yml`](https://github.com/unbraind/pm-github/blob/main/docs/sync-workflow-caller.yml)):
 
 ```yaml
 name: Sync GitHub issues into pm
@@ -1768,9 +1750,10 @@ Read-only check of the integration: `gh` CLI presence, token resolvability (and 
 
 ```bash
 pm github validate
-pm github validate --repo owner/repo
-pm --json github validate --repo owner/repo
 ```
+
+For a real repository, add `--repo owner/repo` to check access and quota, or
+use `pm --json github validate --repo owner/repo` for JSON.
 
 ## License
 
@@ -1846,7 +1829,7 @@ Recovery replays the original journal and its persisted mutation rows. Plans
 created by older hosts keep their original finalization path. Hosts from
 2026.10.26 through 2026.11.21 cannot compensate an independent finalization
 write after a transaction failure. The
-[original SDK finalization analysis](docs/atomic-finalization-sdk.md) records
+[original SDK finalization analysis](https://github.com/unbraind/pm-github/blob/main/docs/atomic-finalization-sdk.md) records
 the old failure and its test quarantines.
 
 An atomic apply skips the item transaction when the normalized source projection
@@ -1864,11 +1847,14 @@ SDK limitation: native `updated_at` remains the local mutation clock because the
 Use `pm github identity --json` for a bounded offline graph of conflicting
 `external_ref`, GitHub provenance tags and native/provider ownership. Copied
 prose appears as a weaker mention; genuine provider links retain distinct
-ownership evidence. Inspect one group with
-`pm github identity --identity 'gh:example/project#7'`.
+ownership evidence. Inspect the reference on the demo item.
+
+```bash
+pm github identity --identity 'gh:example/widgets#7' --json
+```
 
 Preview a narrowly scoped repair with `--identity`, `--owner` and `--detach`;
 apply only after reviewing its exact `--approve` digest. Ambiguous identities
 refuse with typed remedies. The SDK supplies complete reads, semantic preview,
 writer transactions, immutable audit history and idempotent replay. See the
-[worked example and SDK contracts](docs/identity-collisions.md).
+[worked example and SDK contracts](https://github.com/unbraind/pm-github/blob/main/docs/identity-collisions.md).

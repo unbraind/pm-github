@@ -1,0 +1,28 @@
+id: pm-github-xb1q
+title: Honor the project author in GitHub identity repair
+description: "The identity apply command attributes repairs to pm-github when PM_AUTHOR is absent, even when the project defines author_default. Resolve author the same way as other extension commands and verify the repair history in a real non-Git project."
+type: Issue
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-31T17:54:21.726Z"
+updated_at: "2026-12-31T18:05:03.625Z"
+closed_at: "2026-12-31T18:05:03.540Z"
+completed_at: "2026-12-31T18:05:03.540Z"
+author: codex-sol
+resolution: "One expression in index.ts; pm-github stays as the last step, because the repair refuses an empty author."
+expected_result: The history of a repaired item names the person who approved it.
+actual_result: "The test reads five cases from the history, also harness:codex and a project without a default author."
+comments[3]{created_at,author,text}:
+  "2026-12-31T17:54:30.894Z",codex-sol,"The defect is in the registered command handler. The repair transaction already accepts an author, so preserve transaction behavior and test the attribution at its caller."
+  "2026-12-31T17:58:51.846Z",codex-sol,"Revert proof: with the original handler, the new focused test failed because repair history named pm-github instead of project-author. After the change, all 22 identity tests passed, including explicit option, environment, and project default precedence."
+  "2026-12-31T18:01:02.670Z",codex-sol,"The linked identity test command passed 22 of 22 through pm test. Apply now uses the global author option, then PM_AUTHOR, then author_default; the repair algorithm and preview are unchanged."
+files[2]{path,scope}:
+  index.ts,project
+  test/identity.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run build && node --test --test-concurrency=2 test/identity.test.ts,project,codex-sol,"2026-12-31T17:58:51.100Z",local_mutation,docs/readme-walk
+docs[1]{path,scope}:
+  README.md,project
+close_reason: "Identity repair records the option, PM_AUTHOR, the default author of the project, then pm-github."
+body: ""
