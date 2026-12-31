@@ -185,16 +185,18 @@ test("registered command uses compact host TOON/JSON, read-only graph, repair pr
   }
 }));
 
-test("registered identity repair attributes history to the option, environment or project author in that order", async () => tracker(async root => {
+test("registered identity repair attributes history to the option, environment, project author or package in that order", async () => tracker(async root => {
   const settings = await readSettings(root);
-  await writeSettings(root, { ...settings, author_default: "project-author" });
   const owner = await item(root, { github_url: url });
   const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "schema", "hooks", "preflight", "search", "importers"] });
-  for (const [option, environment, expected] of [
-    [undefined, undefined, "project-author"],
-    [undefined, "env-author", "env-author"],
-    ["option-author", "env-author", "option-author"],
+  for (const { project = "project-author", option, environment, expected } of [
+    { expected: "project-author" },
+    { project: "harness:codex", expected: "harness:codex" },
+    { environment: "env-author", expected: "env-author" },
+    { option: "option-author", environment: "env-author", expected: "option-author" },
+    { project: "", expected: "pm-github" },
   ]) {
+    await writeSettings(root, { ...settings, author_default: project });
     const detach = await item(root, { tags: [key] });
     const proposed = await planGithubIdentityRepair(root, key, owner, detach);
     const { result } = await withEnv({ PM_AUTHOR: environment }, () => harness.runCommand({

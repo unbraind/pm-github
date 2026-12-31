@@ -10004,7 +10004,7 @@ export default defineExtension({
             ? planGithubIdentityRepair(ctx.pm_root, options.identity, options.owner, options.detach)
             : applyGithubIdentityRepair(ctx.pm_root, {
               identity: options.identity, owner: options.owner, detach: options.detach, approval: options.approve,
-              author: ctx.global.author ?? process.env.PM_AUTHOR ?? (await sdkReadSettings(ctx.pm_root)).author_default,
+              author: ctx.global.author ?? process.env.PM_AUTHOR ?? ((await sdkReadSettings(ctx.pm_root)).author_default || "pm-github"),
             });
         }
         return exploreGithubIdentities(ctx.pm_root, {

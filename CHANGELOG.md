@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Honor the project author in GitHub identity repair ([pm-github-xb1q](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-xb1q.toon))
+
+### Other
+
+- Make the pm-github README runnable offline ([pm-github-o5hm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-o5hm.toon))
+
 ### Dependencies
 
 - Bump minimatch from 11.0.10 to 11.0.31 ([#478](https://github.com/unbraind/pm-github/pull/478))
