@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   init, create, update, get, runWithReproducibleProcessEnvironment, getItemPath,
-  readHistorySnapshot, getHistoryPath, WorkspaceTransactionInterruptedError, type ItemMetadata,
+  readHistorySnapshot, getHistoryPath, readSettings, writeSettings, WorkspaceTransactionInterruptedError, type ItemMetadata,
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { exploreGithubIdentities, planGithubIdentityRepair, applyGithubIdentityRepair } from "../index.ts";
@@ -182,6 +182,28 @@ test("registered command uses compact host TOON/JSON, read-only graph, repair pr
     const result = spawnSync(process.execPath, [join(packageRoot, "node_modules/@unbrained/pm-cli/dist/cli.js"), "--path", root, ...(format === "json" ? ["--json"] : []), "github", "identity"], { encoding: "utf8", timeout: 60000 });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /collisions/);
+  }
+}));
+
+test("registered identity repair attributes history to the option, environment or project author in that order", async () => tracker(async root => {
+  const settings = await readSettings(root);
+  await writeSettings(root, { ...settings, author_default: "project-author" });
+  const owner = await item(root, { github_url: url });
+  const harness = await createExtensionTestHarness(extension, { capabilities: ["commands", "schema", "hooks", "preflight", "search", "importers"] });
+  for (const [option, environment, expected] of [
+    [undefined, undefined, "project-author"],
+    [undefined, "env-author", "env-author"],
+    ["option-author", "env-author", "option-author"],
+  ]) {
+    const detach = await item(root, { tags: [key] });
+    const proposed = await planGithubIdentityRepair(root, key, owner, detach);
+    const { result } = await withEnv({ PM_AUTHOR: environment }, () => harness.runCommand({
+      command: "github identity", pmRoot: root, args: [], global: { author: option },
+      options: { identity: key, owner, detach, approve: proposed.approval },
+    }));
+    assert.equal((result as { changed: boolean }).changed, true);
+    const history = await readHistorySnapshot(getHistoryPath(root, detach), detach);
+    assert.equal(history.entries.at(-1)?.author, expected);
   }
 }));
 

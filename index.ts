@@ -10002,7 +10002,10 @@ export default defineExtension({
           }
           return options.approve === undefined
             ? planGithubIdentityRepair(ctx.pm_root, options.identity, options.owner, options.detach)
-            : applyGithubIdentityRepair(ctx.pm_root, { identity: options.identity, owner: options.owner, detach: options.detach, approval: options.approve, author: process.env.PM_AUTHOR ?? "pm-github" });
+            : applyGithubIdentityRepair(ctx.pm_root, {
+              identity: options.identity, owner: options.owner, detach: options.detach, approval: options.approve,
+              author: ctx.global.author ?? process.env.PM_AUTHOR ?? (await sdkReadSettings(ctx.pm_root)).author_default,
+            });
         }
         return exploreGithubIdentities(ctx.pm_root, {
           limit: options.limit === undefined ? undefined : Number(options.limit),
