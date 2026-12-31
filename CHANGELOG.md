@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Bump minimatch from 11.0.10 to 11.0.31 ([#478](https://github.com/unbraind/pm-github/pull/478))
+
 ## 2026.12.31 - 2026-12-31
 
 ### Other
