@@ -80,6 +80,7 @@ import {
   readLocatedItem as sdkReadLocatedItem,
   previewItemMutations as sdkPreviewItemMutations,
   readSettings as sdkReadSettings,
+  resolveAuthorIdentity,
   readWorkspaceTransaction as sdkReadWorkspaceTransaction,
   resolvePmRoot as sdkResolvePmRoot,
   renderPmCommand, findSimilarItems,
@@ -9620,6 +9621,12 @@ async function runProjectSync(ctx: CommandHandlerContext) {
   return result;
 }
 
+/** Name the author of an identity repair as pm does. The repair refuses an empty author, so without one it is pm-github. */
+async function identityRepairAuthor(ctx: CommandHandlerContext): Promise<string> {
+  const { author, source } = resolveAuthorIdentity(ctx.global.author, (await sdkReadSettings(ctx.pm_root)).author_default);
+  return source === "unknown" ? "pm-github" : author;
+}
+
 /**
  * Report whether a github subcommand will mutate GitHub.
  *
@@ -10004,7 +10011,7 @@ export default defineExtension({
             ? planGithubIdentityRepair(ctx.pm_root, options.identity, options.owner, options.detach)
             : applyGithubIdentityRepair(ctx.pm_root, {
               identity: options.identity, owner: options.owner, detach: options.detach, approval: options.approve,
-              author: ctx.global.author ?? process.env.PM_AUTHOR ?? ((await sdkReadSettings(ctx.pm_root)).author_default || "pm-github"),
+              author: await identityRepairAuthor(ctx),
             });
         }
         return exploreGithubIdentities(ctx.pm_root, {

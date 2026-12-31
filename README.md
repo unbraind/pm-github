@@ -236,8 +236,10 @@ GitHub Contents API. It compiles requirements before export; it never writes to
 GitHub or changes an item. Select a revision explicitly (prefer a commit SHA for
 reproducibility). Requirements follow [GitHub's form schema](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-githubs-form-schema).
 
-Choose a form path and ref from a repository you can read. Save the two JSON
-files shown below and substitute the `id` from `pm create` for `ITEM_ID`.
+Choose a form path and ref from a repository you can read. The two JSON files
+shown below are examples of the format: replace their keys with the field IDs of
+your form, because an unknown ID is refused. Substitute the `id` from `pm create`
+for `ITEM_ID`.
 
 ```text
 pm github form --repo owner/repo \
@@ -323,7 +325,8 @@ provider tag occurrences, declared import filters and local export mappings.
 Save the [JSON example](https://github.com/unbraind/pm-github/blob/main/docs/label-migration.json)
 as `label-migration.json` and fill in your repository's label IDs and policies.
 Supply a complete `--catalog` JSON file for an offline plan. Use the preview
-digest for `--approve`.
+digest for `--approve`, and repeat `--catalog` there if the preview had it:
+without it, the approval reads the live labels.
 
 ```text
 pm github labels plan --input label-migration.json --limit 10 --json
@@ -793,8 +796,8 @@ pm --json github export --repo example/widgets --ids demo-parser --dry-run
 ```
 
 For your own project, use your repository and item IDs. Omit `--ids` to preview
-all items or use `--format md` for Markdown. Review the preview before adding
-`--apply` to write to GitHub with a token.
+all items or use `--format md` for Markdown. Review the preview, then replace
+`--dry-run` with `--apply` to write to GitHub with a token.
 
 | Flag | Type | Description |
 |---|---|---|

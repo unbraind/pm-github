@@ -194,7 +194,7 @@ test("registered identity repair attributes history to the option, environment, 
     { project: "harness:codex", expected: "harness:codex" },
     { environment: "env-author", expected: "env-author" },
     { option: "option-author", environment: "env-author", expected: "option-author" },
-    { project: "", expected: "pm-github" },
+    { option: " ", environment: "env-author", expected: "pm-github" },
   ]) {
     await writeSettings(root, { ...settings, author_default: project });
     const detach = await item(root, { tags: [key] });
