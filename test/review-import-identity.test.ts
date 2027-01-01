@@ -47,7 +47,7 @@ for (const mode of ["body", "annotations", "both"] as const) for (const atomic o
       resolveToken: () => undefined, fetchIssues: async () => [source], fetchIssueTimeline: async () => [], fetchIssueComments: async () => incoming,
     }));
     await sync();
-    source = { ...issue, updated_at: "2027-01-01T00:00:00Z", closed_at: "2027-01-01T00:00:00Z", state: "closed", state_reason: "completed" };
+    source = { ...issue, updated_at: "2099-01-01T00:00:00Z", closed_at: "2099-01-01T00:00:00Z", state: "closed", state_reason: "completed" };
     incoming.push({ id: 2, body: "Second source note", created_at: source.updated_at, user: { login: "fixture" } });
     await sync();
     const actual = (await get(owner.id, {}, { pmRoot: root })).item;
@@ -135,7 +135,7 @@ for (const curated of [true, false]) for (const boundary of ["step_applied", "st
     const recorded = await readGithubImportPlan(root, transactionId);
     assert.ok(recorded);
     assert.equal(recorded.entries[0]!.title, issue.title);
-    source = { ...issue, title: "Changed after crash", body: "Changed source body", labels: [{ name: "new-label" }], updated_at: "2027-01-01T00:00:00Z", state: "closed", closed_at: "2027-01-01T00:00:00Z", state_reason: "completed" };
+    source = { ...issue, title: "Changed after crash", body: "Changed source body", labels: [{ name: "new-label" }], updated_at: "2099-01-01T00:00:00Z", state: "closed", closed_at: "2099-01-01T00:00:00Z", state_reason: "completed" };
     incoming = [{ id: 2, body: "Later comment", created_at: source.updated_at, user: { login: "fixture" } }];
     const { result: recovered } = await captureStderr(() => runImport(repo, root, options, deps));
     assert.ok("replayedOriginalPlan" in recovered);

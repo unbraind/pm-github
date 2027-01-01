@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Tests use 1 January 2027 as a date in the future ([pm-github-year-rollover-tests](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-year-rollover-tests.toon))
 - Honor the project author in GitHub identity repair ([pm-github-xb1q](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-xb1q.toon))
 
 ### Other

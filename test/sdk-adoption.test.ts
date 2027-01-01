@@ -194,7 +194,7 @@ for (const changedField of ["created_at", "completed_at"] as const) {
     const match = (await get(item.id, {}, { pmRoot })).item;
     const entry: PreparedGithubImport = { issueNumber: 85, title: item.title, itemType: "Issue", status: "closed",
       description: item.description, body: "", tags: [`gh:${repo}#85`], comments: [], syncAnnotations: false, preserveContent: true, match, fidelity };
-    const peerDate = "2027-01-01T00:00:00Z";
+    const peerDate = "2099-01-01T00:00:00Z";
     await assert.rejects(importGithubAtomic(pmRoot, repo, [entry], {
       onTransition: async ({ transition }) => {
         if (transition !== "prepared") return;

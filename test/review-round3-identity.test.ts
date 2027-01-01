@@ -76,7 +76,7 @@ for (const mode of ["ambiguous", "single", "explicit"] as const) test(`number-on
   const item = await local(root, { github_number: 7, tags, ...(mode === "explicit" ? { github_repo: "original/project" } : {}) });
   const before = snapshot(root);
   const repo = mode === "single" ? "original/project" : "unrelated/project";
-  const incoming = { ...issue(repo), state: "closed" as const, closed_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-01T00:00:00Z", state_reason: "completed" as const };
+  const incoming = { ...issue(repo), state: "closed" as const, closed_at: "2099-01-01T00:00:00Z", updated_at: "2099-01-01T00:00:00Z", state_reason: "completed" as const };
   const run = () => captureStderr(() => runImport(repo, root, parseImportOptions({}), { resolveToken: () => undefined, fetchIssues: async () => [incoming], fetchIssueTimeline: async () => [] }));
   const result = await run();
   assert.equal("identity_conflicts" in result.result, false);

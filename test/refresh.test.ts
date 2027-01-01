@@ -973,7 +973,7 @@ test("persisted fidelity in every recovery plan is validated before any journal 
   const record = JSON.parse(readFileSync(file, "utf8")) as GithubImportPlanRecord;
   const entry = record.entries[0]!;
   const fidelity = entry.fidelity!;
-  const late = { ...fidelity, github_closed_at: "2027-01-01T00:00:00Z" };
+  const late = { ...fidelity, github_closed_at: "2099-01-01T00:00:00Z" };
   assert.throws(() => validateGithubImportPlan({ ...record, entries: [{ ...entry, fidelity: late }] }), (error: Error) => {
     for (const detail of [last.transactionId, `GitHub issue #${entry.issueNumber}`, late.github_created_at, late.github_updated_at,
       late.github_closed_at, "restore the verified original plan"]) assert.ok(error.message.includes(detail), error.message);
@@ -992,7 +992,7 @@ test("persisted fidelity in every recovery plan is validated before any journal 
     { ...fidelity, github_updated_at: "invalid-date" },
     { ...fidelity, github_updated_at: "2025-01-01T00:00:00Z" },
     { ...fidelity, github_closed_at: "2025-01-01T00:00:00Z" },
-    { ...fidelity, github_closed_at: "2027-01-01T00:00:00Z" },
+    { ...fidelity, github_closed_at: "2099-01-01T00:00:00Z" },
     { ...fidelity, github_closed_at: "", github_created_at: "2026-02-02T12:00:00Z" },
   ];
   for (const invalid of [...corruptions.map(fidelity => ({ ...entry, fidelity })), { ...entry, linkOnly: "false" }]) {

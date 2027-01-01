@@ -569,7 +569,7 @@ test("released legacy snapshot resyncs with zero changes beside shared reference
 for (const git of [true, false]) test(`explicit local link merges lifecycle while preserving curated content (git=${git})`, async () => tracker(git, async root => {
   const local = (await create({ title: "Curated title", type: "Chore", description: "Keep description", body: "Keep body", tags: "keep" }, { pmRoot: root })).item;
   await seedExistingItem(root, local.id, { metadata: { ...local, github_url: issue.html_url }, body: "Keep body" }, "Explicit link");
-  const source = { ...issue, state: "closed" as const, state_reason: "completed" as const, closed_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-01T00:00:00Z" };
+  const source = { ...issue, state: "closed" as const, state_reason: "completed" as const, closed_at: "2099-01-01T00:00:00Z", updated_at: "2099-01-01T00:00:00Z" };
   const result = await sync(root, source, true, git);
   const actual = (await get(local.id, {}, { pmRoot: root })).item;
   for (const field of ["title", "description", "type", "created_at"] as const) assert.equal(actual[field], local[field]);
@@ -640,7 +640,7 @@ test("seeded curated-link previews agree with the actual SDK lifecycle projectio
       const local = (await create({ title: `Curated ${seed}`, type: active ? "Chore" : "Task", status: active ? "in_progress" : "open", tags: `native-${seed}` }, { pmRoot: root })).item;
       await seedExistingItem(root, local.id, { metadata: { ...local, github_url: issue.html_url }, body: "Native body" }, "Seed curated projection");
       const source = { ...issue, title: `Source ${seed}`, state: closed ? "closed" as const : "open" as const,
-        state_reason: closed ? "completed" as const : null, closed_at: closed ? "2027-01-01T00:00:00Z" : null, updated_at: "2027-01-01T00:00:00Z" };
+        state_reason: closed ? "completed" as const : null, closed_at: closed ? "2099-01-01T00:00:00Z" : null, updated_at: "2099-01-01T00:00:00Z" };
       const preview = (await captureStderr(() => runImport(repo, root, parseImportOptions({ atomic: true, gate: true, "dry-run": true }), {
         resolveToken: () => undefined, fetchIssues: async () => [source], fetchIssueTimeline: async () => [],
       }))).result as { plan: Array<{ status: string; created_at: string; closed_at?: string }> };

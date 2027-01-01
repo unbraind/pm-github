@@ -1,0 +1,26 @@
+id: pm-github-year-rollover-tests
+title: Tests use 1 January 2027 as a date in the future
+description: "Since 2027-01-01T00:00Z 14 tests fail, because a source that was updated on that day is no longer newer than the local item. The first release of 2027 stopped in its checks."
+type: Issue
+status: closed
+priority: 1
+tags[2]: release,tests
+created_at: "2027-01-01T07:31:50.751Z"
+updated_at: "2027-01-01T07:32:10.702Z"
+closed_at: "2027-01-01T07:32:10.669Z"
+completed_at: "2027-01-01T07:32:10.669Z"
+author: claude-orchestrator
+resolution: A date far in the future instead of the next year.
+expected_result: The tests pass after the year rollover.
+actual_result: All tests of the changed files pass.
+files[8]{path,scope}:
+  test/import-ownership.test.ts,project
+  test/reference-import-identity.test.ts,project
+  test/refresh.test.ts,project
+  test/review-import-identity.test.ts,project
+  test/review-round3-identity.test.ts,project
+  test/round-seven.test.ts,project
+  test/round-twelve.test.ts,project
+  test/sdk-adoption.test.ts,project
+close_reason: The tests that need a date after now use 2099-01-01. The eight changed files pass on 2027-01-01.
+body: ""
