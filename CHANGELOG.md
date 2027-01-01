@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2027.1.1 - 2027-01-01
 
 ### Fixed
 
@@ -13,6 +13,8 @@
 
 ### Dependencies
 
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml ([#482](https://github.com/unbraind/pm-github/pull/482))
+- Bump unbraind/pm-github/.github/workflows/pm-github-sync.yml ([#484](https://github.com/unbraind/pm-github/pull/484))
 - Bump minimatch from 11.0.10 to 11.0.31 ([#478](https://github.com/unbraind/pm-github/pull/478))
 
 ## 2026.12.31 - 2026-12-31
