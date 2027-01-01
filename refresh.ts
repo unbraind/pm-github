@@ -222,18 +222,37 @@ export function withGithubMutationGuards<T>(pmRoot: string, run: () => Promise<T
   });
 }
 
-/** Isolate SDK-derived cache writes for offline diagnostics, previews and no-op applies. @internal */
-export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: string) => Promise<T>): Promise<T> {
+/**
+ * Isolate SDK-derived cache writes for offline diagnostics, previews and no-op applies.
+ *
+ * @param pmRoot - The tracker that stays as it is.
+ * @param run - The work, with the root of the copy.
+ * @param leaveOut - Folders of the tracker that the work does not read. The histories are most of a large tracker.
+ * @internal
+ */
+export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: string) => Promise<T>, leaveOut: readonly string[] = []): Promise<T> {
   pmRoot = resolvePmRoot(process.cwd(), pmRoot);
   const scratch = await mkdtemp(join(tmpdir(), "pm-github-refresh-read-"));
   try {
     if (!(await lstat(pmRoot)).isDirectory()) throw new CommandError("Offline tracker reads need an ordinary tracker directory; replace a linked root with a regular copy.");
     const root = join(scratch, "pm");
-    await cp(pmRoot, root, { recursive: true, filter: source => !isolatedTrackerExclusions.has(relative(pmRoot, source).split(sep)[0]!) });
+    const leftOut: string[] = [];
+    /** A link could lead the read out of the tracker, so it is refused wherever it is. */
+    const entries = async (folder: string) => {
+      const top = await lstat(folder);
+      const found = top.isDirectory() ? await readdir(folder, { recursive: true, withFileTypes: true }) : [];
+      if (!top.isDirectory() || found.some(entry => !entry.isDirectory() && !entry.isFile())) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
+      return found;
+    };
+    await cp(pmRoot, root, { recursive: true, filter: source => {
+      const [folder] = relative(pmRoot, source).split(sep);
+      if (leaveOut.includes(folder!)) { leftOut.push(source); return false; }
+      return !isolatedTrackerExclusions.has(folder!);
+    } });
     // Source permissions are retained by cp; only the disposable copy may host SDK caches.
     await chmod(root, 0o700);
-    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-      if (!entry.isDirectory() && !entry.isFile()) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
+    for (const folder of leftOut) await entries(folder);
+    for (const entry of await entries(root)) {
       await chmod(join(entry.parentPath, entry.name), entry.isDirectory() ? 0o700 : 0o600);
     }
     await isolateSchemaPaths(pmRoot, root);
@@ -251,7 +270,7 @@ async function readRefreshState(pmRoot: string) {
     const workspace = await readGithubWorkspace(root);
     const items = decodeCompletePmItems(await readGithubItemCorpus(root));
     return { items, workspace };
-  });
+  }, ["history"]);
 }
 
 /** Read a complete isolated tracker corpus without exposing the temporary workspace. @internal */

@@ -1,0 +1,23 @@
+id: pm-github-read-without-histories
+title: Leave the histories out of the copy for reads of items
+description: "github identity, github labels and a refresh read all items from a disposable copy of the tracker, so that no cache of the tracker changes. The copy has the histories too, which are 152 of 190 MB in the public tracker of pm-cli, and the read does not use them."
+type: Task
+status: closed
+priority: 2
+tags: []
+created_at: "2027-01-01T20:39:02.335Z"
+updated_at: "2027-01-01T21:03:27.838Z"
+closed_at: "2027-01-01T20:39:08.846Z"
+completed_at: "2027-01-01T20:39:08.846Z"
+author: claude-orchestrator
+acceptance_criteria: "A read of the items copies no history. Previews of changes still have the histories. The output stays the same, and no byte of the tracker changes."
+resolution: "The copy takes a list of folders that the work does not read, and the read of all items leaves out the histories. A linked or special file among them is still refused; only its folder is listed."
+expected_result: No history in the copy of a read.
+actual_result: "The read works with a history file that cannot be copied. The rest of the time is the new index of pm in the copy, reported as issue 1971 of pm-cli."
+files[2]{path,scope}:
+  refresh.ts,project
+  test/identity.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='does not copy the histories' test/identity.test.ts,project,claude-orchestrator,"2027-01-01T21:03:27.786Z",local_mutation,fix/large-trackers
+close_reason: "github identity takes 18.5 instead of 23.7 seconds with 3,688 items, medians of three runs, with the same output. The new test reads the items although a history file cannot be read, and fails on main; a link among the histories is still refused. 365 tests about identities, labels, ownership and refreshes pass."
+body: ""

@@ -3,7 +3,7 @@ import { seedExistingItem } from "./helpers/import-mirror.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, mkdirSync, symlinkSync, chmodSync, cpSync, copyFileSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, mkdirSync, symlinkSync, chmodSync, cpSync, copyFileSync, renameSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -282,6 +282,28 @@ test("read-only isolation refuses symbolic tracker roots and entries without fol
   await assert.rejects(exploreGithubIdentities(root), code("incomplete_read"));
   assert.deepEqual(snapshot(root), before);
   unlinkSync(join(root, "linked-entry"));
+}));
+
+test("a read of the items does not copy the histories, and still refuses a link among them", async () => tracker(async root => {
+  const id = await item(root, { tags: [key] });
+  const history = join(root, "history", `${id}.jsonl`), link = join(root, "history", "linked-entry");
+  if (process.platform !== "win32" && process.getuid!() !== 0) {
+    // A copy would have to read the file.
+    const whole = snapshot(root);
+    chmodSync(history, 0);
+    try { assert.equal((await exploreGithubIdentities(root)).scanned, 1); } finally { chmodSync(history, 0o644); }
+    assert.deepEqual(snapshot(root), whole);
+  }
+  symlinkSync(join(root, "settings.json"), link);
+  const before = snapshot(root);
+  await assert.rejects(exploreGithubIdentities(root), code("incomplete_read"));
+  assert.deepEqual(snapshot(root), before);
+  unlinkSync(link);
+  // The folder itself can be a link, too.
+  const moved = join(root, "../moved-history");
+  renameSync(join(root, "history"), moved);
+  symlinkSync(moved, join(root, "history"), "dir");
+  await assert.rejects(exploreGithubIdentities(root), code("incomplete_read"));
 }));
 
 test("forged audit plans with nonexistent owners never authorize recovery writes", async () => tracker(async root => {
