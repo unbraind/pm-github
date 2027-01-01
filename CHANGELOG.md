@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Leave the histories out of the copy for reads of items ([pm-github-read-without-histories](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-read-without-histories.toon))
+
+### Dependencies
+
+- Bump jscpd ([#483](https://github.com/unbraind/pm-github/pull/483))
+
 ## 2027.1.1 - 2027-01-01
 
 ### Fixed

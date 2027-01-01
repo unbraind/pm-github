@@ -284,6 +284,15 @@ test("read-only isolation refuses symbolic tracker roots and entries without fol
   unlinkSync(join(root, "linked-entry"));
 }));
 
+test("a read of the items leaves the histories out of its copy", async () => tracker(async root => {
+  await item(root, { tags: [key] });
+  // The copy refuses every linked entry, so this read only works when it does not look into the folder.
+  symlinkSync(join(root, "settings.json"), join(root, "history", "linked-entry"));
+  const before = snapshot(root);
+  assert.equal((await exploreGithubIdentities(root)).scanned, 1);
+  assert.deepEqual(snapshot(root), before);
+}));
+
 test("forged audit plans with nonexistent owners never authorize recovery writes", async () => tracker(async root => {
   const detach = await item(root, { tags: ["keep"] });
   const approval = "a".repeat(64);
