@@ -236,14 +236,22 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
   try {
     if (!(await lstat(pmRoot)).isDirectory()) throw new CommandError("Offline tracker reads need an ordinary tracker directory; replace a linked root with a regular copy.");
     const root = join(scratch, "pm");
+    const leftOut: string[] = [];
+    /** A link could lead the read out of the tracker, so it is refused wherever it is. */
+    const entries = async (folder: string) => {
+      const found = await readdir(folder, { recursive: true, withFileTypes: true });
+      if (found.some(entry => !entry.isDirectory() && !entry.isFile())) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
+      return found;
+    };
     await cp(pmRoot, root, { recursive: true, filter: source => {
       const [folder] = relative(pmRoot, source).split(sep);
-      return !isolatedTrackerExclusions.has(folder!) && !leaveOut.includes(folder!);
+      if (leaveOut.includes(folder!)) { leftOut.push(source); return false; }
+      return !isolatedTrackerExclusions.has(folder!);
     } });
     // Source permissions are retained by cp; only the disposable copy may host SDK caches.
     await chmod(root, 0o700);
-    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-      if (!entry.isDirectory() && !entry.isFile()) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
+    for (const folder of leftOut) await entries(folder);
+    for (const entry of await entries(root)) {
       await chmod(join(entry.parentPath, entry.name), entry.isDirectory() ? 0o700 : 0o600);
     }
     await isolateSchemaPaths(pmRoot, root);
