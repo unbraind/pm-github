@@ -239,7 +239,7 @@ function deliveryApi(id: string): CloseoutApi {
   const sha = "a".repeat(40);
   return { base: "https://api.github.com", next: () => undefined, get: async endpoint => ({ body: JSON.stringify(
     endpoint.includes("/pulls/") ? endpoint.includes("/commits?") ? [] : {
-      number: 1, commits: 0, merged: true, merged_at: "2027-01-01T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: `https://github.com/${repo}/pull/1`,
+      number: 1, commits: 0, merged: true, merged_at: "2099-01-01T00:00:00Z", merge_commit_sha: "b".repeat(40), html_url: `https://github.com/${repo}/pull/1`,
       body: `Closes https://github.com/${repo}/blob/main/.agents/pm/issues/${id}.toon`, head: { sha }, base: { ref: "main", repo: { full_name: repo } },
     } : endpoint.includes("/protection/") ? { contexts: ["CI"], checks: [] }
       : endpoint.includes("/check-runs") ? { total_count: 1, check_runs: [{ name: "CI", head_sha: sha, status: "completed", conclusion: "success", app: { id: 1 } }] } : []),

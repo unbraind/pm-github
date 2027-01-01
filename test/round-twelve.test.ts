@@ -57,7 +57,7 @@ for (const field of ["github_url", "links", "provenance", "external_url"]) for (
   const local = (await create({ title: "Curated Chore", type: "Chore", status: "open", tags: "keep,gh:o/r#7" }, { pmRoot: root })).item;
   await change(root, local.id, { [field]: api ? "https://api.github.com/repos/o/r/issues/7" : "https://www.github.com/O/R/issues/7/" });
   const before = await bytes(root, local.id);
-  const result = await importing(root, { ...source, state: "closed", updated_at: "2027-01-01T00:00:00Z", closed_at: "2027-01-01T00:00:00Z", state_reason: "completed" });
+  const result = await importing(root, { ...source, state: "closed", updated_at: "2099-01-01T00:00:00Z", closed_at: "2099-01-01T00:00:00Z", state_reason: "completed" });
   const actual = (await get(local.id, {}, { pmRoot: root })).item;
   assert.equal(actual.title, local.title); assert.equal(actual.type, "Chore");
   assert.ok("imported" in result.result); assert.equal(result.result.imported, api || field !== "github_url" ? 1 : 0);
