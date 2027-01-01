@@ -239,8 +239,9 @@ export async function withIsolatedGithubTracker<T>(pmRoot: string, run: (root: s
     const leftOut: string[] = [];
     /** A link could lead the read out of the tracker, so it is refused wherever it is. */
     const entries = async (folder: string) => {
-      const found = await readdir(folder, { recursive: true, withFileTypes: true });
-      if (found.some(entry => !entry.isDirectory() && !entry.isFile())) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
+      const top = await lstat(folder);
+      const found = top.isDirectory() ? await readdir(folder, { recursive: true, withFileTypes: true }) : [];
+      if (!top.isDirectory() || found.some(entry => !entry.isDirectory() && !entry.isFile())) throw new CommandError("Offline tracker reads refuse linked or special files; use an ordinary tracker copy.");
       return found;
     };
     await cp(pmRoot, root, { recursive: true, filter: source => {
