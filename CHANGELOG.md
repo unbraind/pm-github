@@ -6,6 +6,10 @@
 
 - Remove the import path for pm versions that are refused ([pm-github-one-finalization](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-one-finalization.toon))
 
+### Security
+
+- Use a patched glob in the coverage tool ([pm-github-glob-15](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-glob-15.toon))
+
 ## 2027.1.2 - 2027-01-02
 
 ### Fixed

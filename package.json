@@ -143,9 +143,9 @@
     "zod": "4.6.7"
   },
   "overrides": {
-    "minimatch": "^11.0.31",
+    "minimatch": "^11.0.33",
     "test-exclude": {
-      "glob": "14.0.6"
+      "glob": "^15.0.20"
     }
   }
 }
