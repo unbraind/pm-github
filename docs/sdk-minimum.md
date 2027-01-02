@@ -50,7 +50,7 @@ development SDK would accept it. The CLI refuses older hosts through the
 manifest floor before loading the extension's ESM imports.
 
 The current breaking minimum is generated into `CHANGELOG.md` from
-[pm-github-journal-reader](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-journal-reader.toon).
+[pm-github-minimum-pm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-minimum-pm.toon).
 Historical minimum changes remain in their original release entries.
 
 Validation on 2026-10-27 passed under Node and native Bun 1.3.14 (one real

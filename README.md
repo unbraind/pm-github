@@ -396,7 +396,7 @@ native TOON storage format when updating legacy documents.
 For an existing GitHub-owned mirror that remains closed, a label-only refresh
 uses the SDK's `import` policy operation, including the source update timestamp
 and generated import description. Atomic imports use native transaction
-finalization on PM CLI 2026.11.22 and newer. Workflow policies can still require
+finalization. Workflow policies can still require
 closure evidence for native edits and can explicitly scope rules to `import`.
 A source body or item type change still requires a native update.
 See [SDK adoption evidence](https://github.com/unbraind/pm-github/blob/main/docs/sdk-adoption-1025.md).
@@ -544,8 +544,8 @@ transactions happens first and may already have committed earlier writes when
 a subsequent request fails.
 
 A label-only refresh of an existing closed GitHub-owned mirror records an
-`import` history event with the changed tags and source update time on PM CLI
-2026.11.22 and newer. Other refreshes add an audit comment. `--atomic` applies the batch in one
+`import` history event with the changed tags and source update time.
+Other refreshes add an audit comment. `--atomic` applies the batch in one
 SDK workspace writer transaction with rollback; otherwise each changed item gets
 its own transaction. Every update transaction persists its exact plan beside the
 SDK journal before writing. If a run dies mid-transaction, the next refresh
@@ -1820,16 +1820,16 @@ Before creating an item, import checks the complete tracker for authoritative ow
 
 With `--gate` and a nonempty filtered issue list, both preview and apply results include a `plan` with source dates, closure reason, release, target identity, link/create/update action and state-conflict decision. When preparation skips every issue in a nonempty selection, gated preview returns an empty `plan`, the source digest and the skipped count. Apply refuses the all-skipped batch. An empty filtered issue list returns without a `plan`, including with `--gate --dry-run`. GitHub wins lifecycle conflicts for GitHub-owned imports. Plain and atomic issue imports record GitHub closure, cancellation and reopening as source lifecycle changes under the SDK’s `import` operation. Rules scoped to native `close` still govern local closes. Unscoped rules and rules selecting `import` can refuse source finalization. A GitHub closure supplies its source dates and reason. Structured fields such as `resolution` require independent evidence. When GitHub supplies a different closure instant, the previous resolution expires even if the importer missed the reopen. An undated closed observation retains the last known source closure instant. A linked external owner keeps its local status, and the plan records `preserve-provider-owner`; `github_state` still records the source state. Atomic transaction identity includes the latest external edit or different lifecycle generation in history. Local state edits and repeated state cycles force reconciliation, while staging and compensation keep crash retries on the same journal.
 
-With PM CLI 2026.11.22 and newer, atomic imports and refreshes use an SDK
+Atomic imports and refreshes use an SDK
 `finalize` row for source lifecycle changes. The journal owns the exact source
 timestamps and GitHub metadata, so compensation restores them together with
 earlier item mutations if a later step fails. The SDK's history ownership
 check protects intervening writes by other actors. A new finalize row that clears resolution checks its observed closure and history head under the item lock, so intervening edits require a fresh plan.
 
 Recovery replays the original journal and its persisted mutation rows. Plans
-created by older hosts keep their original finalization path. Hosts from
-2026.10.26 through 2026.11.21 cannot compensate an independent finalization
-write after a transaction failure. The
+created by older hosts keep their original finalization path. Those hosts, from
+2026.10.26 through 2026.11.21, could not compensate an independent finalization
+write after a transaction failure, and this package refuses them now. The
 [original SDK finalization analysis](https://github.com/unbraind/pm-github/blob/main/docs/atomic-finalization-sdk.md) records
 the old failure and its test quarantines.
 

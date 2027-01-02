@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Name pm 2026.11.23 as the oldest supported version ([pm-github-minimum-pm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-minimum-pm.toon))
+- Require pm 2026.11.23, because with older versions a command started through the SDK can wait forever (BREAKING: PM CLI 2026.11.23 minimum) ([pm-github-minimum-pm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-minimum-pm.toon))
 
 ### Other
 
