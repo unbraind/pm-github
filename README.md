@@ -403,11 +403,12 @@ See [SDK adoption evidence](https://github.com/unbraind/pm-github/blob/main/docs
 
 ## Revalidate GitHub blockers
 
-**Compatibility:** pm-github requires PM CLI 2026.10.30 or newer. Lossless table
+**Compatibility:** pm-github requires PM CLI 2026.11.23 or newer. Lossless table
 decoding first appeared in 2026.10.9, while the transaction `match` guard used
 by identity repair first appeared in 2026.10.17. Fenced ownership locks first
-appeared in 2026.10.23, and the reader for transaction journals in 2026.10.30. The
-declared minimum supports all four contracts. Older
+appeared in 2026.10.23, and the reader for transaction journals in 2026.10.30. Since
+2026.11.23 a command that another program starts through the SDK can read the
+tracker without waiting for itself. The declared minimum supports all of it. Older
 hosts refuse installation or activation through matching
 peer dependency minimum and the top-level manifest floor. Development uses
 an independent exact, integrity-locked SDK pin. CI separately installs the exact

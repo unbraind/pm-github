@@ -1,6 +1,6 @@
 # Declared SDK minimum
 
-pm-github requires PM CLI **2026.10.30 or newer**. The top-level
+pm-github requires PM CLI **2026.11.23 or newer**. The top-level
 `manifest.json` `pm_min_version` is the floor enforced by the host. npm peer
 dependencies declare that minimum. The development dependency is an independent
 exact pin in `package.json`, with an identical integrity-checked lock resolution.
@@ -13,7 +13,8 @@ The minimum covers the entire package contract, rather than one imported name:
 | `BulkItemUpdateMutation.match` under-lock revision guard | Absent in published SDK 2026.10.9–2026.10.15; present in 2026.10.17. Version 2026.10.16 was not published. | 2026.10.17 |
 | `acquireLockLease` with generation fencing | Absent from public SDK exports in 2026.10.22; exported with `LockLease.fence` in 2026.10.23 | 2026.10.23 |
 | `readWorkspaceTransaction` | Absent in 2026.10.28; exported in 2026.10.30. PM CLI 2026.12.24 appends each step to the journal, so the file is no single JSON document while a transaction runs. Only the SDK reads both formats. | 2026.10.30 |
-| All contracts, including cross-item import ownership | No unfenced fallback: every ownership-changing operation holds a fenced lease | 2026.10.30 |
+| Reads inside a command that `PmClient.run` starts with a `cwd` | With 2026.10.30 to 2026.11.22, `github export` and `github identity` never end, because the read waits for the extensions that the command holds; with 2026.11.23 they answer | 2026.11.23 |
+| All contracts, including cross-item import ownership | No unfenced fallback: every ownership-changing operation holds a fenced lease | 2026.11.23 |
 
 These declarations were read from published npm tarballs, including
 [SDK 2026.10.8](https://registry.npmjs.org/@unbrained/pm-cli/-/pm-cli-2026.10.8.tgz),
