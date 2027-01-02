@@ -1,0 +1,29 @@
+id: pm-github-one-finalization
+title: Remove the import path for pm versions that are refused
+description: "Since the minimum is pm 2026.11.23, every supported SDK applies the lifecycle of the source inside of its transaction. The code still asked for the version in seven places and had its own type for a row that the SDK exports, and three tests had exceptions for versions that are refused now."
+type: Chore
+status: closed
+priority: 3
+tags[2]: import,simplification
+created_at: "2027-01-02T06:00:37.115Z"
+updated_at: "2027-01-02T06:01:48.240Z"
+closed_at: "2027-01-02T06:01:48.219Z"
+completed_at: "2027-01-02T06:01:48.219Z"
+author: claude-orchestrator
+acceptance_criteria: No code asks for the SDK version. Plans that older versions saved are still replayed in their own way. The admission tests run with the development SDK and with the oldest supported one.
+resolution: "The version checks, the own row type, the refusal for older versions and three test exceptions are gone. The replay of plans without the transaction mark stays."
+expected_result: One path for new imports.
+actual_result: "One path, and about 100 lines less."
+files[8]{path,scope}:
+  .github/scripts/node26-test-durations.json,project
+  index.ts,project
+  README.md,project
+  test/helpers/strict-import-sdk-loader.ts,project
+  test/helpers/strict-import-sdk-scenarios.ts,project
+  test/import-fidelity.test.ts,project
+  test/refresh.test.ts,project
+  test/strict-import-admission.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/strict-import-admission.test.ts,project,claude-orchestrator,"2027-01-02T06:00:58.902Z",local_mutation,refactor/one-finalization
+close_reason: "The admission tests pass with the development SDK and with pm 2026.11.23. The tests of the imported lifecycle (66) and of the refresh (62) pass without their exceptions, and the compiler checks the rows against the type of the SDK."
+body: ""

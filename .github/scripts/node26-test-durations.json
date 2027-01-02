@@ -1,5 +1,4 @@
 {
-  "test/atomic-finalization-quarantine.test.ts": 62,
   "test/atomic.test.ts": 12396,
   "test/attestation-workflow-operands.test.ts": 843,
   "test/blockers.test.ts": 62705,

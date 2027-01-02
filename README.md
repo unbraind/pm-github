@@ -1831,7 +1831,7 @@ created by older hosts keep their original finalization path. Those hosts, from
 2026.10.26 through 2026.11.21, could not compensate an independent finalization
 write after a transaction failure, and this package refuses them now. The
 [original SDK finalization analysis](https://github.com/unbraind/pm-github/blob/main/docs/atomic-finalization-sdk.md) records
-the old failure and its test quarantines.
+the old failure.
 
 An atomic apply skips the item transaction when the normalized source projection
 already matches every item. Native annotation synchronization, dependency
