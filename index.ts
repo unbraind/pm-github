@@ -84,8 +84,6 @@ import {
   readWorkspaceTransaction as sdkReadWorkspaceTransaction,
   resolvePmRoot as sdkResolvePmRoot,
   renderPmCommand, findSimilarItems,
-  resolvePmCliVersion,
-  TOOL_CREATE_OPTION_CONTRACT_SOURCE,
   toImportTags,
   generateItemId,
   getHistoryPath as sdkGetHistoryPath,
@@ -1397,17 +1395,6 @@ function pmJsonMaxBuffer(): number {
 }
 
 const ATOMIC_IMPORT_PREFIX = "github-import-";
-const sdkVersion = resolvePmCliVersion(import.meta.resolve("@unbrained/pm-cli/sdk"));
-const sdkVersionDate = String(sdkVersion).split(".").map(part => part.padStart(2, "0")).join("");
-const sdkOwnsFinalization = Number(sdkVersionDate) >= 20261122;
-
-/** Serialized finalize row supported by SDKs from 2026.11.22 onward. */
-interface GithubFinalizeMutation {
-  op: "finalize";
-  id: string;
-  set: Record<string, string | number | boolean | string[]>;
-  unset: string[];
-}
 
 /** Native workflow policy detail retained with a deferred closure. */
 interface GithubClosureDeferral {
@@ -1475,28 +1462,20 @@ function importReferenceLinks(entries: readonly PreparedGithubImport[]): LocalIs
   return [...entries].sort((a, b) => a.issueNumber - b.issueNumber).flatMap(entry => entry.localReferences ?? []);
 }
 
-/** Keep persisted rows readable when compiling the package against its minimum SDK. */
-type GithubImportMutation = BulkItemMutation | GithubFinalizeMutation;
-
-/** Pass exact rows to commit and recovery preview only on a host that supports their format. @internal */
-export function githubImportSdkMutations(plan: Pick<GithubImportPlanRecord, "mutations" | "finalization">): CommitItemMutationsOptions["mutations"] {
-  if (plan.finalization === "transaction" && !sdkOwnsFinalization) {
-    throw new CommandError("Replaying this GitHub import plan requires PM CLI 2026.11.22 or newer.");
-  }
-  return plan.mutations as CommitItemMutationsOptions["mutations"];
-}
+/** The row that gives an item the lifecycle of its source inside of the transaction. */
+type GithubFinalizeMutation = Extract<BulkItemMutation, { op: "finalize" }> & { set: object; unset: readonly string[] };
 
 /** Plan exact source metadata from the same projection used by native plain writes. */
 function buildGithubFinalizeMutation(entry: PreparedGithubImport, id: string, statuses: GithubStatusRegistry, updateOnly: boolean): GithubFinalizeMutation {
   const fields = githubLifecycleFields(entry.fidelity!, Boolean(entry.linkOnly), statuses, entry.match, entry.preserveContent,
     updateOnly ? undefined : entry.assignee, entry.deferClosure ? entry.status : undefined);
-  const row: GithubFinalizeMutation = { op: "finalize", id, set: {}, unset: [] };
+  const set: Record<string, string | number | boolean> = {}, unset: string[] = [];
   for (const [field, value] of Object.entries(fields)) {
     if (updateOnly && normalizeImportValue(field, ownValue(entry.match, field), undefined, statuses) === normalizeImportValue(field, value, undefined, statuses)) continue;
-    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") row.set[field] = value;
-    else row.unset.push(field);
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") set[field] = value;
+    else unset.push(field);
   }
-  return row;
+  return { op: "finalize", id, set, unset };
 }
 let cachedCommitItemMutations: CommitItemMutations | undefined;
 
@@ -1616,7 +1595,7 @@ async function resolveAtomicSdkFunctions(opts: AtomicImportOptions): Promise<{
 export function deriveAtomicTransactionId(
   repo: string,
   entries: readonly PreparedGithubImport[],
-  mutations: readonly GithubImportMutation[],
+  mutations: readonly BulkItemMutation[],
   contextVersions: readonly string[] = [],
 ): string {
   const canonical = [...entries]
@@ -1660,7 +1639,6 @@ export function deriveAtomicItemId(
   return normalizeItemId(`github-${repoToken}-${issueNumber}`, idPrefix);
 }
 
-const sdkCreateOptions = new Set<string>(TOOL_CREATE_OPTION_CONTRACT_SOURCE.map(option => option.param));
 const githubImportDeferralOptions = {
   deadline: "deadline",
   acceptance_criteria: "ac",
@@ -1681,16 +1659,11 @@ function githubImportCreateOptions(
   message: string,
 ): Record<string, unknown> {
   if (createMode !== "strict") return { message };
-  const deferReason = `Imported from GitHub issue #${entry.issueNumber}. Required fields can be filled after triage.`;
-  const progressive = { message, createMode: "progressive" };
-  // Older runtimes refuse unrecognized options instead of ignoring them.
-  if (!sdkCreateOptions.has("defer") || !sdkCreateOptions.has("deferReason")) {
-    return { ...progressive, note: [deferReason] };
-  }
   return {
-    ...progressive,
+    message,
+    createMode: "progressive",
     defer: githubImportDeferredFields(entry).map(field => githubImportDeferralOptions[field]),
-    deferReason,
+    deferReason: `Imported from GitHub issue #${entry.issueNumber}. Required fields can be filled after triage.`,
   };
 }
 
@@ -1878,7 +1851,7 @@ export interface GithubImportPlanRecord {
   /** Original complete prepared entries, reused for finalization and reporting. */
   entries: readonly PreparedGithubImport[];
   /** Original ordered mutation steps; a resumed journal validates them verbatim. */
-  mutations: readonly GithubImportMutation[];
+  mutations: readonly BulkItemMutation[];
 }
 
 /** Durable SDK journals live per tracker under `transactions/sdk`. */
@@ -2039,7 +2012,7 @@ async function commitGithubImportTransactionUnchecked(config: {
   pmRoot: string;
   repo: string;
   entries: readonly PreparedGithubImport[];
-  mutations: readonly GithubImportMutation[];
+  mutations: readonly BulkItemMutation[];
   finalization?: GithubImportPlanRecord["finalization"];
   resolutionHeads?: GithubImportPlanRecord["resolutionHeads"];
   closureHeads?: GithubImportPlanRecord["closureHeads"];
@@ -2067,7 +2040,6 @@ async function commitGithubImportTransactionUnchecked(config: {
       }
     }
   };
-  const sdkMutations = githubImportSdkMutations(config);
   let committed = false;
   let annotating = false;
   try {
@@ -2075,7 +2047,7 @@ async function commitGithubImportTransactionUnchecked(config: {
       pmRoot,
       transactionId,
       author: opts.atomicAuthor ?? "pm-github",
-      mutations: sdkMutations,
+      mutations,
       // This option selects how CREATE steps are compensated. The SDK's
       // commitItemMutations contract independently snapshots and version-
       // restores every UPDATE and CLOSE step (covered by the mixed rollback
@@ -2208,7 +2180,7 @@ type GithubImportJournalOwnership = Awaited<ReturnType<typeof readGithubImportJo
 
 /** Keep completed journals and use a new key when their writes have been reset. */
 async function githubImportTransactionAfterReset(transactionId: string, workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
-  entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[], itemIds: ReadonlyMap<number, string>): Promise<string> {
+  entries: readonly PreparedGithubImport[], mutations: readonly BulkItemMutation[], itemIds: ReadonlyMap<number, string>): Promise<string> {
   const { pmRoot, settings, types, statuses } = workspace;
   for (;;) {
     const journal = await sdkReadWorkspaceTransaction(pmRoot, transactionId);
@@ -2357,7 +2329,7 @@ const githubClosureFields = new Set(["status", "resolution", "closed_at", "compl
   "github_state", "github_state_reason", "github_closed_at", "github_close_reason", "github_release"]);
 
 /** Identify closure-writing rows, retaining the original scope for older journals. */
-function closureEvidenceTargets(mutations: readonly GithubImportMutation[], legacy = false): string[] {
+function closureEvidenceTargets(mutations: readonly BulkItemMutation[], legacy = false): string[] {
   return mutations.flatMap(row => {
     if (row.op !== "finalize") return [];
     const touchesClosure = legacy ? row.unset?.includes("resolution")
@@ -2462,7 +2434,7 @@ function buildGithubAtomicRows(
   normalizeItemId: NormalizeItemId,
   updateOnly = false,
 ) {
-  const mutations: GithubImportMutation[] = [];
+  const mutations: BulkItemMutation[] = [];
   const itemIds = new Map<number, string>();
   // The transaction journal fingerprints the ordered step plan. Canonicalize
   // by the stable GitHub issue number so a retry whose API page/order changed
@@ -2473,7 +2445,7 @@ function buildGithubAtomicRows(
       itemIds.set(entry.issueNumber, entry.match.id);
       continue;
     }
-    const labels = sdkOwnsFinalization && closedMirrorLabelFields(entry, types, workspace.statuses, updateOnly ? "refresh" : "atomic");
+    const labels = closedMirrorLabelFields(entry, types, workspace.statuses, updateOnly ? "refresh" : "atomic");
     if (labels) {
       const id = entry.match!.id!;
       itemIds.set(entry.issueNumber, id);
@@ -2484,7 +2456,7 @@ function buildGithubAtomicRows(
       workspace.settings.governance.create_mode_default);
     itemIds.set(entry.issueNumber, planned.itemId);
     mutations.push(...planned.mutations);
-    if (sdkOwnsFinalization && entry.fidelity) {
+    if (entry.fidelity) {
       const row = buildGithubFinalizeMutation(entry, planned.itemId, workspace.statuses, Boolean(updateOnly));
       if (Object.keys(row.set).length || row.unset.length) mutations.push(row);
     }
@@ -2580,7 +2552,7 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   for (const [index, entry] of snapshots.entries()) {
     // Direct SDK callers may supply a match from a list or get. Build their
     // finalize projection from a fresh paired snapshot in that case.
-    if (sdkOwnsFinalization && entry.fidelity && entry.match?.id && !isImportSideWriteOnly(entry) && !importSnapshots.has(entry.match)) {
+    if (entry.fidelity && entry.match?.id && !isImportSideWriteOnly(entry) && !importSnapshots.has(entry.match)) {
       submittedMatches.push(recoveryEntry(entry).match!);
       snapshots[index] = { ...entry, match: await captureGithubImportMatch(entry.match.id, workspace) };
     }
@@ -2608,10 +2580,10 @@ async function prepareGithubTransaction(pmRoot: string, repo: string, entries: r
   const transactionId = await githubImportTransactionAfterReset(
     deriveAtomicTransactionId(repo, snapshots, mutations, contextVersions), workspace, snapshots, mutations, itemIds);
   // Save all producer modes, before any SDK mutation, with their original targets.
-  if (opts.updateOnly || sdkOwnsFinalization) for (const entry of snapshots) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
+  for (const entry of snapshots) validateGithubImportFidelity(entry, repo, `GitHub transaction ${transactionId}`);
   const payload = { transactionId, repo: repo.toLowerCase(), entries: snapshots.map(recoveryEntry), mutations, updateOnly: Boolean(opts.updateOnly),
     ...(closureHeads.size ? { closureHeads: Object.fromEntries(closureHeads) } : {}),
-    ...(sdkOwnsFinalization ? { finalization: "transaction" as const } : {}), ...(opts.linkDeps ? { linkDeps: true, dependencyIssues: opts.dependencyIssues } : {}), itemIds: [...itemIds] };
+    finalization: "transaction" as const, ...(opts.linkDeps ? { linkDeps: true, dependencyIssues: opts.dependencyIssues } : {}), itemIds: [...itemIds] };
   const preflight = scanGithubImportPreflight(privacyRoot, snapshots, mutations, { ...payload, submittedMatches });
   if (preflight.verdict !== "pass") throw githubImportPreflightRefusal(preflight);
   const plan = { ...payload, preflight };
@@ -2850,7 +2822,7 @@ async function importRecoveryIsComplete(pmRoot: string, record: GithubImportPlan
   if (record.finalization !== "transaction" || record.linkDeps || record.entries.some(entry => entry.syncAnnotations)) return false;
   const journal = await sdkReadWorkspaceTransaction(pmRoot, record.transactionId);
   if (journal?.status !== "committed" || journal.transactionId !== record.transactionId) return false;
-  const mutations = githubImportSdkMutations(record);
+  const { mutations } = record;
   // Accept exactly the released shapes. A partial control set, another
   // namespace or extra fields cannot authorize skipping the Git write gate.
   const legacy = { kind: "item-mutations-v1", createCompensation: githubImportControls.createCompensation, mutations };
@@ -4255,7 +4227,7 @@ export async function prepareGithubImport(
     match = await fidelityContext.preflightCreate(issue, title);
     if (match) Object.assign(identity, { item: match, via: "delivery-reference", linkOnly: true });
   }
-  if (sdkOwnsFinalization && match?.id && fidelityContext.snapshotWorkspace) {
+  if (match?.id && fidelityContext.snapshotWorkspace) {
     match = await captureGithubImportMatch(match.id, fidelityContext.snapshotWorkspace);
   }
   const preserveContent = Boolean(match && !importerCreatedItem(match, repo, issue.number));
@@ -4568,7 +4540,7 @@ function assertImportWriteGate(input: TrackerGateInput): void {
 }
 
 /** Project body replacements from the exact native update rows. */
-function githubImportBodyReplacements(mutations: readonly GithubImportMutation[]): Map<string, string> {
+function githubImportBodyReplacements(mutations: readonly BulkItemMutation[]): Map<string, string> {
   return new Map(mutations.flatMap(row =>
     row.op === "update" && typeof row.options?.body === "string" ? [[row.id, row.options.body] as const] : []));
 }
@@ -4577,7 +4549,7 @@ function githubImportBodyReplacements(mutations: readonly GithubImportMutation[]
 async function assertGithubImportReplayGitGate(pmRoot: string, record: GithubImportPlanRecord): Promise<void> {
   const report = runCommandTrackerGate({ pmRoot });
   if (report.verdict === "pass") return;
-  const mutations = githubImportSdkMutations(record);
+  const { mutations } = record;
   const preview = await sdkPreviewItemMutations({ pmRoot, mutations, transactionId: record.transactionId, author: "pm-github", ...githubImportControls })
     .catch(async (error: unknown) => {
       const conflict = githubImportPlanConflict(importErrorCode(error));
@@ -4719,7 +4691,7 @@ async function readGithubImportMoveCompensation(
 }
 
 /** Creation uses a new document or leaves an existing upsert target untouched. */
-function writesGithubImportItemFile(row: GithubImportMutation): boolean {
+function writesGithubImportItemFile(row: BulkItemMutation): boolean {
   return row.op !== "create";
 }
 
@@ -4839,14 +4811,14 @@ async function githubImportSideFileWrites(pmRoot: string, input: GithubImportMov
       }
     }
   }
-  const rows = [...ids].map<GithubImportMutation>(id => ({ op: "update", id, options: {} }));
+  const rows = [...ids].map<BulkItemMutation>(id => ({ op: "update", id, options: {} }));
   return { rows, dependencySnapshotWarning };
 }
 
 /** Scan the retained fields of every existing item that the SDK will write to a different file. */
 async function preflightGithubImportFileMoves(
   workspace: Awaited<ReturnType<typeof readGithubWorkspace>>,
-  mutations: readonly GithubImportMutation[],
+  mutations: readonly BulkItemMutation[],
   sideData: GithubImportMoveSideData,
   privacyRoot = workspace.pmRoot,
 ): Promise<GithubImportMoveProof> {
@@ -4931,7 +4903,7 @@ function recoveryGateItems(plan: Record<string, unknown>, ids: ReadonlyMap<numbe
 }
 
 /** Scan the rendered writes and all saved plan values before publication or replay. */
-export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly GithubImportMutation[] = [], persisted: unknown = { entries: entries.map(recoveryEntry), mutations }): ImportGateReceipt {
+export function scanGithubImportPreflight(pmRoot: string, entries: readonly PreparedGithubImport[], mutations: readonly BulkItemMutation[] = [], persisted: unknown = { entries: entries.map(recoveryEntry), mutations }): ImportGateReceipt {
   const plan = isJsonRecord(persisted) ? persisted : { payload: persisted };
   const ids = new Map<number, string>();
   if (Array.isArray(plan.itemIds)) for (const pair of plan.itemIds) {
@@ -5015,9 +4987,9 @@ function plainGithubContentRow(id: string, entry: PreparedGithubImport, workspac
 async function planGithubClosureDeferrals(workspace: Awaited<ReturnType<typeof readGithubWorkspace>>, repo: string,
   entries: PreparedGithubImport[], ids: ReadonlyMap<number, string>, opts: ImportOptions) {
   const { pmRoot, settings, statuses } = workspace;
-  if (!sdkOwnsFinalization || !hasWorkflowPolicy(pmRoot)) return;
+  if (!hasWorkflowPolicy(pmRoot)) return;
   const candidates = new Map<string, PreparedGithubImport>();
-  const rows: GithubImportMutation[] = [];
+  const rows: BulkItemMutation[] = [];
   for (const entry of [...entries].sort((a, b) => a.issueNumber - b.issueNumber)) {
     if (!isNewGithubClosure(entry, statuses)) continue;
     const id = ids.get(entry.issueNumber)!;
@@ -5038,7 +5010,7 @@ async function planGithubClosureDeferrals(workspace: Awaited<ReturnType<typeof r
       await runWithActiveExtensions({ path: pmRoot, noExtensions: true }, () => {
         setActiveExtensionRegistrations(registrations);
         return sdkPreviewItemMutations({ pmRoot, transactionId: `github-closure-preview-${crypto.randomUUID()}`,
-          author: "pm-github", mutations: githubImportSdkMutations({ mutations, finalization: "transaction" }), ...githubImportControls });
+          author: "pm-github", mutations, ...githubImportControls });
       });
       break;
     } catch (error) {

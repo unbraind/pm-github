@@ -1,10 +1,10 @@
-/** Resolve the published progressive-only SDK from the disposable consumer. */
+/** Resolve the published SDK that the disposable consumer has. */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const root = process.env.PM_GITHUB_TEST_LEGACY_SDK_ROOT;
+const root = process.env.PM_GITHUB_TEST_SDK_ROOT;
 assert.ok(root, "The admission fixture must install its own SDK");
 const parentURL = pathToFileURL(join(root, "package.json")).href;
 registerHooks({

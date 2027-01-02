@@ -110,17 +110,6 @@ test("default atomic import keeps a byte-identical repeat without curation outpu
   assert.deepEqual(receipts.map(path => readFileSync(path, "utf8")), before);
 }));
 
-test("progressive-only SDK writes the reason in an item note", async () => tracker("strict", async pmRoot => {
-  const result = await run(pmRoot, [issue(1)], true);
-  assert.ok("imported" in result && result.imported === 1);
-  const id = await itemId(pmRoot, 1);
-  const { item } = await get(id, {}, { pmRoot });
-  for (const field of deferrableFields) assert.equal(item[field], undefined, field);
-  const document = readFileSync(getItemPath(pmRoot, "Issue", id), "utf8");
-  assert.match(document, /Required fields can be filled after triage/);
-  assert.doesNotMatch(document, /deferred_fields/);
-}));
-
 test("another create failure compensates an already admitted strict create", async () => tracker("strict", async pmRoot => {
   const entries: PreparedGithubImport[] = [1, 2].map(number => ({
     issueNumber: number, title: number === 1 ? "Valid strict import" : "", itemType: "Issue", status: "open",
@@ -134,20 +123,4 @@ test("another create failure compensates an already admitted strict create", asy
   assert.ok(transitions.includes("step_compensated"));
   await assert.rejects(get(await itemId(pmRoot, 1), {}, { pmRoot }), /was deleted/);
   await assert.rejects(get(await itemId(pmRoot, 2), {}, { pmRoot }), /not found/i);
-}));
-
-test("progressive-only SDK refuses a current finalize plan before mutating the item", async () => tracker("default", async pmRoot => {
-  await run(pmRoot, [issue(1)], true);
-  const id = await itemId(pmRoot, 1);
-  const match = (await get(id, {}, { pmRoot })).item;
-  const item = getItemPath(pmRoot, "Issue", id);
-  const history = getHistoryPath(pmRoot, id);
-  const before = [item, history].map(path => readFileSync(path, "utf8"));
-  const entries = [{ issueNumber: 1, title: match.title!, itemType: "Issue", status: "open", description: match.description!,
-    body: "Source description", tags: [`gh:${repo}#1`], comments: [], syncAnnotations: false, match }];
-  const mutations = [{ op: "finalize" as const, id, set: { github_number: 1 }, unset: [] }];
-  const record = { transactionId: "github-import-current-plan", repo, entries, mutations, updateOnly: true, finalization: "transaction" as const };
-  await assert.rejects(resumeGithubImport(pmRoot, { ...record, preflight: scanGithubImportPreflight(pmRoot, entries, mutations, record) }),
-    /requires PM CLI 2026.11.22 or newer/);
-  assert.deepEqual([item, history].map(path => readFileSync(path, "utf8")), before);
 }));

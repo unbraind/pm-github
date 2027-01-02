@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- Remove the import path for pm versions that are refused ([pm-github-one-finalization](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-one-finalization.toon))
+
 ## 2027.1.2 - 2027-01-02
 
 ### Fixed

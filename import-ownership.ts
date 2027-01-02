@@ -393,11 +393,9 @@ async function withGithubOwnershipHooks<T>(pmRoot: string, name: string, delegat
       onWrite: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onWrite(context)) }],
       onIndex: [{ layer: "project", name: delegateName, run: context => forwardGithubHookWarnings(onIndex(context)) }],
       beforeMutation: [{ layer: "project", name, run: preserveGithubMutationGuardFailure(name, async context => {
-        // The current SDK derives the actor from the history author and the
-        // caller's identity scope. The original scope is bound above.
-        const actor = "actor" in context ? context.actor as { author: string } : undefined;
-        const input = { ...context, author: actor?.author ?? "unknown" };
-        await prior(input);
+        // The SDK derives the actor from the history author and the caller's
+        // identity scope. The original scope is bound above.
+        await prior({ ...context, author: context.actor.author });
         return check(context);
       }) }],
     });
