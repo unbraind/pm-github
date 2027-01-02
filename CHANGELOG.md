@@ -1,14 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- Remove the import path for pm versions that are refused ([pm-github-one-finalization](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-one-finalization.toon))
+
 ## 2027.1.2 - 2027-01-02
 
 ### Fixed
 
 - Require pm 2026.11.23, because with older versions a command started through the SDK can wait forever (BREAKING: PM CLI 2026.11.23 minimum) ([pm-github-minimum-pm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-minimum-pm.toon))
-
-### Removed
-
-- Remove the import path for pm versions that are refused ([pm-github-one-finalization](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-one-finalization.toon))
 
 ### Other
 
