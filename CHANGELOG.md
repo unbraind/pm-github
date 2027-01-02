@@ -6,6 +6,10 @@
 
 - Require pm 2026.11.23, because with older versions a command started through the SDK can wait forever (BREAKING: PM CLI 2026.11.23 minimum) ([pm-github-minimum-pm](https://github.com/unbraind/pm-github/blob/main/.agents/pm/issues/pm-github-minimum-pm.toon))
 
+### Removed
+
+- Remove the import path for pm versions that are refused ([pm-github-one-finalization](https://github.com/unbraind/pm-github/blob/main/.agents/pm/chores/pm-github-one-finalization.toon))
+
 ### Other
 
 - Leave the histories out of the copy for reads of items ([pm-github-read-without-histories](https://github.com/unbraind/pm-github/blob/main/.agents/pm/tasks/pm-github-read-without-histories.toon))
