@@ -84,7 +84,6 @@ import {
   readWorkspaceTransaction as sdkReadWorkspaceTransaction,
   resolvePmRoot as sdkResolvePmRoot,
   renderPmCommand, findSimilarItems,
-  TOOL_CREATE_OPTION_CONTRACT_SOURCE,
   toImportTags,
   generateItemId,
   getHistoryPath as sdkGetHistoryPath,
@@ -1640,7 +1639,6 @@ export function deriveAtomicItemId(
   return normalizeItemId(`github-${repoToken}-${issueNumber}`, idPrefix);
 }
 
-const sdkCreateOptions = new Set<string>(TOOL_CREATE_OPTION_CONTRACT_SOURCE.map(option => option.param));
 const githubImportDeferralOptions = {
   deadline: "deadline",
   acceptance_criteria: "ac",
@@ -1661,16 +1659,11 @@ function githubImportCreateOptions(
   message: string,
 ): Record<string, unknown> {
   if (createMode !== "strict") return { message };
-  const deferReason = `Imported from GitHub issue #${entry.issueNumber}. Required fields can be filled after triage.`;
-  const progressive = { message, createMode: "progressive" };
-  // Older runtimes refuse unrecognized options instead of ignoring them.
-  if (!sdkCreateOptions.has("defer") || !sdkCreateOptions.has("deferReason")) {
-    return { ...progressive, note: [deferReason] };
-  }
   return {
-    ...progressive,
+    message,
+    createMode: "progressive",
     defer: githubImportDeferredFields(entry).map(field => githubImportDeferralOptions[field]),
-    deferReason,
+    deferReason: `Imported from GitHub issue #${entry.issueNumber}. Required fields can be filled after triage.`,
   };
 }
 

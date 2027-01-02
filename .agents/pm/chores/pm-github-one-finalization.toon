@@ -6,12 +6,12 @@ status: closed
 priority: 3
 tags[2]: import,simplification
 created_at: "2027-01-02T06:00:37.115Z"
-updated_at: "2027-01-02T06:01:48.240Z"
+updated_at: "2027-01-02T06:18:48.286Z"
 closed_at: "2027-01-02T06:01:48.219Z"
 completed_at: "2027-01-02T06:01:48.219Z"
 author: claude-orchestrator
 acceptance_criteria: No code asks for the SDK version. Plans that older versions saved are still replayed in their own way. The admission tests run with the development SDK and with the oldest supported one.
-resolution: "The version checks, the own row type, the refusal for older versions and three test exceptions are gone. The replay of plans without the transaction mark stays."
+resolution: "The version checks, the check for the defer options, the own row type, the refusal for older versions and three test exceptions are gone. The replay of plans without the transaction mark stays."
 expected_result: One path for new imports.
 actual_result: "One path, and about 100 lines less."
 files[8]{path,scope}:
